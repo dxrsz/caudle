@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-8";
+const VERSION: &str = "glue-9";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -111,7 +111,7 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
         let d = &db.defs[id];
         let ItemKind::RustFn { params, ret, body, path } = &d.item.kind else { unreachable!() };
         let words: Vec<String> = (0..params.len()).map(|i| format!("a{i}: i64")).collect();
-        lib.push_str(&format!("\n#[no_mangle]\npub unsafe extern \"C\" fn tn_f{id}({}) -> i64 {{\n    tern::guard(move || {{\n", words.join(", ")));
+        lib.push_str(&format!("\n#[no_mangle]\npub unsafe extern \"C\" fn tn_f{id}({}) -> i64 {{\n    tern::guard(move || {{\n        let _roots = tern::roots(&[{}]);\n", words.join(", "), (0..params.len()).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ")));
         for (i, p) in params.iter().enumerate() {
             if let Ty::Fn(ps, r) = &p.ty {
                 // A Tern function arrives as a Rust closure that converts its
@@ -329,6 +329,29 @@ pub mod tern {
         fn tr_push(list: i64, v: i64) -> i64;
         fn tr_fault(text: i64) -> i64;
         fn tr_call(id: i64, args: *const i64, n: i64) -> i64;
+        fn tr_gc_pin(w: i64) -> i64;
+        fn tr_gc_root_mark() -> i64;
+        fn tr_gc_root_push(w: i64) -> i64;
+        fn tr_gc_root_reset(mark: i64) -> i64;
+    }
+
+    /// Tern's collector reads the native stack but not Rust's heap. While a
+    /// `rust fn` runs, its arguments are kept alive by this guard, wherever
+    /// Rust has put them (a `&str` borrowed from a text may sit in a `Vec`).
+    pub struct Roots(i64);
+    pub fn roots(words: &[i64]) -> Roots {
+        unsafe {
+            let mark = tr_gc_root_mark();
+            for w in words {
+                tr_gc_root_push(*w);
+            }
+            Roots(mark)
+        }
+    }
+    impl Drop for Roots {
+        fn drop(&mut self) {
+            unsafe { tr_gc_root_reset(self.0) };
+        }
     }
 
     /// A Tern value Rust cannot look inside (a struct, enum, map, ...). It can
@@ -348,7 +371,12 @@ pub mod tern {
         if HOME.get() != Some(&std::thread::current().id()) {
             fault("Rust called a Tern function from another thread; callbacks must come from the thread the program runs on");
         }
-        unsafe { tr_call(id, args.as_ptr(), args.len() as i64) }
+        unsafe {
+            let w = tr_call(id, args.as_ptr(), args.len() as i64);
+            // Kept until the `rust fn` that made this call returns.
+            tr_gc_root_push(w);
+            w
+        }
     }
 
     /// Marks a `rust type` value as lent to Rust until the guard is dropped.
@@ -369,6 +397,9 @@ pub mod tern {
     }
     impl FromTern for Any {
         unsafe fn from_tern(w: i64) -> Self {
+            // Rust may keep it anywhere for any length of time, so the
+            // collector is told never to free it.
+            tr_gc_pin(w);
             Any(w)
         }
     }

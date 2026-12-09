@@ -371,13 +371,45 @@ tern.db/
   changes underneath the tool (a checkout or merge), run `tern reindex` and
   `tern check`.
 
+## Memory
+
+Tern values are untagged 64-bit words, so the runtime cannot tell a reference
+from a number. The collector (in `src/rt.c`) therefore treats every word that
+points into a live block as a reference to it. It can keep a dead block alive
+by coincidence. It cannot free one that is in use.
+
+- It finds a program's working values by reading the native stack, which
+  holds the locals of compiled functions, of the interpreter and of any Rust
+  between them. No code generator had to change.
+- Blocks are of two kinds: those that may hold references (lists, structs,
+  maps) are read during a collection; texts and big integers are not.
+- While a `rust fn` runs, its arguments are registered with the collector,
+  since Rust may copy them into its own heap where the collector does not
+  look. A `tern::Any` is kept for good, because Rust may store it anywhere.
+- A collection runs when 64 MB has been allocated since the last one, or as
+  much as survived it if that is more.
+- `TERN_GC_STATS=1` prints a summary at exit. `TERN_GC_STRESS=n` collects on
+  every nth allocation; the tests use it to prove that no live value is
+  hidden from the collector.
+- In a browser none of this is used. Memory there is freed in one piece when
+  each call from the page returns.
+
+A program that builds 20 million short-lived structs, lists, maps and trees
+used 2.8 GB before the collector and peaks at 120 MB with it. It takes 2.9
+seconds where it took 1.6.
+
 ## Limits
 
 - Recursion depth differs between ways of running. Each reports running out
   of stack as a fault, but a program that just fits in one may not in another,
   and interpreted code in a browser stops at 1,000 calls.
-- Memory is never freed. There is no manual memory control, and there are no
-  closures, user generics, modules or concurrency.
+- Memory is freed by a simple collector that stops the program while it
+  works (see "Memory" below). It has no generations and does not move
+  values, so a program that allocates heavily runs slower than it did when
+  nothing was freed: 1.8 times slower on the worst case measured.
+- `rust type` values are never freed, nor is any Tern value handed to Rust as
+  `tern::Any`.
+- There are no closures, user generics, modules or concurrency.
 - Floats and big integers are stored as calls into the runtime. In release
   builds the C compiler inlines them; in development builds each operation is
   a call.

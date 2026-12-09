@@ -118,8 +118,17 @@ pub const RT: &[(&str, usize)] = &[
     ("big_abs", 1),
     ("big_pow", 2),
     ("is_ok", 1),
+    // For the interpreter and the Rust glue; no source spelling reaches them.
+    ("free", 1),
+    ("gc_pin", 1),
+    ("gc_root_mark", 0),
+    ("gc_root_push", 1),
+    ("gc_root_reset", 1),
+    ("gc_collect", 0),
 ];
 pub const INTERNAL: usize = 8;
+/// The last `HIDDEN` are not callable from source either.
+pub const HIDDEN: usize = 6;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -139,7 +148,7 @@ pub fn rt_id(name: &str) -> usize {
 }
 
 pub fn is_builtin(name: &str) -> bool {
-    SUGAR.contains(&name) || RT[INTERNAL..].iter().any(|(n, _)| *n == name)
+    SUGAR.contains(&name) || RT[INTERNAL..RT.len() - HIDDEN].iter().any(|(n, _)| *n == name)
 }
 
 pub const MAX_PARAMS: usize = 8;

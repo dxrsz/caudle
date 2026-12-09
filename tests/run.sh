@@ -53,6 +53,17 @@ load features
 { cat tests/features.out; echo "exit 0"; } > "$W/want"
 check features /dev/null "$W/want" "features (maps, sorting, text, lists)"
 
+# The collector. Collecting on every third allocation finds any value it
+# cannot see: such a value would be freed while still in use.
+load gc
+echo 4 > "$W/gc.in"
+{ cat tests/gc.out; echo "exit 0"; } > "$W/want"
+export TERN_GC_STRESS=3
+check gc "$W/gc.in" "$W/want" "collecting constantly changes nothing, in any mode"
+unset TERN_GC_STRESS
+peak=$(echo 5000 | TERN_GC_STATS=1 "$W/gc.db/prog" 2>&1 > /dev/null | sed -n 's/.*peak \([0-9]*\) KB.*/\1/p')
+[ -n "$peak" ] && [ "$peak" -lt 150000 ] && echo "ok   a program that allocates 700 MB peaks at $((peak / 1024)) MB" || { echo "FAIL memory is not being freed (peak ${peak:-?} KB)"; fail=1; }
+
 load enums
 { cat tests/enums.out; echo "exit 0"; } > "$W/want"
 check enums /dev/null "$W/want" "enums, match, sort_by, value-if, heap"

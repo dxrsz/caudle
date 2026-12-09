@@ -16,7 +16,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-6";
+pub const VERSION: &str = "cgen-7";
 
 struct Gen<'a> {
     db: &'a Db,

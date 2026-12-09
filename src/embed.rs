@@ -112,6 +112,8 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         map_set: rt_id("map_set"),
         sort_by: rt_id("sort_by"),
         fault: rt_id("fault"),
+        free: rt_id("free"),
+        pin: rt_id("gc_pin"),
         // The stack here starts just above address zero and grows down. A
         // call this close to the bottom is refused with a fault, which names
         // the function; running off the end would name nothing.

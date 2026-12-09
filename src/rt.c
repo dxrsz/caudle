@@ -9,8 +9,11 @@
  *
  * Every value is one 64-bit word: an int, a bool (0 or 1), or a pointer to a
  * text, list or struct. Every runtime function takes and returns words.
- * Memory is never freed in this MVP.
+ * Memory is freed by the collector below (see "memory").
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* for pthread_getattr_np */
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +43,9 @@ API void (*tr_where)(int64_t at);
 typedef struct { int64_t len; char d[]; } tr_text;
 typedef struct { int64_t len, cap; int64_t *d; } tr_list;
 
+static int tr_gc_off;
 static void tr_die(const char *msg) {
+  tr_gc_off = 1;
   fflush(stdout);
   fprintf(stderr, "fault: %s\n", msg);
 #ifndef TR_STATIC
@@ -79,10 +84,307 @@ __attribute__((constructor)) static void tr_watch_stack(void) {
 }
 #endif
 
+/* ---- memory ----
+ *
+ * Every value is an untagged 64-bit word, so the runtime cannot tell a
+ * reference from a number by looking at it. The collector therefore treats
+ * any word that points into a live block as a reference to it (a
+ * "conservative" collector). It can keep a block alive by coincidence; it
+ * cannot free one that is in use.
+ *
+ * Roots are: the native stack, which holds the working values of compiled
+ * functions, of the interpreter, and of any Rust between them; a list of
+ * words pushed explicitly, for values Rust has copied into its own heap for
+ * the length of a call; and blocks pinned for good.
+ *
+ * A block is either WORDS (it may hold references, and is scanned) or BYTES
+ * (text, big integers, index tables: never scanned).
+ *
+ * In WebAssembly none of this is used: the page empties an arena after each
+ * call, which is simpler and frees everything.
+ */
+#ifdef __wasm__
 static void *tr_mem(size_t n) {
-  void *p = malloc(n ? n : 1);
+  void *p = calloc(n ? n : 1, 1);
   if (!p) tr_die("out of memory");
   return p;
+}
+static void *tr_mem_bytes(size_t n) { return tr_mem(n); }
+static void *tr_grow(void *p, size_t n) {
+  p = realloc(p, n);
+  if (!p) tr_die("out of memory");
+  return p;
+}
+static void tr_release(void *p) { (void)p; }
+API int64_t tr_gc_pin(int64_t w) { (void)w; return 0; }
+API int64_t tr_gc_root_mark(void) { return 0; }
+API int64_t tr_gc_root_push(int64_t w) { (void)w; return 0; }
+API int64_t tr_gc_root_reset(int64_t mark) { (void)mark; return 0; }
+API int64_t tr_gc_collect(void) { return 0; }
+#else
+#include <pthread.h>
+#include <setjmp.h>
+
+enum { TR_BYTES = 0, TR_WORDS = 1 };
+typedef struct {
+  size_t size;     /* of the payload */
+  uint32_t index;  /* position in tr_blocks */
+  uint8_t kind, mark, pinned;
+} tr_block;
+#define TR_HEAD ((size_t)16)
+/* One spare word after each block, so a pointer just past the end of an
+ * array (as a loop leaves behind) still counts as a pointer to that array. */
+#define TR_PAD ((size_t)8)
+
+static tr_block **tr_blocks;
+static size_t tr_nblocks, tr_cap_blocks;
+static size_t tr_live, tr_since, tr_limit = (size_t)64 << 20;
+static int64_t *tr_roots, *tr_pins;
+static size_t tr_npins, tr_cap_pins;
+static size_t tr_nroots, tr_cap_roots;
+static size_t tr_stress, tr_tick, tr_collections, tr_peak;
+static int tr_gc_ready, tr_gc_stats, tr_sorted;
+static void tr_collect(void);
+
+static void tr_gc_report(void) {
+  fprintf(stderr, "[gc] %zu collections, %zu blocks live at exit (%zu KB), peak %zu KB\n", tr_collections, tr_nblocks,
+          tr_live >> 10, (tr_peak > tr_live ? tr_peak : tr_live) >> 10);
+}
+
+static void tr_gc_init(void) {
+  tr_gc_ready = 1;
+  /* TERN_GC_STRESS=n collects on every nth allocation, to shake out any
+   * value the collector cannot see. TERN_GC_STATS=1 reports at exit. */
+  const char *v = getenv("TERN_GC_STRESS");
+  if (v) tr_stress = (size_t)strtoul(v, 0, 10);
+  if (getenv("TERN_GC_STATS")) {
+    tr_gc_stats = 1;
+    atexit(tr_gc_report);
+  }
+}
+
+static void *tr_block_new(size_t n, int kind) {
+  if (!tr_gc_ready) tr_gc_init();
+  if (((tr_stress && ++tr_tick % tr_stress == 0) || tr_since > tr_limit) && !tr_gc_off) tr_collect();
+  tr_block *b = kind == TR_WORDS ? calloc(1, TR_HEAD + n + TR_PAD) : malloc(TR_HEAD + n + TR_PAD);
+  if (!b) {
+    tr_collect();
+    b = kind == TR_WORDS ? calloc(1, TR_HEAD + n + TR_PAD) : malloc(TR_HEAD + n + TR_PAD);
+    if (!b) tr_die("out of memory");
+  }
+  if (tr_nblocks == tr_cap_blocks) {
+    tr_cap_blocks = tr_cap_blocks ? tr_cap_blocks * 2 : 1024;
+    tr_blocks = realloc(tr_blocks, tr_cap_blocks * sizeof *tr_blocks);
+    if (!tr_blocks) tr_die("out of memory");
+  }
+  b->size = n;
+  b->index = (uint32_t)tr_nblocks;
+  b->kind = (uint8_t)kind;
+  b->mark = b->pinned = 0;
+  tr_blocks[tr_nblocks++] = b;
+  tr_sorted = 0;
+  tr_live += n;
+  tr_since += n + TR_HEAD;
+  return (char *)b + TR_HEAD;
+}
+
+static void *tr_mem(size_t n) { return tr_block_new(n, TR_WORDS); }
+static void *tr_mem_bytes(size_t n) { return tr_block_new(n, TR_BYTES); }
+
+/* Gives a block back at once, when the runtime knows nothing else has it. */
+static void tr_release(void *p) {
+  tr_block *b = (tr_block *)((char *)p - TR_HEAD);
+  tr_block *last = tr_blocks[--tr_nblocks];
+  tr_blocks[b->index] = last;
+  last->index = b->index;
+  tr_sorted = 0;
+  tr_live -= b->size;
+  free(b);
+}
+
+static void *tr_grow(void *p, size_t n) {
+  tr_block *b = (tr_block *)((char *)p - TR_HEAD);
+  void *q = tr_block_new(n, b->kind);
+  memcpy(q, p, b->size < n ? b->size : n);
+  tr_release(p);
+  return q;
+}
+
+static int tr_by_address(const void *a, const void *b) {
+  uintptr_t x = (uintptr_t) * (tr_block *const *)a, y = (uintptr_t) * (tr_block *const *)b;
+  return x < y ? -1 : x > y;
+}
+
+/* The block that the word points into, if any. Needs tr_blocks sorted. */
+static tr_block *tr_block_of(uintptr_t w) {
+  if (tr_nblocks == 0 || w < (uintptr_t)tr_blocks[0]) return 0;
+  size_t lo = 0, hi = tr_nblocks;
+  while (hi - lo > 1) {
+    size_t mid = lo + (hi - lo) / 2;
+    if ((uintptr_t)tr_blocks[mid] <= w) lo = mid; else hi = mid;
+  }
+  tr_block *b = tr_blocks[lo];
+  return w < (uintptr_t)b + TR_HEAD + b->size + TR_PAD ? b : 0;
+}
+
+/* Orders the table by address. Most blocks are new at each collection, so
+ * this sorts the lot, a digit of the address at a time: several times
+ * quicker than a comparison sort on a million blocks. */
+static void tr_sort_blocks(void) {
+  if (tr_sorted) return;
+  static tr_block **spare;
+  static size_t cap_spare;
+  if (tr_nblocks < 4096) {
+    qsort(tr_blocks, tr_nblocks, sizeof *tr_blocks, tr_by_address);
+  } else {
+    if (cap_spare < tr_cap_blocks) {
+      cap_spare = tr_cap_blocks;
+      free(spare);
+      spare = malloc(cap_spare * sizeof *spare);
+      if (!spare) tr_die("out of memory");
+    }
+    tr_block **from = tr_blocks, **to = spare;
+    for (int shift = 4; shift < 64; shift += 12) {
+      size_t count[4097] = {0};
+      for (size_t i = 0; i < tr_nblocks; i++) count[(((uintptr_t)from[i] >> shift) & 4095) + 1]++;
+      if (count[(((uintptr_t)from[0] >> shift) & 4095) + 1] == tr_nblocks) continue; /* all alike */
+      for (int d = 0; d < 4096; d++) count[d + 1] += count[d];
+      for (size_t i = 0; i < tr_nblocks; i++) to[count[((uintptr_t)from[i] >> shift) & 4095]++] = from[i];
+      tr_block **t = from;
+      from = to;
+      to = t;
+    }
+    if (from != tr_blocks) {
+      /* The sorted copy is in the spare array: swap the two. */
+      spare = tr_blocks;
+      tr_blocks = from;
+      size_t c = cap_spare;
+      cap_spare = tr_cap_blocks;
+      tr_cap_blocks = c;
+    }
+  }
+  for (size_t i = 0; i < tr_nblocks; i++) tr_blocks[i]->index = (uint32_t)i;
+  tr_sorted = 1;
+}
+
+static tr_block **tr_pending;
+static size_t tr_npending, tr_cap_pending;
+
+static void tr_mark(uintptr_t w) {
+  tr_block *b = tr_block_of(w);
+  if (!b || b->mark) return;
+  b->mark = 1;
+  if (b->kind != TR_WORDS) return;
+  if (tr_npending == tr_cap_pending) {
+    tr_cap_pending = tr_cap_pending ? tr_cap_pending * 2 : 4096;
+    tr_pending = realloc(tr_pending, tr_cap_pending * sizeof *tr_pending);
+    if (!tr_pending) tr_die("out of memory");
+  }
+  tr_pending[tr_npending++] = b;
+}
+
+static void *tr_stack_top(void) {
+#ifdef __APPLE__
+  return pthread_get_stackaddr_np(pthread_self());
+#else
+  pthread_attr_t attr;
+  void *low = 0;
+  size_t size = 0;
+  pthread_getattr_np(pthread_self(), &attr);
+  pthread_attr_getstack(&attr, &low, &size);
+  pthread_attr_destroy(&attr);
+  return (char *)low + size;
+#endif
+}
+
+/* Its own frame is below everything that matters, including the registers
+ * that tr_collect saved, so scanning upward from here sees them all. */
+__attribute__((noinline)) static void tr_mark_stack(void) {
+  volatile uintptr_t here = 0;
+  uintptr_t *p = (uintptr_t *)((uintptr_t)&here & ~(uintptr_t)7), *top = tr_stack_top();
+  for (; p < top; p++) tr_mark(*p);
+}
+
+__attribute__((noinline)) static void tr_collect(void) {
+  jmp_buf registers;
+  setjmp(registers); /* values held only in registers are now on the stack */
+  if (tr_live > tr_peak) tr_peak = tr_live;
+  tr_sort_blocks();
+  tr_mark_stack();
+  for (size_t i = 0; i < tr_nroots; i++) tr_mark((uintptr_t)tr_roots[i]);
+  for (size_t i = 0; i < tr_npins; i++) {
+    tr_block *b = tr_block_of((uintptr_t)tr_pins[i]);
+    if (b) b->pinned = 1;
+  }
+  tr_npins = 0;
+  for (size_t i = 0; i < tr_nblocks; i++)
+    if (tr_blocks[i]->pinned) tr_mark((uintptr_t)tr_blocks[i] + TR_HEAD);
+  while (tr_npending) {
+    tr_block *b = tr_pending[--tr_npending];
+    uintptr_t *w = (uintptr_t *)((char *)b + TR_HEAD);
+    for (size_t i = 0, n = b->size / 8; i < n; i++) tr_mark(w[i]);
+  }
+  size_t kept = 0;
+  tr_live = 0;
+  for (size_t i = 0; i < tr_nblocks; i++) {
+    tr_block *b = tr_blocks[i];
+    if (!b->mark) {
+      free(b);
+      continue;
+    }
+    b->mark = 0;
+    b->index = (uint32_t)kept;
+    tr_live += b->size;
+    tr_blocks[kept++] = b; /* still in address order */
+  }
+  tr_nblocks = kept;
+  tr_since = 0;
+  /* Collect again once as much has been allocated as survived, and no
+   * sooner than every 64 MB. */
+  tr_limit = tr_live > ((size_t)64 << 20) ? tr_live : (size_t)64 << 20;
+  tr_collections++;
+  (void)registers;
+}
+
+/* Keeps a block for the life of the program. The word is only noted here;
+ * the next collection finds its block and flags it. */
+API int64_t tr_gc_pin(int64_t w) {
+  if (tr_npins == tr_cap_pins) {
+    tr_cap_pins = tr_cap_pins ? tr_cap_pins * 2 : 256;
+    tr_pins = realloc(tr_pins, tr_cap_pins * sizeof *tr_pins);
+    if (!tr_pins) tr_die("out of memory");
+  }
+  tr_pins[tr_npins++] = w;
+  return 0;
+}
+
+/* Words to treat as roots until tr_gc_root_reset: values that Rust may have
+ * copied to where the collector cannot look. */
+API int64_t tr_gc_root_mark(void) { return (int64_t)tr_nroots; }
+API int64_t tr_gc_root_push(int64_t w) {
+  if (tr_nroots == tr_cap_roots) {
+    tr_cap_roots = tr_cap_roots ? tr_cap_roots * 2 : 256;
+    tr_roots = realloc(tr_roots, tr_cap_roots * sizeof *tr_roots);
+    if (!tr_roots) tr_die("out of memory");
+  }
+  tr_roots[tr_nroots++] = w;
+  return 0;
+}
+API int64_t tr_gc_root_reset(int64_t mark) {
+  tr_nroots = (size_t)mark;
+  return 0;
+}
+API int64_t tr_gc_collect(void) {
+  if (!tr_gc_ready) tr_gc_init();
+  tr_collect();
+  return 0;
+}
+#endif
+
+/* For the interpreter: a block it allocated and knows is finished with. */
+API int64_t tr_free(int64_t p) {
+  tr_release((void *)p);
+  return 0;
 }
 
 API int64_t tr_div(int64_t a, int64_t b) {
@@ -132,8 +434,7 @@ API int64_t tr_push(int64_t lw, int64_t v) {
   tr_list *l = (tr_list *)lw;
   if (l->len == l->cap) {
     l->cap *= 2;
-    l->d = realloc(l->d, (size_t)l->cap * 8);
-    if (!l->d) tr_die("out of memory");
+    l->d = tr_grow(l->d, (size_t)l->cap * 8);
   }
   l->d[l->len++] = v;
   return 0;
@@ -146,7 +447,7 @@ API int64_t tr_pop(int64_t lw) {
 }
 
 API int64_t tr_text_new(int64_t bytes, int64_t len) {
-  tr_text *t = tr_mem(sizeof(tr_text) + (size_t)len);
+  tr_text *t = tr_mem_bytes(sizeof(tr_text) + (size_t)len);
   t->len = len;
   memcpy(t->d, (const char *)bytes, (size_t)len);
   return (int64_t)t;
@@ -156,7 +457,7 @@ API int64_t tr_text_len(int64_t t) { return ((tr_text *)t)->len; }
 
 API int64_t tr_text_concat(int64_t aw, int64_t bw) {
   tr_text *a = (tr_text *)aw, *b = (tr_text *)bw;
-  tr_text *t = tr_mem(sizeof(tr_text) + (size_t)(a->len + b->len));
+  tr_text *t = tr_mem_bytes(sizeof(tr_text) + (size_t)(a->len + b->len));
   t->len = a->len + b->len;
   memcpy(t->d, a->d, (size_t)a->len);
   memcpy(t->d + a->len, b->d, (size_t)b->len);
@@ -239,7 +540,7 @@ API int64_t tr_print_bool(int64_t b) {
 API int64_t tr_input(void) {
   int64_t out = tr_list_new(16);
   size_t cap = 256, len = 0;
-  char *buf = tr_mem(cap);
+  char *buf = tr_mem_bytes(cap);
   int c;
   while ((c = getchar()) != EOF) {
     if (c == '\n') {
@@ -250,8 +551,7 @@ API int64_t tr_input(void) {
     }
     if (len == cap) {
       cap *= 2;
-      buf = realloc(buf, cap);
-      if (!buf) tr_die("out of memory");
+      buf = tr_grow(buf, cap);
     }
     buf[len++] = (char)c;
   }
@@ -261,7 +561,7 @@ API int64_t tr_input(void) {
 
 API int64_t tr_fault(int64_t tw) {
   tr_text *t = (tr_text *)tw;
-  char *msg = tr_mem((size_t)t->len + 1);
+  char *msg = tr_mem_bytes((size_t)t->len + 1);
   memcpy(msg, t->d, (size_t)t->len);
   msg[t->len] = 0;
   tr_die(msg);
@@ -322,7 +622,7 @@ API int64_t tr_join(int64_t lw, int64_t sw) {
   tr_text *s = (tr_text *)sw;
   int64_t total = 0;
   for (int64_t i = 0; i < l->len; i++) total += ((tr_text *)l->d[i])->len + (i ? s->len : 0);
-  tr_text *t = tr_mem(sizeof(tr_text) + (size_t)total);
+  tr_text *t = tr_mem_bytes(sizeof(tr_text) + (size_t)total);
   t->len = total;
   char *p = t->d;
   for (int64_t i = 0; i < l->len; i++) {
@@ -448,11 +748,11 @@ static int64_t tr_order(int64_t lw, int text) {
   tr_list *l = (tr_list *)lw;
   int64_t out = tr_list_new(l->len);
   tr_list *o = (tr_list *)out;
-  int64_t *tmp = tr_mem((size_t)l->len * 8);
+  int64_t *tmp = tr_mem_bytes((size_t)l->len * 8);
   for (int64_t i = 0; i < l->len; i++) o->d[i] = i;
   o->len = l->len;
   tr_msort(o->d, tmp, l->len, l->d, text);
-  free(tmp);
+  tr_release(tmp);
   return out;
 }
 API int64_t tr_order_ints(int64_t l) { return tr_order(l, 0); }
@@ -487,8 +787,8 @@ API int64_t tr_map_new(int64_t text) {
   m->cap = 8;
   m->e = tr_mem((size_t)m->cap * sizeof(tr_ent));
   m->slots = 16;
-  m->idx = calloc((size_t)m->slots, 8);
-  if (!m->idx) tr_die("out of memory");
+  m->idx = tr_mem_bytes((size_t)m->slots * 8);
+  memset(m->idx, 0, (size_t)m->slots * 8);
   return (int64_t)m;
 }
 
@@ -536,11 +836,11 @@ API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
       if (m->e[i].live) m->e[n++] = m->e[i];
     m->used = n;
     while (m->cap < (n + 1) * 2) m->cap *= 2;
-    m->e = realloc(m->e, (size_t)m->cap * sizeof(tr_ent));
+    m->e = tr_grow(m->e, (size_t)m->cap * sizeof(tr_ent));
     while (m->slots < m->cap * 2) m->slots *= 2;
-    free(m->idx);
-    m->idx = calloc((size_t)m->slots, 8);
-    if (!m->e || !m->idx) tr_die("out of memory");
+    tr_release(m->idx);
+    m->idx = tr_mem_bytes((size_t)m->slots * 8);
+    memset(m->idx, 0, (size_t)m->slots * 8);
     for (int64_t i = 0; i < n; i++) tr_map_place(m, i);
   }
   tr_ent *e = &m->e[m->used];
@@ -657,7 +957,7 @@ API int64_t tr_sort_by(int64_t lw, int64_t before) {
 #endif
   if (l->len != n) tr_die("sort_by: the list changed length while it was being sorted");
   memcpy(l->d, v, (size_t)n * 8);
-  free(v);
+  tr_release(v);
   return 0;
 }
 
@@ -695,7 +995,7 @@ API int64_t tr_pad_left(int64_t tw, int64_t width, int64_t fw) {
   tr_text *t = (tr_text *)tw, *f = (tr_text *)fw;
   if (f->len != 1) tr_die("pad_left: the fill must be one byte");
   if (t->len >= width) return tw;
-  tr_text *o = tr_mem(sizeof(tr_text) + (size_t)width);
+  tr_text *o = tr_mem_bytes(sizeof(tr_text) + (size_t)width);
   o->len = width;
   memset(o->d, f->d[0], (size_t)(width - t->len));
   memcpy(o->d + (width - t->len), t->d, (size_t)t->len);
@@ -796,7 +1096,7 @@ API int64_t tr_is_ok(int64_t r) { return ((int64_t *)r)[0] == 0; }
 typedef struct { int64_t sign; int64_t n; uint32_t d[]; } tr_big; /* sign is -1, 0 or 1 */
 
 static tr_big *tr_big_alloc(int64_t n) {
-  tr_big *b = tr_mem(sizeof(tr_big) + (size_t)n * 4);
+  tr_big *b = tr_mem_bytes(sizeof(tr_big) + (size_t)n * 4);
   b->sign = 1;
   b->n = n;
   memset(b->d, 0, (size_t)n * 4);
@@ -995,12 +1295,12 @@ API int64_t tr_parse_big(int64_t tw) {
 API int64_t tr_big_to_text(int64_t aw) {
   tr_big *a = (tr_big *)aw;
   if (a->sign == 0) return tr_text_new((int64_t)"0", 1);
-  char *buf = tr_mem((size_t)a->n * 9 + 2), *p = buf;
+  char *buf = tr_mem_bytes((size_t)a->n * 9 + 2), *p = buf;
   if (a->sign < 0) *p++ = '-';
   p += sprintf(p, "%u", a->d[a->n - 1]);
   for (int64_t i = a->n - 2; i >= 0; i--) p += sprintf(p, "%09u", a->d[i]);
   int64_t t = tr_text_new((int64_t)buf, p - buf);
-  free(buf);
+  tr_release(buf);
   return t;
 }
 

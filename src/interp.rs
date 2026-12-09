@@ -28,6 +28,9 @@ pub struct Machine<'a> {
     /// literal, which is kept for as long as the definition is. A host whose
     /// memory is emptied after each call uses it to keep these apart.
     pub literal: fn(bool),
+    /// Runtime ids of `free` and `gc_pin`.
+    pub free: usize,
+    pub pin: usize,
     /// The lowest address the stack may reach before a call is refused with a
     /// fault, or 0 for no check. Without it, recursion that is too deep ends
     /// the process with no explanation.
@@ -43,6 +46,9 @@ pub struct Machine<'a> {
 pub static mut MACHINE: *const Machine<'static> = std::ptr::null();
 /// The function `sort_by` is currently ordering with.
 static mut SORT_FN: usize = 0;
+/// Locals of a function that fit in its native stack frame.
+#[cfg(not(target_arch = "wasm32"))]
+const SMALL_FRAME: usize = 16;
 
 /// Entry point for compiled code (and the runtime's `tr_call`) reaching a
 /// definition that is interpreted.
@@ -108,9 +114,32 @@ impl<'a> Machine<'a> {
         }
         self.depth.set(depth);
         let (f, base) = self.fns[id].expect("definition is neither compiled nor resolved");
-        let mut frame = vec![0i64; f.nlocals.max(args.len())];
-        frame[..args.len()].copy_from_slice(args);
-        let out = match self.exec(&f.body, &mut frame, ((id as i64) << 24) - base as i64) {
+        let n = f.nlocals.max(args.len());
+        let tag = ((id as i64) << 24) - base as i64;
+        // The collector finds a function's working values by reading the
+        // native stack, so natively the frame lives there, or for a large
+        // function in a block the collector scans. In a browser nothing is
+        // collected during a call and the stack is small: use Rust's heap.
+        #[cfg(target_arch = "wasm32")]
+        let flow = {
+            let mut frame = vec![0i64; n];
+            frame[..args.len()].copy_from_slice(args);
+            self.exec(&f.body, &mut frame, tag)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let flow = if n <= SMALL_FRAME {
+            let mut frame = [0i64; SMALL_FRAME];
+            frame[..args.len()].copy_from_slice(args);
+            self.exec(&f.body, &mut frame[..n], tag)
+        } else {
+            let p = self.rt(RT_ALLOC, &[n as i64]);
+            let frame = unsafe { std::slice::from_raw_parts_mut(p as *mut i64, n) };
+            frame[..args.len()].copy_from_slice(args);
+            let flow = self.exec(&f.body, frame, tag);
+            self.rt(self.free, &[p]);
+            flow
+        };
+        let out = match flow {
             Flow::Ret(v) => v,
             _ => 0,
         };
@@ -285,6 +314,9 @@ impl<'a> Machine<'a> {
                     (self.literal)(true);
                     v = self.rt(RT_TEXT_NEW, &[s.as_ptr() as i64, s.len() as i64]);
                     (self.literal)(false);
+                    // Only the syntax tree refers to it, which the collector
+                    // does not read.
+                    self.rt(self.pin, &[v]);
                     cache.set(v);
                 }
                 v
@@ -303,11 +335,13 @@ impl<'a> Machine<'a> {
                 }
             }
             EK::Variant(_, _, args, tag) => {
-                let vals: Vec<i64> = args.iter().map(|x| self.eval(x, f)).collect();
-                let p = self.rt(RT_ALLOC, &[vals.len() as i64 + 1]);
-                unsafe {
-                    *(p as *mut i64) = *tag as i64;
-                    std::ptr::copy_nonoverlapping(vals.as_ptr(), (p as *mut i64).add(1), vals.len());
+                // Parts are stored as they are made: a value held only in a
+                // Rust vector would be invisible to the collector.
+                let p = self.rt(RT_ALLOC, &[args.len() as i64 + 1]);
+                unsafe { *(p as *mut i64) = *tag as i64 };
+                for (i, x) in args.iter().enumerate() {
+                    let v = self.eval(x, f);
+                    unsafe { *(p as *mut i64).add(i + 1) = v };
                 }
                 p
             }
@@ -321,9 +355,11 @@ impl<'a> Machine<'a> {
             EK::FnRef(_, id) => *id as i64,
             EK::Float(x) => x.to_bits() as i64,
             EK::Tuple(parts) => {
-                let vals: Vec<i64> = parts.iter().map(|x| self.eval(x, f)).collect();
-                let p = self.rt(RT_ALLOC, &[vals.len() as i64]);
-                unsafe { std::ptr::copy_nonoverlapping(vals.as_ptr(), p as *mut i64, vals.len()) };
+                let p = self.rt(RT_ALLOC, &[parts.len() as i64]);
+                for (i, x) in parts.iter().enumerate() {
+                    let v = self.eval(x, f);
+                    unsafe { *(p as *mut i64).add(i) = v };
+                }
                 p
             }
             // Reached only through `tried`, which handles the error case.
@@ -385,20 +421,17 @@ impl<'a> Machine<'a> {
             EK::Neg(v) => self.eval(v, f).wrapping_neg(),
             EK::Not(v) => (self.eval(v, f) == 0) as i64,
             EK::StructLit(_, fields) => {
-                // On the heap, not the stack: this function recurses, and where
-                // the stack is small (a browser) every byte of its frame counts.
-                let mut vals = vec![0i64; fields.len()];
-                for (_, x, idx) in fields {
-                    vals[*idx] = self.eval(x, f);
-                }
                 let p = self.rt(RT_ALLOC, &[fields.len() as i64]);
-                unsafe { std::ptr::copy_nonoverlapping(vals.as_ptr(), p as *mut i64, fields.len()) };
+                for (_, x, idx) in fields {
+                    let v = self.eval(x, f);
+                    unsafe { *(p as *mut i64).add(*idx) = v };
+                }
                 p
             }
             EK::ListLit(items) => {
-                let vals: Vec<i64> = items.iter().map(|x| self.eval(x, f)).collect();
-                let l = self.rt(RT_LIST_NEW, &[vals.len() as i64]);
-                for v in vals {
+                let l = self.rt(RT_LIST_NEW, &[items.len() as i64]);
+                for x in items {
+                    let v = self.eval(x, f);
                     self.rt(self.push, &[l, v]);
                 }
                 l

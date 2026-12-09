@@ -100,11 +100,12 @@ For a set, use `map[K, bool]` with `has`.
 **Ints wrap around silently** when a result does not fit in 64 bits (about
 9.2e18). Nothing faults. If a sum or product can exceed that, use `big`.
 
-**Memory is not given back while a native program runs.** Everything a program
-allocates stays allocated until it exits, so a loop that builds a new list,
-text, map or `big` on every pass uses more memory on every pass. Reuse a
-value where a program runs long. (In a browser, memory is given back after
-each call from the page.)
+**Memory is freed for you.** A value is kept for as long as the program can
+still reach it and is freed some time after that; there is nothing to call
+and nothing to declare. A loop that builds a new list, text or map on every
+pass does not use more memory on every pass. (Two exceptions: a `rust type`
+value is never freed, and neither is a Tern struct, enum or map that has been
+passed to a `rust fn` as an opaque value.)
 
 Lists, maps, structs, tuples and enum values are **references**: assigning or passing
 one does not copy it, and a change made through one name is visible through
