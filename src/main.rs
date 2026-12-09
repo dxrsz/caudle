@@ -1,4 +1,4 @@
-use tern::{cgen, check, db, interp, native, print, rust, syntax, wasm};
+use tern::{cgen, check, db, interp, native, print, refactor, rust, syntax, wasm};
 
 use db::Db;
 use std::collections::HashMap;
@@ -19,6 +19,15 @@ write
   mv OLD NEW          rename a definition and every reference to it; the new
                       name may be in another scope
   mv OLD:: NEW::      move a whole scope (`::` alone is the top level)
+  add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]
+                      give the functions a new last parameter and make every
+                      caller supply it: a caller given a TYPE passes its field,
+                      one with a parameter of that name passes it on, and any
+                      other gains the parameter too, and so on up through its
+                      callers. `main` passes the default. One checked write.
+  replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]
+                      replace the text OLD with NEW in every definition that
+                      has it (as `show` prints them), as one checked write
 
 read
   index [SCOPE] [--depth N] [--all]
@@ -436,6 +445,137 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
     }
 }
 
+/// `tern add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]`
+fn add_param(db: &mut Db, rest: &[String]) -> R<()> {
+    const USAGE: &str = "usage: tern add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]";
+    let (mut from, mut default, mut dry) = (None, None, false);
+    let mut plain = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--from" | "--default" => {
+                let v = rest.get(i + 1).ok_or(USAGE)?.clone();
+                if rest[i] == "--from" {
+                    from = Some(v)
+                } else {
+                    default = Some(v)
+                }
+                i += 1;
+            }
+            "--dry-run" => dry = true,
+            a if a.starts_with("--") => return Err(USAGE.into()),
+            a => plain.push(a.to_string()),
+        }
+        i += 1;
+    }
+    if plain.len() < 2 {
+        return Err(USAGE.into());
+    }
+    let param = refactor::parse_param(&plain[0])?;
+    let plan = refactor::add_param(db, &param, &plain[1..], from.as_deref(), default.as_deref())?;
+    let list = |names: &[String]| {
+        let shown = names[..names.len().min(6)].join(", ");
+        if names.len() > 6 { format!("{shown}, and {} more", names.len() - 6) } else { shown }
+    };
+    let ty = print::short().ty(&param.ty);
+    println!("{} function(s) gain `{}: {ty}`: {}", plan.gained.len(), param.name, list(&plan.gained));
+    if !plan.sourced.is_empty() {
+        let how = &plan.sourced[0].1;
+        let names: Vec<String> = plan.sourced.iter().map(|s| s.0.clone()).collect();
+        let same = plan.sourced.iter().all(|s| s.1 == *how);
+        println!(
+            "{} function(s) pass a value they already have{}: {}",
+            names.len(),
+            if same { format!(" (`{how}`)") } else { String::new() },
+            list(&names)
+        );
+    }
+    if !plan.defaulted.is_empty() {
+        println!("{} function(s) pass the default `{}`: {}", plan.defaulted.len(), default.as_deref().unwrap_or(""), list(&plan.defaulted));
+    }
+    println!("{} call(s) changed", plan.calls);
+    if dry {
+        println!("dry run: nothing was changed");
+        return Ok(());
+    }
+    let report = db.put(&plan.text)?;
+    println!("{}", report.last().map_or("", |s| s.as_str()));
+    Ok(())
+}
+
+/// `tern replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]`: the same
+/// edit to the text of many definitions, as one checked write.
+fn replace(db: &mut Db, rest: &[String]) -> R<()> {
+    const USAGE: &str = "usage: tern replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]";
+    let (mut scope, mut name, mut dry) = (String::new(), None, false);
+    let mut plain = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--in" | "--name" => {
+                let v = rest.get(i + 1).ok_or(USAGE)?.clone();
+                if rest[i] == "--in" {
+                    scope = v.trim_end_matches("::").to_string()
+                } else {
+                    name = Some(v)
+                }
+                i += 1;
+            }
+            "--dry-run" => dry = true,
+            a => plain.push(a.to_string()),
+        }
+        i += 1;
+    }
+    let [old, new] = plain.as_slice() else { return Err(USAGE.into()) };
+    if old.is_empty() {
+        return Err(USAGE.into());
+    }
+    let mut names = db.in_scope(&scope);
+    if let Some(pattern) = &name {
+        names.retain(|n| glob(pattern, n) || glob(pattern, syntax::leaf(n)));
+    }
+    let ids: Vec<usize> = names.iter().map(|n| db.names[n]).collect();
+    db.load(&ids)?;
+    let (mut text, mut defs, mut lines) = (String::new(), 0, 0);
+    let mut sample = Vec::new();
+    for id in ids {
+        let item = db.shown(id);
+        let scope = syntax::scope_of(&item.name).to_string();
+        let user = |n: &str| db.lookup(&scope, n).is_some();
+        let shown = print::Pr { user: &user, ..print::short() }.item(&item);
+        if !shown.contains(old.as_str()) {
+            continue;
+        }
+        defs += 1;
+        for l in shown.lines().filter(|l| l.contains(old.as_str())) {
+            lines += 1;
+            if sample.len() < 5 {
+                sample.push(format!("  {}:\n    - {}\n    + {}", item.name, l.trim(), l.trim().replace(old.as_str(), new)));
+            }
+        }
+        text.push_str(&shown.replace(old.as_str(), new));
+        text.push('\n');
+    }
+    if defs == 0 {
+        println!("`{old}` appears in no definition{}", if scope.is_empty() { String::new() } else { format!(" in `{scope}`") });
+        return Ok(());
+    }
+    println!("{lines} line(s) in {defs} definition(s):");
+    for s in &sample {
+        println!("{s}");
+    }
+    if lines > sample.len() {
+        println!("  ... and {} more line(s)", lines - sample.len());
+    }
+    if dry {
+        println!("dry run: nothing was changed");
+        return Ok(());
+    }
+    let report = db.put(&text)?;
+    println!("{}", report.last().map_or("", |s| s.as_str()));
+    Ok(())
+}
+
 /// `tern find`: definitions by name, signature, body text or what they use.
 fn find(db: &mut Db, rest: &[String]) -> R<()> {
     const USAGE: &str = "usage: tern find [--in SCOPE] [--name PATTERN] [--sig TEXT] [--text TEXT] [--uses NAME] [--reaches NAME]";
@@ -668,6 +808,8 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "index" => index(db, rest)?,
+        "add-param" => add_param(db, rest)?,
+        "replace" => replace(db, rest)?,
         "find" => find(db, rest)?,
         // `tern mv a::b:: c::` moves a scope: every definition in it.
         "mv" if rest.len() == 2 && rest[0].ends_with("::") => {

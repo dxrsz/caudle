@@ -19,6 +19,8 @@ pub mod db;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod refactor;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod rust;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wasm;

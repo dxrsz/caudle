@@ -1,0 +1,268 @@
+//! Changes that are stated, not scripted.
+//!
+//! `add_param` gives functions a new parameter and makes every caller supply
+//! it. A caller that has the value to hand (a parameter of a given struct
+//! type with the right field, or a parameter of the same name and type)
+//! passes it. A caller that does not gains the parameter itself, and so its
+//! callers are visited in turn. The result is the text of every definition
+//! that changes, to go through `put` like any other write: one check, one
+//! commit, or nothing.
+
+use crate::db::{locals_of, relative, Db};
+use crate::print::{short, Pr};
+use crate::syntax::*;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+type R<T> = Result<T, String>;
+
+pub struct Plan {
+    /// The changed definitions, as `put` reads them.
+    pub text: String,
+    /// Functions that gain the parameter.
+    pub gained: Vec<String>,
+    /// Functions that pass the value from something they already have.
+    pub sourced: Vec<(String, String)>,
+    /// Functions that pass the default.
+    pub defaulted: Vec<String>,
+    pub calls: usize,
+}
+
+fn expr(kind: EK) -> Expr {
+    Expr { kind, ty: Ty::Unit, line: 0 }
+}
+
+/// Parses `NAME: TYPE`.
+pub fn parse_param(text: &str) -> R<Param> {
+    let bad = || format!("`{text}` is not a parameter; write it as `name: type`, for example 'mode: int'");
+    let mut items = parse_items(&format!("fn x__({text}) {{\n}}\n")).map_err(|_| bad())?;
+    match items.pop().map(|i| i.kind) {
+        Some(ItemKind::Fn(mut f)) if f.params.len() == 1 => Ok(f.params.pop().unwrap()),
+        _ => Err(bad()),
+    }
+}
+
+fn parse_expr(text: &str) -> R<Expr> {
+    let bad = || format!("`{text}` is not an expression");
+    let mut items = parse_items(&format!("fn x__() {{\n  let y__ = {text}\n}}\n")).map_err(|_| bad())?;
+    let Some(ItemKind::Fn(mut f)) = items.pop().map(|i| i.kind) else { return Err(bad()) };
+    match f.body.pop().map(|s| s.kind) {
+        Some(SK::Let { init, .. }) if f.body.is_empty() => Ok(init),
+        _ => Err(bad()),
+    }
+}
+
+/// Calls `f` on every expression in a body, outermost first.
+fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+    fn walk(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+        f(e);
+        match &mut e.kind {
+            EK::Call(_, args, _) | EK::ListLit(args) | EK::Tuple(args) | EK::Variant(_, _, args, _) => args.iter_mut().for_each(|a| walk(a, f)),
+            EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) => walk(o, f),
+            EK::Index(a, b) | EK::Bin(_, a, b) => {
+                walk(a, f);
+                walk(b, f);
+            }
+            EK::IfElse(a, b, c) => {
+                walk(a, f);
+                walk(b, f);
+                walk(c, f);
+            }
+            EK::StructLit(_, fields) => fields.iter_mut().for_each(|x| walk(&mut x.1, f)),
+            EK::MapLit(entries) => entries.iter_mut().for_each(|(k, v)| {
+                walk(k, f);
+                walk(v, f);
+            }),
+            EK::Int(_) | EK::Bool(_) | EK::Char(_) | EK::Str(..) | EK::Local(..) | EK::FnRef(..) | EK::Float(_) => {}
+        }
+    }
+    for s in body {
+        match &mut s.kind {
+            SK::Let { init, .. } | SK::LetTuple { init, .. } => walk(init, f),
+            SK::Assign(t, v) => {
+                walk(t, f);
+                walk(v, f);
+            }
+            SK::If(c, t, e) => {
+                walk(c, f);
+                each_expr(t, f);
+                each_expr(e, f);
+            }
+            SK::While(c, b) => {
+                walk(c, f);
+                each_expr(b, f);
+            }
+            SK::For { lo, hi, body, .. } => {
+                walk(lo, f);
+                walk(hi, f);
+                each_expr(body, f);
+            }
+            SK::ForEach { list, body, .. } => {
+                walk(list, f);
+                each_expr(body, f);
+            }
+            SK::Match { subject, arms, els } => {
+                walk(subject, f);
+                arms.iter_mut().for_each(|a| each_expr(&mut a.body, f));
+                if let Some(b) = els {
+                    each_expr(b, f);
+                }
+            }
+            SK::Return(Some(v)) | SK::Expr(v) => walk(v, f),
+            SK::Return(None) | SK::Break | SK::Continue => {}
+        }
+    }
+}
+
+/// How one function supplies the value to the calls it makes.
+enum Supply {
+    /// It has (or gains) a parameter of this name.
+    Param,
+    /// `param.field` of a struct it is given.
+    Field(String, String),
+    Default,
+}
+
+pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&str>, default: Option<&str>) -> R<Plan> {
+    check_path(&param.name, false).ok().filter(|_| !param.name.contains("::")).ok_or(format!("`{}` is not a valid parameter name", param.name))?;
+    let default_expr = default.map(parse_expr).transpose()?;
+    // `--from Order.rounding`: a function given an `Order` passes its `rounding`.
+    let from = match from {
+        Some(text) => {
+            let bad = || format!("`{text}`: write --from as TYPE.field, for example Order.rounding");
+            let (ty, field) = text.rsplit_once('.').ok_or_else(bad)?;
+            let d = db.get(ty)?;
+            let ItemKind::Struct(fields) = &d.item.kind else { return Err(format!("`{ty}` is not a struct")) };
+            let f = fields.iter().find(|f| f.name == field).ok_or(format!("struct `{ty}` has no field `{field}`"))?;
+            if f.ty != param.ty {
+                return Err(format!("`{text}` is {} but the new parameter is {}", short().ty(&f.ty), short().ty(&param.ty)));
+            }
+            Some((ty.to_string(), field.to_string()))
+        }
+        None => None,
+    };
+    let mut gain: BTreeSet<String> = BTreeSet::new();
+    for t in targets {
+        let d = db.get(t)?;
+        match &d.item.kind {
+            ItemKind::Fn(f) => {
+                if f.params.iter().any(|p| p.name == param.name) {
+                    return Err(format!("`{t}` already has a parameter called `{}`", param.name));
+                }
+            }
+            ItemKind::RustFn { .. } => return Err(format!("`{t}` is a `rust fn`; change its Rust body and signature by hand, then use this command on its callers")),
+            _ => return Err(format!("`{t}` is not a function")),
+        }
+        gain.insert(t.clone());
+    }
+    let mut supply: BTreeMap<String, Supply> = BTreeMap::new();
+    let mut todo: Vec<String> = gain.iter().cloned().collect();
+    let mut problems = Vec::new();
+    while let Some(t) = todo.pop() {
+        let users = db.dependents(&t);
+        db.load(&users)?;
+        for id in users {
+            let item = &db.defs[&id].item;
+            let g = item.name.clone();
+            let ItemKind::Fn(f) = &item.kind else { continue };
+            let locals = locals_of(item);
+            if locals.iter().any(|l| *l == t) {
+                continue; // a variable of that name hides the function here
+            }
+            // Does it call `t`, or use it as a value?
+            let (mut calls, mut as_value) = (false, false);
+            let mut body = f.body.clone();
+            each_expr(&mut body, &mut |e| match &e.kind {
+                EK::Call(n, _, _) if *n == t => calls = true,
+                EK::Local(n, _) | EK::FnRef(n, _) if *n == t => as_value = true,
+                _ => {}
+            });
+            if as_value {
+                problems.push(format!("`{g}` uses `{t}` as a value (passes it to something); its type would change"));
+            }
+            if !calls || supply.contains_key(&g) {
+                continue;
+            }
+            let how = if gain.contains(&g) {
+                Supply::Param
+            } else if let Some(p) = f.params.iter().find(|p| p.name == param.name) {
+                if p.ty != param.ty {
+                    problems.push(format!("`{g}` already has a parameter `{}` of another type; choose another name", param.name));
+                }
+                Supply::Param
+            } else if let Some(p) = from.as_ref().and_then(|(ty, _)| f.params.iter().find(|p| p.ty == Ty::Struct(ty.clone()))) {
+                Supply::Field(p.name.clone(), from.as_ref().unwrap().1.clone())
+            } else if g == "main" {
+                if default_expr.is_none() {
+                    problems.push(format!("`main` calls `{t}` and has nothing to pass; give --default EXPR for what it should pass"));
+                }
+                Supply::Default
+            } else {
+                if locals.iter().any(|l| *l == param.name) {
+                    problems.push(format!("`{g}` has a variable called `{}`; choose another name", param.name));
+                }
+                gain.insert(g.clone());
+                todo.push(g.clone());
+                Supply::Param
+            };
+            supply.insert(g, how);
+        }
+    }
+    if !problems.is_empty() {
+        problems.sort();
+        problems.dedup();
+        let more = if problems.len() > 20 { format!("\n... and {} more", problems.len() - 20) } else { String::new() };
+        problems.truncate(20);
+        return Err(format!("{}{more}\nnothing was changed", problems.join("\n")));
+    }
+    // Rewrite: the parameter on every function that gains it, and the value
+    // on every call to one of those.
+    let all: HashSet<String> = db.names.keys().cloned().collect();
+    let mut changed: BTreeSet<String> = gain.clone();
+    changed.extend(supply.keys().cloned());
+    let ids: Vec<usize> = changed.iter().map(|n| db.names[n]).collect();
+    db.load(&ids)?;
+    let mut text = String::new();
+    let mut calls = 0;
+    for name in &changed {
+        let mut item = db.defs[&db.names[name]].item.clone();
+        let locals = locals_of(&item);
+        let ItemKind::Fn(f) = &mut item.kind else { unreachable!() };
+        if let Some(how) = supply.get(name) {
+            let value = match how {
+                Supply::Param => expr(EK::Local(param.name.clone(), 0)),
+                Supply::Field(p, field) => expr(EK::Field(Box::new(expr(EK::Local(p.clone(), 0))), field.clone(), 0)),
+                Supply::Default => default_expr.clone().unwrap(),
+            };
+            each_expr(&mut f.body, &mut |e| {
+                if let EK::Call(n, args, _) = &mut e.kind {
+                    if gain.contains(n.as_str()) && !locals.iter().any(|l| l == n) {
+                        args.push(value.clone());
+                        calls += 1;
+                    }
+                }
+            });
+        }
+        if gain.contains(name) {
+            f.params.push(param.clone());
+        }
+        let item = relative(&all, &item);
+        let scope = scope_of(&item.name).to_string();
+        let user = |n: &str| db.lookup(&scope, n).is_some();
+        text.push_str(&Pr { user: &user, ..short() }.item(&item));
+        text.push('\n');
+    }
+    let mut sourced = Vec::new();
+    let mut defaulted = Vec::new();
+    for (g, how) in &supply {
+        match how {
+            Supply::Field(p, field) => sourced.push((g.clone(), format!("{p}.{field}"))),
+            Supply::Default => defaulted.push(g.clone()),
+            Supply::Param => {
+                if !gain.contains(g) {
+                    sourced.push((g.clone(), param.name.clone()));
+                }
+            }
+        }
+    }
+    Ok(Plan { text, gained: gain.into_iter().collect(), sourced, defaulted, calls })
+}

@@ -1,0 +1,39 @@
+struct Order { qty: int, price: int, rounding: int }
+
+fn percent(total: int, p: int) -> int {
+  return total * p / 100
+}
+
+fn fee(total: int) -> int {
+  return 5 + percent(total, 2)
+}
+
+fn before(a: int, b: int) -> bool {
+  return percent(a, 10) < percent(b, 10)
+}
+
+scope rules
+
+fn discount(total: int, tier: int) -> int {
+  let first = percent(total, 3)
+  return first + percent(total - first, tier)
+}
+
+fn total(o: Order) -> int {
+  let start = o.qty * o.price
+  return start - discount(start, 2) + fee(start)
+}
+
+scope
+
+fn report(total: int) -> int {
+  return percent(total, 50)
+}
+
+fn main() {
+  print(rules::total(Order { qty: 3, price: 250, rounding: 1 }))
+  print(report(99))
+  let xs = [30, 10, 20]
+  sort_by(xs, before)
+  print(xs[0])
+}

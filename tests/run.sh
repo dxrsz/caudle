@@ -190,6 +190,20 @@ st rm ranking:: 2>&1 | grep -q 'still used by: main'; reg $? "removing a scope s
 printf 'fn f(a::b: int) -> int {\n  return 1\n}\n' | st put 2>&1 | grep -q "only a definition's name may have"; reg $? "a variable cannot be a path"
 printf 'scope Geo\nfn f() -> int {\n  return 1\n}\n' | st put 2>&1 | grep -q 'starts with a lower-case letter'; reg $? "a scope name must be lower case"
 
+# Changes stated as commands: a new parameter threaded through callers, and
+# the same text edit in many definitions.
+TD="$W/thread.db"; tt() { "$T" --db "$TD" "$@"; }
+tt put tests/thread.tn > /dev/null
+tt add-param 'mode: int' percent --from Order.rounding 2>&1 | grep -q 'uses `before` as a value' && tt show percent | grep -q '^fn percent(total: int, p: int) -> int'; reg $? "add-param is refused, whole, when a function gaining it is used as a value"
+tt rm before > /dev/null 2>&1; printf 'fn main() {\n  print(rules::total(Order { qty: 3, price: 250, rounding: 1 }))\n  print(report(99))\n}\n' | tt put > /dev/null && tt rm before > /dev/null
+tt add-param 'mode: int' percent --from Order.rounding 2>&1 | grep -q 'give --default EXPR'; reg $? "add-param says when main has nothing to pass"
+tt add-param 'mode: int' percent --from Order.rounding --default 0 --dry-run | grep -q '4 function(s) gain' && tt show fee | grep -q '^fn fee(total: int) -> int'; reg $? "add-param --dry-run reports and changes nothing"
+tt add-param 'mode: int' percent --from Order.rounding --default 0 > "$W/o" && grep -q '1 function(s) pass a value they already have (`o.rounding`)' "$W/o" && grep -q '7 call(s) changed' "$W/o" \
+  && tt show rules::total | grep -q 'discount(start, 2, o.rounding) + fee(start, o.rounding)' && tt show main | grep -q 'report(99, 0)' && [ "$(tt run --interp --no-warm | head -1)" = 734 ] && tt check > /dev/null; reg $? "add-param threads a parameter up to where the value is"
+tt add-param 'mode: text' fee 2>&1 | grep -q 'already has a parameter called'; reg $? "add-param refuses a name already taken"
+tt replace 'total * p / 100' '(total * p + mode) / 100' --dry-run | grep -q 'dry run' && tt replace 'total * p / 100' '(total * p + mode * 50) / 100' | grep -q '1 line(s) in 1 definition' && [ "$(tt run --interp --no-warm | head -1)" = 732 ]; reg $? "replace edits text in place and the result is checked"
+tt replace 'mode * 50' 'nope * 50' 2>&1 | grep -q 'nothing was changed' && [ "$(tt run --no-warm | head -1)" = 732 ]; reg $? "a replace that does not check changes nothing"
+
 # Recursion that is too deep is a fault, with earlier output kept, and a
 # release build has the same room as `tern run`.
 printf 'fn deep(n: int) -> int {\n  if n == 0 { return 0 }\n  let below = deep(n - 1)\n  return below + 1\n}\nfn main() {\n  print("before")\n  print(deep(parse_int(input()[0])))\n}\n' | t put > /dev/null

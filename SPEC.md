@@ -19,6 +19,8 @@ directory is `$TERN_DB`, or `./tern.db`.
 | `tern put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). |
 | `tern rm NAME...` | Remove definitions (`SCOPE::` for a whole scope). Refused while anything else uses them. |
 | `tern mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `tern mv OLD:: NEW::` moves a whole scope. |
+| `tern add-param 'NAME: TYPE' FN...` | Give functions a new last parameter and make every caller supply it, through as many levels of callers as it takes. See "Changing many definitions at once". |
+| `tern replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. |
 | `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
 | `tern run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
 
@@ -76,6 +78,53 @@ fn main() {
   includes the stored names listed at the end, such as `sort_ints`; `tern ls`
   marks every definition that does this.
 - Comments inside a function body are accepted but not stored.
+
+### Changing many definitions at once
+
+There are no global variables, so a value needed deep in a program has to be
+passed down to it. When a function needs a new argument, do not edit its
+callers one by one or rewrite a dump of the program with a script. Say what
+you want:
+
+```
+tern add-param 'mode: int' percent --from Order.rounding
+```
+
+This gives `percent` a new last parameter `mode: int`, then visits every
+function that calls it:
+
+- one that is given an `Order` passes that order's `rounding`
+  (`percent(x, 5, o.rounding)`) and is finished;
+- one that already has a parameter `mode: int` passes it on;
+- any other gains `mode: int` itself and passes it, and then **its** callers
+  are visited the same way.
+
+So the parameter is threaded up every chain of calls until it reaches a
+function that has the value. It is one write: checked whole, applied whole,
+or refused with nothing changed and the reasons listed.
+
+- Several functions can be named at once: `tern add-param 'mode: int' percent
+  tax::rate --from Order.rounding`.
+- `--from TYPE.field` is optional. Without it the parameter goes all the way
+  up. `main` cannot take parameters, so if a chain reaches it, give
+  `--default EXPR` for what `main` should pass.
+- `--dry-run` prints what would change (how many functions gain the
+  parameter, how many pass a value, how many calls) and changes nothing.
+- The bodies of the functions you named are not otherwise changed: afterwards
+  `put` a new body for each that uses the new parameter.
+- It is refused if a function that would gain the parameter is passed as a
+  value (to `sort_by`, or as a `fn(...)` argument), since its type would
+  change, or if the name is already a variable in a function on the way.
+
+For the same small edit in many places, `tern replace OLD NEW` changes the
+text in every definition that has it, as `tern show` prints them:
+
+```
+tern replace 'total * pct / 100' 'percent(total, pct, mode)' --in rules --dry-run
+```
+
+It prints the lines it changes. The result is checked like any `put`, so an
+edit that breaks something changes nothing.
 
 ### Scopes
 
