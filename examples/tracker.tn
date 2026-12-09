@@ -18,18 +18,45 @@
 //   GET  /stats                    JSON
 //   POST /shutdown
 //
+//   GET  /app/                     the browser front-end (examples/tracker-web)
+//
+// The functions under "shared with the browser" are also compiled to
+// WebAssembly and called from that front-end, so the page and the server
+// apply the same rules from the same definitions.
+//
 // Environment: TRACKER_ADDR (default 127.0.0.1:8087), TRACKER_LOG
-// (default tracker.log).
+// (default tracker.log), TRACKER_WEB (default examples/tracker-web/dist).
 
 crate tiny_http = "0.12"
 
 // Answers requests until the handler says to stop. Returns how many it served.
-rust fn serve(addr: text, app: App, handle: fn(App, text, text, text) -> (int, text, text, bool)) -> int {
+rust fn serve(addr: text, web_dir: text, app: App, handle: fn(App, text, text, text) -> (int, text, text, bool)) -> int {
     let server = tiny_http::Server::http(addr)?;
     let mut served = 0i64;
     for mut request in server.incoming_requests() {
         let method = request.method().to_string();
         let url = request.url().to_string();
+        // The front-end's files are sent as they are, without asking Tern.
+        if method == "GET" && (url == "/app" || url.starts_with("/app/")) {
+            let name = url.trim_start_matches("/app").trim_start_matches('/').split('?').next().unwrap_or("");
+            let name = if name.is_empty() { "index.html" } else { name };
+            let kind = match name.rsplit('.').next() {
+                Some("html") => "text/html; charset=utf-8",
+                Some("js") => "text/javascript",
+                Some("wasm") => "application/wasm",
+                Some("css") => "text/css",
+                _ => "application/octet-stream",
+            };
+            let found = if name.contains("..") { None } else { std::fs::read(std::path::Path::new(web_dir).join(name)).ok() };
+            let (status, bytes) = match found {
+                Some(bytes) => (200, bytes),
+                None => (404, b"not found\n".to_vec()),
+            };
+            let header = tiny_http::Header::from_bytes(&b"Content-Type"[..], kind.as_bytes()).unwrap();
+            let _ = request.respond(tiny_http::Response::from_data(bytes).with_status_code(status as u16).with_header(header));
+            served += 1;
+            continue;
+        }
         let mut body = String::new();
         let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
         let (status, content_type, text, more) = handle(app, &method, &url, &body);
@@ -223,6 +250,67 @@ fn contains(xs: list[text], t: text) -> bool {
   return false
 }
 
+// ---- shared with the browser ----
+
+// A title as it will be stored, or why it cannot be.
+fn check_title(raw: text) -> result[text] {
+  let title = trim(raw)
+  if len(title) == 0 { return err("`title` is required") }
+  if len(title) > 2000 { return err("`title` is longer than 2000 bytes") }
+  if find(title, "\n") >= 0 { return err("`title` must be one line") }
+  return ok(title)
+}
+
+// A comment as it will be stored, or why it cannot be.
+fn check_comment(raw: text) -> result[text] {
+  let words = trim(raw)
+  if len(words) == 0 { return err("`text` is required") }
+  if len(words) > 2000 { return err("`text` is longer than 2000 bytes") }
+  return ok(words)
+}
+
+// Labels as they are stored: lower case, no repeats, alphabetical. They may
+// be separated by commas or spaces.
+fn normalize_labels(raw: text) -> list[text] {
+  let labels: list[text] = []
+  for l in fields(lower(raw), ", ") {
+    if !contains(labels, l) { push(labels, l) }
+  }
+  sort(labels)
+  return labels
+}
+
+// Whether an issue belongs in a listing: `want_status` is open, closed or
+// all; an empty `want_label` or `needle` matches everything.
+fn matches(title: text, body: text, status: text, labels: list[text], want_status: text, want_label: text, needle: text) -> bool {
+  if want_status != "all" && want_status != status { return false }
+  let label = lower(want_label)
+  if len(label) > 0 && !contains(labels, label) { return false }
+  let q = lower(needle)
+  return len(q) == 0 || find(lower(title), q) >= 0 || find(lower(body), q) >= 0
+}
+
+fn more_common(a: (text, int), b: (text, int)) -> bool {
+  return a.1 > b.1 || a.1 == b.1 && a.0 < b.0
+}
+
+// Each label with how many times it occurs, most used first.
+fn rank_labels(labels: list[text]) -> list[(text, int)] {
+  let counts: map[text, int] = {}
+  for l in labels { counts[l] = get(counts, l, 0) + 1 }
+  let ranked: list[(text, int)] = []
+  for l in keys(counts) { push(ranked, (l, counts[l])) }
+  sort_by(ranked, more_common)
+  return ranked
+}
+
+// The body of a form POST: `name=value&name=value`, percent-encoded.
+fn form_body(pairs: list[(text, text)]) -> text {
+  let parts: list[text] = []
+  for p in pairs { push(parts, url_encode(p.0) + "=" + url_encode(p.1)) }
+  return join(parts, "&")
+}
+
 // ---- state and storage ----
 
 fn new_app(log_path: text) -> App {
@@ -255,11 +343,7 @@ fn apply_event(app: App, event: list[text]) -> result[Issue] {
   let kind = event[0]
   if kind == "create" && len(event) == 4 {
     let id = len(app.order) + 1
-    let labels: list[text] = []
-    for l in fields(lower(event[3]), ", ") {
-      if !contains(labels, l) { push(labels, l) }
-    }
-    sort(labels)
+    let labels = normalize_labels(event[3])
     let issue = Issue { id: id, title: event[1], body: event[2], status: Status.Open, labels: labels, comments: [] }
     app.issues[id] = issue
     push(app.order, id)
@@ -320,22 +404,14 @@ fn issue_json(issue: Issue) -> text {
 
 // ---- handlers ----
 
-fn required(form: map[text, text], name: text) -> result[text] {
-  let value = trim(get(form, name, ""))
-  if len(value) == 0 { return err("`" + name + "` is required") }
-  if len(value) > 2000 { return err("`" + name + "` is longer than 2000 bytes") }
-  return ok(value)
-}
-
 fn create(app: App, form: map[text, text]) -> result[Issue] {
-  let title = required(form, "title")?
-  if find(title, "\n") >= 0 { return err("`title` must be one line") }
+  let title = check_title(get(form, "title", ""))?
   let issue = commit(app, ["create", title, trim(get(form, "body", "")), get(form, "labels", "")])?
   return ok(issue)
 }
 
 fn comment(app: App, id: int, form: map[text, text]) -> result[Issue] {
-  let words = required(form, "text")?
+  let words = check_comment(get(form, "text", ""))?
   let issue = commit(app, ["comment", str(id), words])?
   return ok(issue)
 }
@@ -345,38 +421,30 @@ fn list_issues(app: App, query: map[text, text]) -> Reply {
   if status != "open" && status != "closed" && status != "all" {
     return error_reply(400, "`status` must be open, closed or all")
   }
-  let label = lower(get(query, "label", ""))
-  let needle = lower(get(query, "q", ""))
+  let label = get(query, "label", "")
+  let needle = get(query, "q", "")
   let rows: list[text] = []
   for id in app.order {
     let issue = app.issues[id]
-    if status != "all" && status != status_name(issue.status) { continue }
-    if len(label) > 0 && !contains(issue.labels, label) { continue }
-    if len(needle) > 0 && find(lower(issue.title), needle) < 0 && find(lower(issue.body), needle) < 0 { continue }
-    push(rows, issue_json(issue))
+    if matches(issue.title, issue.body, status_name(issue.status), issue.labels, status, label, needle) {
+      push(rows, issue_json(issue))
+    }
   }
   return json_reply(200, "[" + join(rows, ",") + "]")
-}
-
-fn more_common(a: (text, int), b: (text, int)) -> bool {
-  return a.1 > b.1 || a.1 == b.1 && a.0 < b.0
 }
 
 fn stats(app: App) -> Reply {
   var open = 0
   var comments = 0
-  let counts: map[text, int] = {}
+  let used: list[text] = []
   for id in app.order {
     let issue = app.issues[id]
     if is_open(issue) { open += 1 }
     comments += len(issue.comments)
-    for l in issue.labels { counts[l] = get(counts, l, 0) + 1 }
+    for l in issue.labels { push(used, l) }
   }
-  let ranked: list[(text, int)] = []
-  for l in keys(counts) { push(ranked, (l, counts[l])) }
-  sort_by(ranked, more_common)
   let labels: list[text] = []
-  for entry in ranked { push(labels, json_text(entry.0) + ":" + str(entry.1)) }
+  for entry in rank_labels(used) { push(labels, json_text(entry.0) + ":" + str(entry.1)) }
   return json_reply(200, "{\"open\":" + str(open) + ",\"closed\":" + str(len(app.order) - open) + ",\"comments\":" +
     str(comments) + ",\"requests\":" + str(app.requests) + ",\"labels\":{" + join(labels, ",") + "}}")
 }
@@ -476,6 +544,6 @@ fn main() {
   app.replaying = false
   print("loaded " + str(len(app.order)) + " issues from " + app.log_path + "; listening on http://" + addr)
   flush_output()
-  let served = serve(addr, app, handle)
+  let served = serve(addr, env_text("TRACKER_WEB", "examples/tracker-web/dist"), app, handle)
   print("served " + str(served) + " requests")
 }

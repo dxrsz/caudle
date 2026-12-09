@@ -196,6 +196,51 @@ curl -X POST localhost:8087/shutdown
 executable, sends each the same 29 requests with `curl`, restarts it to check
 the log replays, and requires identical responses.
 
+### The same Tern in the browser
+
+[examples/tracker-web](examples/tracker-web) is a front-end for the tracker
+written with [Leptos](https://leptos.dev), a Rust framework that runs in the
+browser as WebAssembly. The page does not reimplement the server's rules. It
+calls them: six functions from the tracker's database are compiled to
+WebAssembly and linked into the Leptos app.
+
+| Tern function | On the server | In the page |
+|---|---|---|
+| `check_title`, `check_comment` | reject a bad request | show the same message as you type |
+| `normalize_labels` | decide what is stored | preview what will be stored |
+| `matches` | filter `GET /issues` | filter the list on every keystroke, with no request |
+| `rank_labels` | build `/stats` | the label buttons and their counts |
+| `form_body` | (its `url_encode` writes the log) | encode what is posted |
+
+![The tracker front-end](examples/tracker-web/screenshot.jpg)
+
+```
+tern --db tracker.db put examples/tracker.tn
+examples/tracker-web/build.sh tracker.db     # tern build --wasm, then trunk
+tern --db tracker.db run                     # then open http://127.0.0.1:8087/app/
+```
+
+`tern build --wasm DIR NAME...` takes the named functions and everything they
+use, and writes a WebAssembly object and a Rust file of typed bindings, so the
+Leptos code calls `shared::check_title(title.get())` and gets a
+`Result<String, String>`.
+
+- It goes through the same C the release build uses, compiled for `wasm32`.
+  The browser has no C library, so a 200-line shim supplies the dozen
+  functions the runtime needs; memory, output and float formatting come from
+  Rust.
+- Each call into Tern runs in an arena that is emptied when the call returns,
+  after the result has been copied into Rust values. So only data crosses
+  (numbers, text, lists, tuples, results), and a page left open does not grow.
+- A function that reaches a `rust fn` is refused, with the reason: the
+  server's Rust is not part of a browser build.
+- The UI itself is Rust. Leptos views are a Rust macro, and Tern does not
+  write them; it supplies the logic behind them.
+
+`tests/wasm.sh` runs a set of Tern functions as WebAssembly under Node and
+compares the results with native. `tests/web.sh` builds the front-end and
+checks the server hands it out.
+
 ## Measurements
 
 One machine (Apple Silicon, clang 21), one run each unless noted.
@@ -248,6 +293,7 @@ See [eval/RESULTS.md](eval/RESULTS.md).
 | Interpreter | `src/interp.rs` |
 | C generation (development and release) | `src/cgen.rs` |
 | Calling `cc`, loading libraries | `src/native.rs` |
+| WebAssembly builds and their Rust bindings | `src/wasm.rs`, `src/wasm_libc.c` |
 | Rust glue generation and Cargo | `src/rust.rs` |
 | Runtime, shared by all ways of running | `src/rt.c` |
 
@@ -299,6 +345,8 @@ tern.db/
   builds the C compiler inlines them; in development builds each operation is
   a call.
 - `?` works only as the whole right-hand side of a statement.
+- In the browser, Tern cannot call Rust or keep values between calls, and a
+  fault stops the page's WebAssembly call with no recovery.
 - Functions are values, but only named ones: there are no closures. A
   function held in a struct field or list must be put in a variable to call it. It is not yet a systems language; it shows the tooling shape
   around a small one.

@@ -535,6 +535,22 @@ How values cross:
   first `put` that adds a crate downloads and builds it, which takes longer.
 - Lists and text are copied across; a `rust type` value is shared.
 
+## Running in a browser
+
+`tern build --wasm DIR NAME...` makes the named functions callable from a Rust
+program compiled to WebAssembly (for example a Leptos or Yew front-end). It
+writes `DIR/tern_app.o` to link and `DIR/tern_app.rs` to include; each
+function appears in Rust under its own name.
+
+- Only data crosses: parameters and results must be `int`, `bool`, `float`,
+  `text`, or lists and tuples of those. A `result[T]` return becomes Rust's
+  `Result<T, String>`. Inside, the functions may use anything (structs, maps,
+  enums, `big`).
+- The functions, and everything they call, must be Tern. One that reaches a
+  `rust fn` is refused.
+- Nothing is kept between calls, so write these as plain functions of their
+  arguments. `print` goes to a hook the Rust side sets; `input()` is empty.
+
 ## Faults
 
 A fault prints `fault: message` to standard error and exits with code 2. Under

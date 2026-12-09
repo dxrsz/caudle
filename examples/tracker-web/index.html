@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Issues</title>
+    <link data-trunk rel="rust" data-wasm-opt="0" />
+    <style>
+      body { font: 16px system-ui, sans-serif; max-width: 46em; margin: 2em auto; padding: 0 1em; color: #1c1c22; }
+      h1 { margin-bottom: 0.2em; }
+      .sub { color: #666; margin-top: 0; }
+      .filters { display: flex; gap: 0.5em; flex-wrap: wrap; align-items: center; margin: 1em 0; }
+      input, select, textarea, button { font: inherit; padding: 0.35em 0.6em; border: 1px solid #bbb; border-radius: 6px; background: #fff; }
+      button { cursor: pointer; }
+      button.label { font-size: 85%; padding: 0.15em 0.6em; background: #eef0ff; border-color: #ccd; }
+      button.label.active { background: #4654d6; color: #fff; border-color: #4654d6; }
+      ul.issues { list-style: none; padding: 0; }
+      ul.issues > li { border: 1px solid #ddd; border-radius: 8px; padding: 0.7em 0.9em; margin-bottom: 0.6em; }
+      li.closed .title { color: #888; text-decoration: line-through; }
+      .title { font-weight: 600; }
+      .tag { background: #eef0ff; border-radius: 4px; padding: 0 0.4em; font-size: 80%; margin-left: 0.3em; }
+      .meta { color: #666; font-size: 85%; }
+      .row { display: flex; gap: 0.5em; align-items: center; flex-wrap: wrap; }
+      .grow { flex: 1; min-width: 12em; }
+      .comments { margin: 0.5em 0 0 0; padding-left: 1.2em; color: #333; font-size: 92%; }
+      form.new { border-top: 1px solid #ddd; margin-top: 1.5em; padding-top: 1em; display: grid; gap: 0.5em; }
+      .hint { font-size: 85%; color: #666; min-height: 1.3em; }
+      .hint.bad { color: #b3261e; }
+      .notice { color: #b3261e; min-height: 1.3em; }
+      .empty { color: #888; }
+    </style>
+  </head>
+  <body></body>
+</html>
