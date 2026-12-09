@@ -444,7 +444,13 @@ product, [Depot](eval/depot/README.md), through 72 ordered feature tickets,
 ending near 12,000 lines. Tern took 66 minutes, Rust 94 and Python 61, with
 Tern and Rust equally correct on hidden tests, and the gap between them
 widened as the program grew: 19% over the first quarter of the tickets, 44%
-over the last. One run each. All of it is in
+over the last.
+
+A second product, [Quiver](eval/quiver/README.md), a graph database with a
+Cypher-like query language built over 55 tickets, gave the same direction on
+harder ground: Tern 53 minutes, Rust 64, Python 53, with Tern and Rust both
+perfect on the hidden tests. Rust's finished program is three times faster
+than Tern's. One run per language on each product. All of it is in
 [eval/RESULTS.md](eval/RESULTS.md).
 
 ## How it works

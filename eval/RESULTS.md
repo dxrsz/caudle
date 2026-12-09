@@ -481,3 +481,53 @@ that reads were not consistent with concurrent writes and that
 `tern show x | tern put` could deadlock.
 
 Data: `eval/depot/results/`.
+
+## Quiver: a graph database over 55 tickets
+
+Depot is business rules. Quiver was chosen to be harder on a small language:
+a graph database with a Cypher-like query language, so a lexer, a parser, an
+executor, pattern matching, path search and graph algorithms. Same method;
+see `eval/quiver/`. The Tern developer had the current toolkit, including
+tests as definitions, which Depot's did not.
+
+| | Python (reference) | Tern | Rust |
+|---|---|---|---|
+| Tickets closed | 55 | 55 | 55 |
+| Time | 53 min | 53 min | 64 min |
+| Tokens | 574,130 | 598,751 | 663,630 |
+| Tool calls | 252 | 251 | 293 |
+| Lines at the end | 9,372 | 12,466 | 12,074 |
+| New work passing its hidden variant | n/a | 55 of 55 | 55 of 55 |
+| Earlier variants still passing, over all 55 stages | n/a | 1,485 of 1,485 | 1,485 of 1,485 |
+| The speed ticket's script | 3.0 s | 2.0 s | 0.7 s |
+
+Time by part of the queue, in seconds:
+
+| Tickets | Python | Tern | Rust |
+|---|---|---|---|
+| 1 to 14 | 665 | 717 | 754 |
+| 15 to 28 | 450 | 505 | 587 |
+| 29 to 42 | 898 | 885 | 1,124 |
+| 43 to 55 | 1,156 | 1,087 | 1,365 |
+
+- **Tern won again, by less.** It took 83% of Rust's time (70% on Depot),
+  with 10% fewer tokens and 14% fewer tool calls, and tied Python. Both Rust
+  and Tern were perfect on the hidden variants at every stage.
+- **The pattern of the gap repeated**: small at first (5% over the first
+  quarter), wider later (20 to 21% over the second half).
+- **Rust's program is three times faster** on the speed ticket. The Tern
+  developer reported that most of what remains is the collector. Where the
+  product's own speed is the point, that matters.
+- **This is two products now, one run each.** Two for two in the same
+  direction is better evidence than one, and still not a distribution.
+- The Tern developer wrote 35 tests as definitions and reported that the
+  automatic reruns helped. It also hit a bug introduced the same day:
+  background compiling failed to link when two functions in different
+  scopes had the same text. It worked around it by building an executable;
+  the bug is fixed. Its time includes the detour.
+- Its complaints about the language: reserved words colliding with natural
+  names (`var`, a scope called `text`), the limit of 8 parameters, no
+  generics (near-duplicate helpers), no `==` on enums, and every `match` arm
+  needing an edit when a variant changes shape.
+
+Data: `eval/quiver/results/`.
