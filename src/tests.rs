@@ -27,6 +27,10 @@ pub struct Rec {
     pub msg: String,
 }
 
+/// The message of a result that is not one: the test ran out of time
+/// during a write, and waits for `tern test`.
+pub const SLOW: &str = "did not finish within the time a write allows";
+
 /// How many past results are kept per test. Going back to code a test has
 /// already been run against (an undo, a change put back) finds its result
 /// here and runs nothing.

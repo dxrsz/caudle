@@ -326,6 +326,20 @@ printf 'context a: int = 0\ncontext b: int = 0\nfn g() -> int {\n  with a = 3, b
 printf 'test many {\n  expect q(1) == 1\n  expect q(2) == 1\n  expect q(3) == 1\n  expect q(4) == 1\n  expect q(5) == 1\n  expect q(6) == 1\n  expect q(7) == 1\n  expect q(8) == 1\n}\n' | r2 put > "$W/o" 2>&1; grep -q 'and 2 more error(s)' "$W/o" && grep -q 'put a stub of the function in the same write' "$W/o"; reg $? "errors left out are counted, and a test written first is told how"
 printf 'fn one() -> int {\n  return 1\n}\n' > "$W/fa.tn"; printf 'fn two() -> int {\n  return nope\n}\n' > "$W/fb.tn"; r2 put "$W/fa.tn" "$W/fb.tn" 2>&1 | grep -q 'fb.tn line 2: unknown variable'; reg $? "with several files an error names the file and its line"
 
+# Found by a tester trying to break the structural commands and tests.
+AD="$W/adv"; mkdir "$AD"; av() { db=$1; shift; "$T" --db "$AD/$db.db" "$@"; }
+printf 'context zone: text = "UTC"\nfn g(t: int) -> text { return str(t) }\nfn f(t: int) -> text { return g(t) + " " + zone }\nfn main() { with zone = "EST" { print(f(1)) } }\n' | av b1 put > /dev/null
+av b1 add-param 'zone: text' g --default '"PST"' 2>&1 | grep -q 'would hide there' && [ "$(av b1 run --interp --no-warm)" = "1 EST" ]; reg $? "add-param refuses a name that would hide a context a function on the way reads"
+printf 'fn foo(n: int) -> int { return n + 1 }\nfn bar(n: int) -> int { return n * 100 }\nfn main() { print(foo(1)); print(bar(1)) }\n' | av b2 put > /dev/null
+av b2 replace 'fn foo' 'fn bar' 2>&1 | grep -q 'edits definitions in place' && av b2 replace 'n + 1' 'n + 1 }  fn evil() -> int { return 9' 2>&1 | grep -q 'nothing was changed' && [ "$(av b2 run --interp --no-warm | tr '\n' ' ')" = "2 100 " ]; reg $? "replace cannot rename, overwrite or create a definition"
+echo 'fn f() -> int { return 1 }' | av b3 put > /dev/null; av b3 rm f f > /dev/null 2>&1; reg $? "rm of a name given twice does not crash"
+printf 'fn a::x() -> int { return 1 }\n' | av b3 put > /dev/null; av b3 rm a 2>&1 | grep -q 'write `a::`' && av b3 ls | grep -q 'a::x'; reg $? "rm of a bare scope name asks for the scope to be written as one"
+printf 'fn spin() -> int {\n  var i = 0\n  while i >= 0 { i = i + 0 }\n  return i\n}\ntest a_loop { expect spin() == 0 }\n' | av b4 put > /dev/null
+printf 'test b_fail { expect 1 == 2 }\n' | av b4 put | grep -q '1 FAIL, 1 pending' && av b4 test --list | grep -q '^FAIL    b_fail'; reg $? "a test that loops does not keep other tests from running on later writes"
+printf 'context zone: text = "UTC"\nstruct P { x: int }\nfn mk(zone: text) -> P { return P { x: len(zone) } }\nfn main() { print(mk("ABCD").x) }\n' | av b5 put > /dev/null
+av b5 add-field P 'z: text' --default 'zone' 2>&1 | grep -q 'would mean the variable'; reg $? "a default that a local variable would capture is refused"
+printf 'context zone: text = "UTC"\nfn h(zone: text) -> int {\n  with zone = "X" { return 1 }\n}\n' | av b6 put 2>&1 | grep -q 'here is a variable'; reg $? "with on a name that is a variable there is refused"
+
 # Small things a developer trips on.
 UD="$W/ux.db"; ux() { "$T" --db "$UD" "$@"; }
 printf 'struct Doc { text: text, list: list[int] }\nfn first(d: Doc) -> int {\n  let map = {"a": 1}\n  let text = d.text\n  return d.list[0] + map["a"] + len(text)\n}\nfn main() {\n  print(first(Doc { text: "ab", list: [5] }))\n}\n' | ux put > /dev/null && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "text, list and map can be the names of variables and fields"

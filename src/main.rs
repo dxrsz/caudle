@@ -472,7 +472,10 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
             let mut msg = printed.trim_end().to_string();
             if status & 0x7f == 14 {
                 if budget.is_some() {
-                    // Out of time for now, not failed: left pending.
+                    // Out of time for now, not failed: left pending, and
+                    // marked so that later writes do not spend their time
+                    // on it again.
+                    out.push((*t, false, began.elapsed().as_millis() as u64, tests::SLOW.to_string(), Vec::new()));
                     break;
                 }
                 msg = format!("{msg}\nran for more than {TEST_SECONDS} seconds and was stopped").trim().to_string();
@@ -506,8 +509,11 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
 fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time::Duration>, quiet_if_none: bool) -> R<bool> {
     let mut ids: Vec<usize> = db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Test(_))).map(|d| d.id).collect();
     if !only.is_empty() {
-        let wanted = expand(db, only)?;
-        ids.retain(|id| wanted.contains(&db.defs[id].item.name));
+        // A test by name, or every test in a scope (or under a name).
+        ids.retain(|id| {
+            let name = &db.defs[id].item.name;
+            only.iter().any(|a| a == name || syntax::within(name, a.trim_end_matches("::")))
+        });
     }
     if ids.is_empty() {
         if !quiet_if_none {
@@ -518,9 +524,15 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
     let mut recs = tests::load(&db.dir);
     recs.retain(|id, _| db.defs.get(id).is_some_and(|d| matches!(d.item.kind, ItemKind::Test(_))));
     let mut stale = Vec::new();
+    // Tests that ran out of time during an earlier write and have not been
+    // changed since: left for `tern test`, not tried again on every write.
+    let mut slow = Vec::new();
     for id in &ids {
         let known = recs.get_mut(id).is_some_and(|rs| tests::settle(db, *id, rs));
-        if all || !known {
+        let is_slow = known && recs[id][0].msg == tests::SLOW;
+        if is_slow && budget.is_some() && !all {
+            slow.push(*id);
+        } else if all || !known || is_slow {
             stale.push(*id);
         }
     }
@@ -535,11 +547,14 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
         kept.truncate(tests::KEPT);
     }
     tests::save(&db.dir, &recs);
+    // One that ran out of time is recorded as such, and counts as pending.
+    let ran: Vec<_> = ran.into_iter().filter(|r| r.3 != tests::SLOW).collect();
     let ran_ids: Vec<usize> = ran.iter().map(|r| r.0).collect();
-    let pending = stale.len() - ran.len();
+    let pending = stale.len() - ran.len() + slow.len();
+    let stale: Vec<usize> = stale.into_iter().filter(|id| !recs.get(id).is_some_and(|r| r[0].msg == tests::SLOW)).collect();
     let passed = ran.iter().filter(|r| r.1).count();
-    let failing: Vec<usize> = ids.iter().copied().filter(|id| !stale.contains(id) || ran_ids.contains(id)).filter(|id| recs.get(id).is_some_and(|r| !r[0].pass)).collect();
-    let unaffected = ids.len() - stale.len();
+    let failing: Vec<usize> = ids.iter().copied().filter(|id| !stale.contains(id) || ran_ids.contains(id)).filter(|id| recs.get(id).is_some_and(|r| !r[0].pass && r[0].msg != tests::SLOW)).collect();
+    let unaffected = ids.len() - stale.len() - slow.len();
     let old_failures = failing.iter().filter(|id| !ran_ids.contains(id)).count();
     let mut line = format!("tests: {unaffected} unaffected");
     if old_failures > 0 {
@@ -801,6 +816,9 @@ fn add_param(db: &mut Db, rest: &[String]) -> R<()> {
         println!("{} function(s) pass the default `{}`: {}", plan.defaulted.len(), default.as_deref().unwrap_or(""), list(&plan.defaulted));
     }
     println!("{} call(s) changed", plan.calls);
+    for n in &plan.notes {
+        println!("note: {n}");
+    }
     if dry {
         println!("dry run: nothing was changed");
         return Ok(());
@@ -874,6 +892,15 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
                 s.push_str("\n    ...");
             }
             sample.push(s);
+        }
+        // The edited text must still be that one definition. A changed
+        // header, or a brace that ends it early, would act on others.
+        let same = parse_items(&after).ok().is_some_and(|v| v.len() == 1 && v[0].name == item.name && v[0].kind_word() == item.kind_word());
+        if !same {
+            return Err(format!(
+                "in `{}` this replacement would change which definition the text defines, or make more than one; `replace` edits definitions in place (to rename, use `tern mv`)\nnothing was changed",
+                item.name
+            ));
         }
         text.push_str(&after);
         text.push('\n');
@@ -1234,7 +1261,15 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "rm" => {
-            let names = expand(db, rest)?;
+            for a in rest {
+                if !a.ends_with("::") && !db.names.contains_key(a) {
+                    let hint = if db.in_scope(a).is_empty() { String::new() } else { format!("; to remove everything in the scope, write `{a}::`") };
+                    return Err(format!("no definition named `{a}`{hint}"));
+                }
+            }
+            let mut names = expand(db, rest)?;
+            names.sort();
+            names.dedup();
             db.rm(&names)?;
             if names.len() > 8 {
                 println!("removed {} definitions", names.len());
@@ -1252,6 +1287,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 .filter(|d| matches!(d.item.kind, ItemKind::Test(_)))
                 .map(|d| {
                     let state = match recs.get(&d.id).and_then(|rs| rs.iter().find(|r| tests::current(db, d.id, r))) {
+                        Some(r) if r.msg == tests::SLOW => "pending",
                         Some(r) if r.pass => "pass",
                         Some(_) => "FAIL",
                         None => "pending",
@@ -1302,8 +1338,14 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 syntax::check_path(to, false)?;
             }
             let inside = db.in_scope(from);
-            if inside.is_empty() || from.is_empty() {
+            if from.is_empty() {
+                return Err("the top level cannot be moved as a whole; name the definitions: tern mv NAME... SCOPE::".into());
+            }
+            if inside.is_empty() {
                 return Err(format!("no scope named `{from}`"));
+            }
+            if from == to {
+                return Err(format!("`{from}` is already there"));
             }
             let pairs: Vec<(String, String)> = inside
                 .iter()

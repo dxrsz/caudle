@@ -117,7 +117,9 @@ test money::percent_rounds_down {
   calls must exist: to write a test first, put a stub of the function in
   the same write and watch the test fail.
 - Tests that do not finish within a few seconds of a write are `pending`;
-  `tern test` finishes them. `tern test` exits with an error while any test
+  `tern test` finishes them, giving each up to 20 seconds before it is
+  stopped and counted as failing. A test left pending is not tried again by
+  later writes until it, or something it depends on, changes. `tern test` exits with an error while any test
   fails.
 - Write small tests of single functions. A test that drives the whole
   program is rerun by almost every change; a test of one function is rerun
@@ -205,7 +207,9 @@ or refused with nothing changed and the reasons listed.
   parameter, how many pass a value, how many calls) and changes nothing.
 - The bodies of the functions you named are not otherwise changed: afterwards
   `put` a new body for each that uses the new parameter.
-- It is refused if a function that would gain the parameter is passed as a
+- It is refused if a function that would gain the parameter uses a context
+  or function of the parameter's name (the parameter would hide it), or if a
+  function that would gain the parameter is passed as a
   value (to `sort_by`, or as a `fn(...)` argument), since its type would
   change, or if the name is already a variable in a function on the way.
 

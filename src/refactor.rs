@@ -25,6 +25,8 @@ pub struct Plan {
     /// Functions that pass the default.
     pub defaulted: Vec<String>,
     pub calls: usize,
+    /// Choices made that the user may want to look at.
+    pub notes: Vec<String>,
 }
 
 fn expr(kind: EK) -> Expr {
@@ -118,6 +120,70 @@ fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
+/// The names an expression uses: variables, definitions, functions called.
+fn names_in(e: &Expr) -> Vec<String> {
+    let mut body = vec![Stmt { kind: SK::Expr(e.clone()), line: 0 }];
+    let mut out = Vec::new();
+    each_expr(&mut body, &mut |e| match &e.kind {
+        EK::Local(n, _) | EK::FnRef(n, _) | EK::Call(n, _, _) | EK::Context(n, _, _) => out.push(n.clone()),
+        _ => {}
+    });
+    out
+}
+
+/// A definition of the given short name that a function uses: a context it
+/// reads, a function it calls or passes on. A new variable of that name
+/// would take its place there.
+fn uses_definition_named(db: &Db, item: &Item, short: &str) -> Option<String> {
+    let mut item = item.clone();
+    let locals = locals_of(&item);
+    let (ItemKind::Fn(f) | ItemKind::Test(f)) = &mut item.kind else { return None };
+    let mut found = None;
+    each_expr(&mut f.body, &mut |e| {
+        let n = match &e.kind {
+            EK::Local(n, _) | EK::FnRef(n, _) | EK::Call(n, _, _) | EK::Context(n, _, _) => n,
+            _ => return,
+        };
+        if leaf(n) == short && db.names.contains_key(n.as_str()) && !locals.iter().any(|l| l == n) {
+            found = Some(n.clone());
+        }
+    });
+    // `with name = ...` sets a context without reading it.
+    fn withs(body: &[Stmt], short: &str, found: &mut Option<String>) {
+        for s in body {
+            match &s.kind {
+                SK::With { name, body, .. } => {
+                    if leaf(name) == short {
+                        *found = Some(name.clone());
+                    }
+                    withs(body, short, found);
+                }
+                SK::If(_, a, b) => {
+                    withs(a, short, found);
+                    withs(b, short, found);
+                }
+                SK::While(_, b) | SK::For { body: b, .. } | SK::ForEach { body: b, .. } => withs(b, short, found),
+                SK::Match { arms, els, .. } => {
+                    arms.iter().for_each(|a| withs(&a.body, short, found));
+                    if let Some(b) = els {
+                        withs(b, short, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    withs(&f.body, short, &mut found);
+    found
+}
+
+/// A variable of the function that the default expression would be taken
+/// to mean, were it written there.
+fn captured(item: &Item, default: &Expr) -> Option<String> {
+    let locals = locals_of(item);
+    names_in(default).into_iter().find(|n| locals.iter().any(|l| l == n))
+}
+
 /// How one function supplies the value to the calls it makes.
 enum Supply {
     /// It has (or gains) a parameter of this name.
@@ -198,9 +264,14 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
             } else if let Some(p) = from.as_ref().and_then(|(ty, _)| f.params.iter().find(|p| p.ty == Ty::Struct(ty.clone()))) {
                 Supply::Field(p.name.clone(), from.as_ref().unwrap().1.clone())
             } else if g == "main" || is_test {
-                if default_expr.is_none() {
-                    let what = if is_test { format!("test `{g}`") } else { "`main`".to_string() };
-                    problems.push(format!("{what} calls `{t}` and has nothing to pass; give --default EXPR for what it should pass"));
+                let what = if is_test { format!("test `{g}`") } else { "`main`".to_string() };
+                match &default_expr {
+                    None => problems.push(format!("{what} calls `{t}` and has nothing to pass; give --default EXPR for what it should pass")),
+                    Some(d) => {
+                        if let Some(v) = captured(item, d) {
+                            problems.push(format!("{what} has a variable called `{v}`, so the default written there would mean the variable; give a default that does not use that name"));
+                        }
+                    }
                 }
                 Supply::Default
             } else {
@@ -212,6 +283,26 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
                 Supply::Param
             };
             supply.insert(g, how);
+        }
+    }
+    // A parameter hides a context or function of the same name. If a
+    // function gaining it uses one, its meaning would change unasked.
+    for g in &gain {
+        let item = &db.defs[&db.names[g]].item;
+        if let Some(hidden) = uses_definition_named(db, item, &param.name) {
+            problems.push(format!("`{g}` uses the definition `{hidden}`, which a parameter called `{}` would hide there; choose another name", param.name));
+        }
+    }
+    // Note where `--from` had more than one candidate.
+    let mut notes = Vec::new();
+    if let Some((ty, _)) = &from {
+        for g in supply.keys() {
+            if let (ItemKind::Fn(f), Some(Supply::Field(p, _))) = (&db.defs[&db.names[g]].item.kind, supply.get(g)) {
+                let n = f.params.iter().filter(|q| q.ty == Ty::Struct(ty.clone())).count();
+                if n > 1 {
+                    notes.push(format!("`{g}` has {n} parameters of type `{ty}`; the first, `{p}`, was used"));
+                }
+            }
         }
     }
     if !problems.is_empty() {
@@ -271,7 +362,7 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
             }
         }
     }
-    Ok(Plan { text, gained: gain.into_iter().collect(), sourced, defaulted, calls })
+    Ok(Plan { text, gained: gain.into_iter().collect(), sourced, defaulted, calls, notes })
 }
 
 /// Gives a struct a new last field and puts `name: default` in every place
@@ -303,6 +394,7 @@ pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>
         let mut item = db.defs[&u].item.clone();
         let (ItemKind::Fn(f) | ItemKind::Test(f)) = &mut item.kind else { continue };
         let mut here = 0;
+        let hidden = default_expr.as_ref().and_then(|d| captured(&db.defs[&u].item, d));
         each_expr(&mut f.body, &mut |e| {
             if let EK::StructLit(n, fields) = &mut e.kind {
                 if n == target {
@@ -314,6 +406,12 @@ pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>
             }
         });
         if here > 0 {
+            if let Some(v) = hidden {
+                return Err(format!(
+                    "`{}` makes a `{target}` and has a variable called `{v}`, so the default written there would mean the variable; give a default that does not use that name\nnothing was changed",
+                    db.defs[&u].item.name
+                ));
+            }
             makers += 1;
             literals += here;
             text.push_str(&show(&item));

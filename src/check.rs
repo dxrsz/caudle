@@ -602,6 +602,9 @@ impl<'a> Ck<'a> {
                 self.want(c, &Ty::Bool, "what `expect` checks")?;
             }
             SK::With { name, id, value, body } => {
+                if self.lookup(leaf(name)).is_some() && !name.contains("::") {
+                    return e(line, format!("`{name}` here is a variable, which hides any context of that name; rename the variable to set the context"));
+                }
                 let Some((cid, ty, _)) = self.env.contexts.get(name.as_str()) else {
                     return e(line, format!("`with` sets a context, and there is no context named `{name}`; declare one: `context {name}: type = default`"));
                 };
