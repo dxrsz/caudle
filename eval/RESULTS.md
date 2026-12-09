@@ -242,8 +242,9 @@ Per task, with tokens, tool calls and seconds:
 | amend | 64,087 / 5 / 23.8 | 66,105 / 5 / 31.6 | 82,448 / 8 / 45.4 |
 
 What this shows: on a small program written from nothing, Tern has no
-advantage. It costs about 13,000 more tokens per task than Rust, which is
-the size of SPEC.md: the price of a language the model has never seen. It is
+advantage. It costs about 13,000 more tokens per task than Rust. SPEC.md,
+29 KB then, is very roughly 8,000 of those (not measured in tokens): the
+price of a language the model has never seen. The rest is extra steps. It is
 as fast as Rust to finish and slower than Python. Tern programs are the
 longest of the three. The token counts include a fixed overhead of roughly
 58,000 per agent, so the differences are larger in proportion than the table
@@ -277,8 +278,9 @@ What happened:
   times the work) is a matter of taste; in this measurement it is a cost.
 - **Asked for the same explicit change, Rust was still cheaper**: about
   5,500 fewer tokens, half the tool calls, two thirds of the time. The token
-  gap is smaller than SPEC.md (about 13,000), so apart from learning the
-  language the Tern agents spent slightly less, but they have to learn it.
+  gap is smaller than SPEC.md (29 KB, very roughly 8,000 tokens), so apart
+  from learning the language the Tern agents may have spent slightly less,
+  but they have to learn it.
 - **Every agent made the edit the same way**: dump the code as text, rewrite
   it with a Perl or Python script, and let the checker find what was missed.
   The Tern agents ran `show --all`, edited the dump and `put` it back. The
@@ -327,8 +329,9 @@ All six runs passed all 12 hidden tests.
   percentages. `grep` did the same for the Rust agents at lower cost: it is
   already known, and its use needs no reference to read.
 - **Tern is still the most expensive arm**, by about 18,000 tokens over Rust
-  made the same way. SPEC.md is now about 14,000 tokens, so again nearly all
-  of the gap is the cost of learning the language.
+  made the same way. SPEC.md is now 32 KB, very roughly 9,000 tokens, so
+  about half of the gap is the cost of learning the language and the rest
+  is extra work.
 - **One Tern agent found a global after all.** Rather than thread the mode
   through 1,850 definitions, it wrote a three-line `rust fn` holding the mode
   in a Rust static, and had `percent` read it. It passed, in 56 seconds

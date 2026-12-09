@@ -351,7 +351,7 @@ See [eval/RESULTS.md](eval/RESULTS.md).
 
 Against other languages the picture is less kind. On the same six tasks in
 Python and Rust, all three languages passed everything, and Tern cost about
-13,000 more tokens per task than Rust (the size of SPEC.md) for no gain. On a
+13,000 more tokens per task than Rust (well over half of it SPEC.md) for no gain. On a
 change touching 160 of 375 definitions in a generated codebase, Rust agents
 finished in two thirds of the time with half the tool calls, and when not
 told otherwise they avoided the wide change altogether with a thread-local.
