@@ -304,6 +304,64 @@ static void tr_sort_blocks(void) {
 static tr_block **tr_pending;
 static size_t tr_npending, tr_cap_pending;
 
+/* Words inside heap blocks are either plain numbers or references to the
+ * start of a block: nothing the runtime or compiled code stores in a block
+ * points into the middle of another. (The native stack is different: C
+ * keeps pointers into texts and arrays there.) So for words found in the
+ * heap, which are nearly all the words a collection looks at, the question
+ * "is this a block?" is one probe of a table of block addresses, where the
+ * general test is a search through the sorted list. */
+static uintptr_t *tr_exact;
+static size_t tr_exact_mask, tr_exact_cap;
+static uintptr_t tr_heap_lo, tr_heap_hi;
+
+static void tr_exact_build(void) {
+  size_t want = 1024;
+  while (want < tr_nblocks * 2) want *= 2;
+  if (want > tr_exact_cap) {
+    free(tr_exact);
+    tr_exact = malloc(want * sizeof *tr_exact);
+    if (!tr_exact) tr_die("out of memory");
+    tr_exact_cap = want;
+  }
+  tr_exact_mask = want - 1;
+  memset(tr_exact, 0, want * sizeof *tr_exact);
+  for (size_t i = 0; i < tr_nblocks; i++) {
+    uintptr_t b = (uintptr_t)tr_blocks[i];
+    size_t h = (size_t)((b >> 4) * 0x9E3779B97F4A7C15ull >> 20) & tr_exact_mask;
+    while (tr_exact[h]) h = (h + 1) & tr_exact_mask;
+    tr_exact[h] = b;
+  }
+  tr_heap_lo = tr_nblocks ? (uintptr_t)tr_blocks[0] : 0;
+  tr_heap_hi = tr_nblocks ? (uintptr_t)tr_blocks[tr_nblocks - 1] : 0;
+}
+
+static void tr_queue(tr_block *b) {
+  if (tr_npending == tr_cap_pending) {
+    tr_cap_pending = tr_cap_pending ? tr_cap_pending * 2 : 4096;
+    tr_pending = realloc(tr_pending, tr_cap_pending * sizeof *tr_pending);
+    if (!tr_pending) tr_die("out of memory");
+  }
+  tr_pending[tr_npending++] = b;
+}
+
+/* A word found inside a heap block. */
+static inline void tr_mark_exact(uintptr_t w) {
+  uintptr_t b = w - TR_HEAD;
+  if (b < tr_heap_lo || b > tr_heap_hi || (w & 7)) return;
+  size_t h = (size_t)((b >> 4) * 0x9E3779B97F4A7C15ull >> 20) & tr_exact_mask;
+  for (;;) {
+    uintptr_t at = tr_exact[h];
+    if (at == b) break;
+    if (!at) return;
+    h = (h + 1) & tr_exact_mask;
+  }
+  tr_block *blk = (tr_block *)b;
+  if (blk->mark) return;
+  blk->mark = 1;
+  if (blk->kind == TR_WORDS) tr_queue(blk);
+}
+
 static void tr_mark(uintptr_t w) {
   tr_block *b = tr_block_of(w);
   if (!b || b->mark) return;
@@ -344,6 +402,7 @@ __attribute__((noinline)) static void tr_collect(void) {
   setjmp(registers); /* values held only in registers are now on the stack */
   if (tr_live > tr_peak) tr_peak = tr_live;
   tr_sort_blocks();
+  tr_exact_build();
   tr_mark_stack();
   for (size_t i = 0; i < tr_nroots; i++) tr_mark((uintptr_t)tr_roots[i]);
   tr_mark_contexts();
@@ -357,7 +416,7 @@ __attribute__((noinline)) static void tr_collect(void) {
   while (tr_npending) {
     tr_block *b = tr_pending[--tr_npending];
     uintptr_t *w = (uintptr_t *)((char *)b + TR_HEAD);
-    for (size_t i = 0, n = b->size / 8; i < n; i++) tr_mark(w[i]);
+    for (size_t i = 0, n = b->size / 8; i < n; i++) tr_mark_exact(w[i]);
   }
   size_t kept = 0;
   tr_live = 0;
@@ -374,8 +433,9 @@ __attribute__((noinline)) static void tr_collect(void) {
   }
   tr_nblocks = kept;
   tr_since = 0;
-  /* Collect again once as much has been allocated as survived, and no
-   * sooner than every 64 MB. */
+  /* Collect again once twice as much has been allocated as survived, and no
+   * sooner than every 64 MB: a collection costs in proportion to what is
+   * live, so a program holding a lot should collect less often. */
   tr_limit = tr_live > ((size_t)64 << 20) ? tr_live : (size_t)64 << 20;
   tr_collections++;
   (void)registers;
