@@ -241,7 +241,7 @@ fn returns(body: &[Stmt]) -> bool {
 /// definitions whose interfaces it relies on.
 pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
     let line = item.line;
-    let upper = item.name.as_bytes()[0].is_ascii_uppercase();
+    let upper = leaf(&item.name).as_bytes()[0].is_ascii_uppercase();
     let mut ck = Ck {
         env,
         scopes: vec![Vec::new()],
@@ -375,7 +375,7 @@ impl<'a> Ck<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, line: u32) -> R<usize> {
-        if name.as_bytes()[0].is_ascii_uppercase() {
+        if leaf(name).as_bytes()[0].is_ascii_uppercase() {
             return e(line, format!("variable names start with a lowercase letter: `{name}`"));
         }
         // `_` holds a value nobody will read: it can be written any number of

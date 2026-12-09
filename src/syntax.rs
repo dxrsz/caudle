@@ -88,12 +88,14 @@ pub enum Callee {
     Local(usize),
 }
 
+#[derive(Clone)]
 pub struct Expr {
     pub kind: EK,
     pub ty: Ty,
     pub line: u32,
 }
 
+#[derive(Clone)]
 pub enum EK {
     Int(i64),
     Bool(bool),
@@ -124,11 +126,13 @@ pub enum EK {
     Try(Box<Expr>),
 }
 
+#[derive(Clone)]
 pub struct Stmt {
     pub kind: SK,
     pub line: u32,
 }
 
+#[derive(Clone)]
 pub enum SK {
     Let { name: String, mutable: bool, ty: Option<Ty>, init: Expr, slot: usize },
     Assign(Expr, Expr),
@@ -147,6 +151,7 @@ pub enum SK {
 }
 
 /// One `Variant(a, b) { ... }` of a `match`. A name of `_` binds nothing.
+#[derive(Clone)]
 pub struct Arm {
     pub variant: String,
     pub binds: Vec<(String, usize)>,
@@ -155,11 +160,13 @@ pub struct Arm {
     pub line: u32,
 }
 
+#[derive(Clone)]
 pub struct Param {
     pub name: String,
     pub ty: Ty,
 }
 
+#[derive(Clone)]
 pub struct FnDef {
     pub params: Vec<Param>,
     pub ret: Ty,
@@ -167,6 +174,7 @@ pub struct FnDef {
     pub nlocals: usize,
 }
 
+#[derive(Clone)]
 pub enum ItemKind {
     Fn(FnDef),
     Struct(Vec<Param>),
@@ -181,6 +189,7 @@ pub enum ItemKind {
     Crate(String),
 }
 
+#[derive(Clone)]
 pub struct Item {
     pub name: String,
     pub doc: Vec<String>,
@@ -365,12 +374,24 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             || (c == b'@' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic()))
             // `#f12`, `#T7`: a definition by id, as the database stores references.
             || (c == b'#' && matches!(b.get(i + 1), Some(b'f' | b'T')) && b.get(i + 2).is_some_and(|n| n.is_ascii_digit()))
+            // `::name`: a definition at the top level, from inside a scope.
+            || (c == b':' && b.get(i + 1) == Some(&b':') && b.get(i + 2).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'_'))
         {
             // `@name` always means the built-in, even if a definition has that name.
             let s = i;
-            i += 1;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                i += 1;
+            i += if c == b':' { 2 } else { 1 };
+            // A name may be a path through scopes: `money::convert::to_cents`.
+            loop {
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                let more = b.get(i) == Some(&b':')
+                    && b.get(i + 1) == Some(&b':')
+                    && b.get(i + 2).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'_');
+                if !more {
+                    break;
+                }
+                i += 2;
             }
             let word = &src[s..i];
             let top = braces == 0 && depth == 0 && matches!(out.last(), None | Some((Tok::Nl | Tok::Comment(_), _)));
@@ -486,6 +507,8 @@ fn rust_block(src: &str, open: usize) -> Option<(usize, u32)> {
 struct Parser {
     toks: Vec<(Tok, u32)>,
     p: usize,
+    /// Set by a `scope a::b` line: where the definitions after it go.
+    scope: String,
 }
 
 fn ex(kind: EK, line: u32) -> Expr {
@@ -526,11 +549,30 @@ impl Parser {
     fn ident(&mut self, what: &str) -> R<String> {
         match self.peek().clone() {
             Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+                if s.contains("::") {
+                    return Err(format!("line {}: expected {what}, found the path `{s}`; only a definition's name may have `::` in it", self.line()));
+                }
                 self.p += 1;
                 Ok(s)
             }
             _ => self.err(what),
         }
+    }
+    /// The name of a definition being declared: a plain name, or a path
+    /// through scopes. Inside `scope a::b`, it is placed in that scope.
+    fn def_name(&mut self, what: &str) -> R<String> {
+        let line = self.line();
+        let s = match self.peek().clone() {
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => s,
+            _ => return self.err(what),
+        };
+        self.p += 1;
+        if s.starts_with("::") || s.starts_with('@') || s.starts_with('#') {
+            return Err(format!("line {line}: expected {what}, found `{s}`"));
+        }
+        let full = if self.scope.is_empty() { s } else { format!("{}::{s}", self.scope) };
+        check_path(&full, true).map_err(|e| format!("line {line}: {e}"))?;
+        Ok(full)
     }
     /// Skips line ends, comments and `;`.
     fn skip(&mut self) {
@@ -648,13 +690,13 @@ impl Parser {
             self.p += 1;
             if self.is_kw("type") {
                 self.p += 1;
-                let name = self.ident("a type name")?;
+                let name = self.def_name("a type name")?;
                 self.expect("=")?;
                 let path = self.raw("a Rust type, like `rust type Regex = regex::Regex`")?;
                 return Ok(Item { name, doc, kind: ItemKind::RustType(path), line });
             }
             self.p += 1;
-            let name = self.ident("a function name")?;
+            let name = self.def_name("a function name")?;
             let params = self.params()?;
             let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
             let path = self.eat("=");
@@ -663,7 +705,7 @@ impl Parser {
         }
         if self.is_kw("enum") {
             self.p += 1;
-            let name = self.ident("an enum name")?;
+            let name = self.def_name("an enum name")?;
             self.expect("{")?;
             let mut variants = Vec::new();
             loop {
@@ -682,14 +724,14 @@ impl Parser {
         }
         if self.is_kw("fn") {
             self.p += 1;
-            let name = self.ident("a function name")?;
+            let name = self.def_name("a function name")?;
             let params = self.params()?;
             let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
             let body = self.block()?;
             Ok(Item { name, doc, kind: ItemKind::Fn(FnDef { params, ret, body, nlocals: 0 }), line })
         } else if self.is_kw("struct") {
             self.p += 1;
-            let name = self.ident("a struct name")?;
+            let name = self.def_name("a struct name")?;
             self.expect("{")?;
             let mut fields = Vec::new();
             loop {
@@ -1114,7 +1156,49 @@ impl Parser {
 
 /// Types are capitalised; in stored text a type may also be written `#T<id>`.
 fn is_type_name(s: &str) -> bool {
-    s.as_bytes()[0].is_ascii_uppercase() || s.starts_with("#T")
+    leaf(s).as_bytes()[0].is_ascii_uppercase() || s.starts_with("#T")
+}
+
+/// The last part of a path: `to_cents` in `money::convert::to_cents`.
+pub fn leaf(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
+}
+
+/// The scope a name is in: `money::convert` for `money::convert::to_cents`,
+/// and the empty text for a name at the top level.
+pub fn scope_of(name: &str) -> &str {
+    name.rsplit_once("::").map_or("", |(scope, _)| scope)
+}
+
+/// Whether `name` is in `scope` or in a scope inside it.
+pub fn within(name: &str, scope: &str) -> bool {
+    scope.is_empty() || name.strip_prefix(scope).is_some_and(|rest| rest.starts_with("::"))
+}
+
+/// Checks a path through scopes. Scope names start with a lower-case letter,
+/// so that only the last part says whether the path names a type. With
+/// `def`, the last part is a definition's name and may be capitalised.
+pub fn check_path(path: &str, def: bool) -> R<()> {
+    let parts: Vec<&str> = path.split("::").collect();
+    for (i, part) in parts.iter().enumerate() {
+        let last = def && i + 1 == parts.len();
+        let ok = !part.is_empty()
+            && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && !part.as_bytes()[0].is_ascii_digit()
+            && (last || !part.as_bytes()[0].is_ascii_uppercase())
+            && !KEYWORDS.contains(part);
+        if !ok {
+            let why = if KEYWORDS.contains(part) {
+                format!(": `{part}` is a reserved word")
+            } else if !last && part.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase()) {
+                ": a scope's name starts with a lower-case letter".to_string()
+            } else {
+                String::new()
+            };
+            return Err(format!("`{path}` is not a valid {}{why}", if def { "name" } else { "scope" }));
+        }
+    }
+    Ok(())
 }
 
 /// The id in a stored reference such as `#f12` or `#T7`.
@@ -1142,7 +1226,7 @@ fn has_call(e: &Expr) -> bool {
 /// Parses any number of definitions. Comment lines directly above a
 /// definition are kept as its documentation.
 pub fn parse_items(src: &str) -> R<Vec<Item>> {
-    let mut p = Parser { toks: lex(src)?, p: 0 };
+    let mut p = Parser { toks: lex(src)?, p: 0, scope: String::new() };
     let mut items = Vec::new();
     // The line the previous definition ended on: a comment there trails that
     // definition and is not documentation for the next.
@@ -1164,6 +1248,24 @@ pub fn parse_items(src: &str) -> R<Vec<Item>> {
         }
         if matches!(p.peek(), Tok::Eof) {
             return Ok(items);
+        }
+        // `scope a::b` places the definitions that follow in that scope;
+        // `scope` alone goes back to the top level.
+        if p.is_kw("scope") && matches!(p.toks.get(p.p + 1), Some((Tok::Ident(_) | Tok::Nl | Tok::Eof | Tok::Comment(_), _))) {
+            let line = p.line();
+            p.p += 1;
+            p.scope = match p.peek().clone() {
+                Tok::Ident(s) => {
+                    p.p += 1;
+                    check_path(&s, false).map_err(|e| format!("line {line}: {e}"))?;
+                    s
+                }
+                _ => String::new(),
+            };
+            if !matches!(p.peek(), Tok::Nl | Tok::Eof | Tok::Comment(_)) {
+                return p.err("the end of the line after `scope NAME`");
+            }
+            continue;
         }
         items.push(p.item(doc)?);
         ended = p.toks[p.p - 1].1;

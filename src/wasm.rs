@@ -180,7 +180,8 @@ pub fn build(db: &mut Db, out: &Path, names: &[String]) -> R<String> {
             }
             text.push_str(&format!(
                 "pub fn {}({}) -> {ret} {{\n    unsafe {{\n        // Empty before as well as after: a call that faulted never cleaned up.\n        tern_host::reset(0);\n        let w = {call};\n        {take}\n        tern_host::reset(0);\n        {}\n    }}\n}}\n\n",
-                d.item.name,
+                // `money::to_cents` is `money__to_cents` in Rust.
+                d.item.name.replace("::", "__"),
                 params.join(", "),
                 if f.ret == Ty::Unit { "" } else { "out" }
             ));

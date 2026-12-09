@@ -12,11 +12,13 @@ directory is `$TERN_DB`, or `./tern.db`.
 
 | Command | Effect |
 |---|---|
+| `tern index [SCOPE]` | The scopes as a tree, each definition as its one-line signature. The way to see what a program contains. A database of more than 300 definitions shows its scopes with counts; `tern index SCOPE` lists one, `--depth N` limits nesting, `--all` lists everything. |
+| `tern find ...` | Definitions by `--name PATTERN` (`*` matches anything), `--sig TEXT` (text in the signature, such as a type's name), `--text TEXT` (text in the body, with the lines), `--uses NAME` (direct users) or `--reaches NAME` (uses it through any chain of calls). `--in SCOPE` limits the search. Options combine. |
 | `tern ls [TEXT]` | One-line signatures of all definitions (or those whose name contains TEXT). |
-| `tern show NAME...` | The text of definitions, ready to edit and `put` back. `--all` for everything. |
+| `tern show NAME...` | The text of definitions, ready to edit and `put` back. A scope's name (`money` or `money::`) shows everything in it; `--all` shows everything. |
 | `tern put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). |
-| `tern rm NAME...` | Remove definitions. Refused while anything else uses them. |
-| `tern mv OLD NEW` | Rename a definition and every reference to it. |
+| `tern rm NAME...` | Remove definitions (`SCOPE::` for a whole scope). Refused while anything else uses them. |
+| `tern mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `tern mv OLD:: NEW::` moves a whole scope. |
 | `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
 | `tern run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
 
@@ -74,6 +76,57 @@ fn main() {
   includes the stored names listed at the end, such as `sort_ints`; `tern ls`
   marks every definition that does this.
 - Comments inside a function body are accepted but not stored.
+
+### Scopes
+
+A program has no files. A larger one is organised by **scopes**: a
+definition's name may be a path, `money::convert::to_cents`, and `money` and
+`money::convert` are then scopes. Nothing declares a scope; it exists while
+something is in it.
+
+```
+struct Order { qty: int, price: int }
+
+scope money::convert          // the definitions below go in this scope
+
+fn to_cents(units: int) -> int {
+  return units * 100
+}
+
+fn total(o: Order) -> int {    // this is money::convert::total
+  return to_cents(o.qty * o.price)
+}
+
+scope                          // back to the top level
+
+fn main() {
+  print(money::convert::total(Order { qty: 2, price: 3 }))
+}
+```
+
+- Write a definition's scope either with a `scope NAME` line before it or in
+  its own name: `fn money::convert::to_cents(...)`. `tern show` uses the
+  second form, so every definition it prints can be put back on its own.
+- **A name means the nearest definition of that name**: one in the same
+  scope, else in the scope around it, and so on out to the top level. So
+  inside `money::convert`, `to_cents` is found in the same scope and `Order`
+  at the top level, and neither needs a path.
+- To name something elsewhere, write a path. It is looked up the same way:
+  from inside `money::rules`, `convert::to_cents` finds
+  `money::convert::to_cents`.
+- `::name` means the top-level `name` only, for when a nearer definition has
+  the same name.
+- Scope names start with a lower-case letter. The last part of a path says
+  what it is: `geo::Shape` is a type, `geo::area` a function. Variables,
+  parameters, fields and variants are never paths. A variant of an enum in a
+  scope is `geo::Shape.Rect(2, 3)`.
+- A variable hides a definition of the same name, as at the top level.
+- A definition with the name of a built-in takes the built-in's place for
+  its own scope and the scopes inside it, not elsewhere.
+- What a name means is settled when the definition is written. Adding a
+  nearer definition of the same name later does not change stored code;
+  `tern show` then prints the longer name that still means the same.
+- `fn main()` is at the top level.
 - Source text is UTF-8. A program has no access to its command line or
   environment except through a `rust fn`.
 

@@ -15,12 +15,23 @@ usage: tern [--db DIR] COMMAND        (DIR defaults to $TERN_DB, then ./tern.db)
 write
   put [FILE...]       add or replace definitions (reads stdin without FILE);
                       checked first, applied only if the whole database still checks
-  rm NAME...          remove definitions nothing else uses
-  mv OLD NEW          rename a definition and every reference to it
+  rm NAME...          remove definitions nothing else uses (`SCOPE::` for all in a scope)
+  mv OLD NEW          rename a definition and every reference to it; the new
+                      name may be in another scope
+  mv OLD:: NEW::      move a whole scope (`::` alone is the top level)
 
 read
+  index [SCOPE] [--depth N] [--all]
+                      the scopes as a tree with each definition's signature;
+                      a large database shows its scopes only, to descend into
+  find [--in SCOPE] [--name PATTERN] [--sig TEXT] [--text TEXT]
+       [--uses NAME] [--reaches NAME]
+                      definitions by name (`*` matches anything), by text in
+                      the signature or the body, by what they use directly, or
+                      by what they reach through any chain of uses
   ls [TEXT]           one-line signatures, optionally only names containing TEXT
-  show NAME...|--all  the definition text, ready to edit and `put` back
+  show NAME...|--all  the definition text, ready to edit and `put` back; a
+                      scope's name shows everything in it
                       (--stored prints the fully explicit form the database keeps)
   view NAME...|--all  a Python-like reading view (not accepted by `put`)
   deps NAME           the definitions whose interfaces NAME relies on
@@ -54,7 +65,8 @@ fn read_inputs(files: &[String]) -> R<String> {
     }
     for f in files {
         text.push_str(&std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?);
-        text.push('\n');
+        // A `scope` line in one file does not carry into the next.
+        text.push_str(if files.len() > 1 { "\nscope\n" } else { "\n" });
     }
     Ok(text)
 }
@@ -284,13 +296,235 @@ fn select<'a>(db: &'a mut Db, args: &[String]) -> R<Vec<&'a db::Def>> {
     let mut ids: Vec<usize> = if args[0] == "--all" {
         db.defs.keys().copied().collect()
     } else {
-        args.iter().map(|n| db.get(n).map(|d| d.id)).collect::<R<_>>()?
+        let mut ids = Vec::new();
+        for n in expand(db, args)? {
+            let id = db.get(&n)?.id;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
     };
     if args[0] == "--all" {
-        ids.sort_by_key(|id| (matches!(db.defs[id].item.kind, ItemKind::Fn(_)), db.defs[id].item.name.clone()));
+        // Scope by scope, and within one, types before functions.
+        ids.sort_by_key(|id| {
+            let d = &db.defs[id];
+            (syntax::scope_of(&d.item.name).to_string(), matches!(d.item.kind, ItemKind::Fn(_)), d.item.name.clone())
+        });
     }
     db.load(&ids)?;
     Ok(ids.iter().map(|id| &db.defs[id]).collect())
+}
+
+/// Names as given on the command line, with each scope replaced by the
+/// definitions in it. `money::` is always a scope; `money` is one when no
+/// definition has that name.
+fn expand(db: &Db, args: &[String]) -> R<Vec<String>> {
+    let mut out = Vec::new();
+    for a in args {
+        let scope = a.strip_suffix("::");
+        if scope.is_none() && db.names.contains_key(a) {
+            out.push(a.clone());
+            continue;
+        }
+        let inside = db.in_scope(scope.unwrap_or(a));
+        if inside.is_empty() || a.is_empty() {
+            return Err(match scope {
+                Some(s) => format!("no scope named `{s}`"),
+                None => format!("no definition or scope named `{a}`"),
+            });
+        }
+        out.extend(inside);
+    }
+    Ok(out)
+}
+
+/// `tern index`: the scopes as a tree, each definition as its signature.
+fn index(db: &mut Db, rest: &[String]) -> R<()> {
+    let all = rest.iter().any(|a| a == "--all");
+    let depth: Option<usize> = match rest.iter().position(|a| a == "--depth") {
+        Some(i) => Some(rest.get(i + 1).and_then(|v| v.parse().ok()).ok_or("usage: tern index [SCOPE] [--depth N] [--all]")?),
+        None => None,
+    };
+    let mut skip = false;
+    let scope = rest
+        .iter()
+        .filter(|a| {
+            let flag = a.starts_with("--") || skip;
+            skip = *a == "--depth";
+            !flag
+        })
+        .next()
+        .map(|s| s.trim_end_matches("::").to_string())
+        .unwrap_or_default();
+    let names = db.in_scope(&scope);
+    if names.is_empty() {
+        return Err(if scope.is_empty() { "the database is empty".into() } else { format!("no scope named `{scope}`") });
+    }
+    // Large and not asked for in full: the scopes alone, to choose from.
+    let outline = !all && depth.is_none() && names.len() > 300;
+    let ids: Vec<usize> = names.iter().map(|n| db.names[n]).collect();
+    db.load(&ids)?;
+    let base = if scope.is_empty() { 0 } else { scope.split("::").count() };
+    if !scope.is_empty() {
+        println!("{scope}::    ({} definitions)", names.len());
+    }
+    let mut out = String::new();
+    index_scope(db, &scope, base, depth, outline, &mut out);
+    print!("{out}");
+    if outline {
+        println!("\n{} definitions: showing scopes only. `tern index SCOPE` lists one; `tern index --all` lists everything.", names.len());
+    }
+    Ok(())
+}
+
+fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline: bool, out: &mut String) {
+    let level = if scope.is_empty() { 0 } else { scope.split("::").count() };
+    let pad = "  ".repeat(level - base + if base > 0 { 1 } else { 0 });
+    let inside = db.in_scope(scope);
+    let mut scopes: Vec<String> = Vec::new();
+    let mut here: Vec<&String> = Vec::new();
+    for n in &inside {
+        if syntax::scope_of(n) == scope {
+            here.push(n);
+        } else {
+            let rest = if scope.is_empty() { n.as_str() } else { &n[scope.len() + 2..] };
+            let child = rest.split("::").next().unwrap();
+            let full = if scope.is_empty() { child.to_string() } else { format!("{scope}::{child}") };
+            if scopes.last() != Some(&full) {
+                scopes.push(full);
+            }
+        }
+    }
+    // Types first, then functions, each by name.
+    here.sort_by_key(|n| (matches!(db.defs[&db.names[*n]].item.kind, ItemKind::Fn(_) | ItemKind::RustFn { .. }), n.to_string()));
+    let top_of_outline = outline && level == base;
+    if !outline || top_of_outline {
+        for n in here {
+            let id = db.names[n];
+            let item = db.shown(id);
+            let own = item.name.clone();
+            let namer = |x: &str| if x == own { syntax::leaf(x).to_string() } else { x.to_string() };
+            let pr = print::Pr { namer: &namer, ..print::short() };
+            let doc = match db.defs[&id].item.doc.first() {
+                Some(d) => format!("    // {}", d.trim()),
+                None => String::new(),
+            };
+            out.push_str(&format!("{pad}{}{doc}\n", pr.sig(&item)));
+        }
+    }
+    for child in scopes {
+        let n = db.in_scope(&child).len();
+        out.push_str(&format!("{pad}{}::    ({n} definition{})\n", syntax::leaf(&child), if n == 1 { "" } else { "s" }));
+        let deeper = depth.map_or(true, |d| level + 1 - base < d);
+        if deeper {
+            index_scope(db, &child, base, depth, outline, out);
+        }
+    }
+}
+
+/// `tern find`: definitions by name, signature, body text or what they use.
+fn find(db: &mut Db, rest: &[String]) -> R<()> {
+    const USAGE: &str = "usage: tern find [--in SCOPE] [--name PATTERN] [--sig TEXT] [--text TEXT] [--uses NAME] [--reaches NAME]";
+    let mut scope = String::new();
+    let (mut name, mut sig, mut text, mut uses, mut reaches) = (None, None, None, None, None);
+    let mut i = 0;
+    while i < rest.len() {
+        let value = rest.get(i + 1).ok_or(USAGE)?.clone();
+        match rest[i].as_str() {
+            "--in" => scope = value.trim_end_matches("::").to_string(),
+            "--name" => name = Some(value),
+            "--sig" => sig = Some(value),
+            "--text" => text = Some(value),
+            "--uses" => uses = Some(value),
+            "--reaches" => reaches = Some(value),
+            _ => return Err(USAGE.into()),
+        }
+        i += 2;
+    }
+    if name.is_none() && sig.is_none() && text.is_none() && uses.is_none() && reaches.is_none() {
+        return Err(USAGE.into());
+    }
+    let mut names = db.in_scope(&scope);
+    if let Some(pattern) = &name {
+        names.retain(|n| glob(pattern, n) || glob(pattern, syntax::leaf(n)));
+    }
+    if let Some(target) = &uses {
+        db.get(target)?;
+        names.retain(|n| db.defs[&db.names[n]].deps.contains(target));
+    }
+    if let Some(target) = &reaches {
+        db.get(target)?;
+        // Everything that uses the target, or uses something that does.
+        let mut reach: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        let mut todo = vec![target.clone()];
+        while let Some(n) = todo.pop() {
+            for id in db.dependents(&n) {
+                if reach.insert(id) {
+                    todo.push(db.defs[&id].item.name.clone());
+                }
+            }
+        }
+        names.retain(|n| reach.contains(&db.names[n]));
+    }
+    if let Some(want) = &sig {
+        names.retain(|n| print::stored().sig(&db.defs[&db.names[n]].item).contains(want.as_str()));
+    }
+    let mut count = 0;
+    if let Some(want) = &text {
+        let ids: Vec<usize> = names.iter().map(|n| db.names[n]).collect();
+        db.load(&ids)?;
+        for n in &names {
+            let id = db.names[n];
+            let item = db.shown(id);
+            let scope = syntax::scope_of(&item.name).to_string();
+            let user = |n: &str| db.lookup(&scope, n).is_some();
+            let shown = print::Pr { user: &user, ..print::short() }.item(&item);
+            let hits: Vec<(usize, &str)> = shown.lines().enumerate().filter(|(_, l)| l.contains(want.as_str())).collect();
+            if !hits.is_empty() {
+                count += 1;
+                println!("{}", print::stored().sig(&db.defs[&id].item));
+                for (line, src) in hits {
+                    println!("    {} | {}", line + 1, src.trim());
+                }
+            }
+        }
+    } else {
+        count = names.len();
+        for n in &names {
+            println!("{}", print::stored().sig(&db.defs[&db.names[n]].item));
+        }
+    }
+    if count == 0 {
+        println!("nothing found");
+    }
+    Ok(())
+}
+
+/// Whether `name` matches `pattern`, in which `*` stands for any run of
+/// characters. Without a `*`, the pattern may match anywhere in the name.
+fn glob(pattern: &str, name: &str) -> bool {
+    if !pattern.contains('*') {
+        return name.contains(pattern);
+    }
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let mut rest = name;
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0 {
+            match rest.strip_prefix(part) {
+                Some(r) => rest = r,
+                None => return false,
+            }
+        } else if i + 1 == parts.len() {
+            return rest.ends_with(part);
+        } else {
+            match rest.find(part) {
+                Some(at) => rest = &rest[at + part.len()..],
+                None => return false,
+            }
+        }
+    }
+    true
 }
 
 fn real_main() -> R<()> {
@@ -412,11 +646,53 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "rm" => {
-            db.rm(rest)?;
-            println!("removed {}", rest.join(", "));
+            let names = expand(db, rest)?;
+            db.rm(&names)?;
+            if names.len() > 8 {
+                println!("removed {} definitions", names.len());
+            } else {
+                println!("removed {}", names.join(", "));
+            }
+        }
+        "index" => index(db, rest)?,
+        "find" => find(db, rest)?,
+        // `tern mv a::b:: c::` moves a scope: every definition in it.
+        "mv" if rest.len() == 2 && rest[0].ends_with("::") => {
+            let (from, to) = (rest[0].trim_end_matches("::"), rest[1].trim_end_matches("::"));
+            if !rest[1].ends_with("::") {
+                return Err("to move a scope, end both names with `::`: tern mv OLD:: NEW::  (`tern mv OLD:: ::` moves it to the top level)".into());
+            }
+            if !to.is_empty() {
+                syntax::check_path(to, false)?;
+            }
+            let inside = db.in_scope(from);
+            if inside.is_empty() || from.is_empty() {
+                return Err(format!("no scope named `{from}`"));
+            }
+            let pairs: Vec<(String, String)> = inside
+                .iter()
+                .map(|n| {
+                    let rest = &n[from.len() + 2..];
+                    (n.clone(), if to.is_empty() { rest.to_string() } else { format!("{to}::{rest}") })
+                })
+                .collect();
+            let n = db.mv_many(&pairs)?;
+            let all = bundles(db);
+            if all.iter().any(|(_, names)| names.iter().any(|n| pairs.iter().any(|(o, _)| o == n))) {
+                let text: String = all
+                    .iter()
+                    .map(|(f, names)| {
+                        let names: Vec<&str> =
+                            names.iter().map(|n| pairs.iter().find(|(o, _)| o == n).map_or(n.as_str(), |(_, new)| new.as_str())).collect();
+                        format!("{}\t{}\n", f.display(), names.join(" "))
+                    })
+                    .collect();
+                std::fs::write(db.dir.join("bundles"), text).map_err(|e| e.to_string())?;
+            }
+            println!("moved scope `{from}` to `{}`: {n} definitions renamed, recompiled none", if to.is_empty() { "the top level" } else { to });
         }
         "mv" => {
-            let [old, new] = rest else { return Err("usage: tern mv OLD NEW".into()) };
+            let [old, new] = rest else { return Err("usage: tern mv OLD NEW   |   tern mv OLDSCOPE:: NEWSCOPE::".into()) };
             let n = db.mv(old, new)?;
             // A bundle that names the old function now means the new one.
             let all = bundles(db);
@@ -436,7 +712,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let mut lines: Vec<String> = db
                 .defs
                 .values()
-                .filter(|d| rest.first().map_or(true, |t| d.item.name.contains(t.as_str())))
+                .filter(|d| rest.first().map_or(true, |t| d.item.name.contains(t.trim_end_matches("::"))))
                 .map(|d| {
                     let note = if check::is_builtin(&d.item.name) && matches!(d.item.kind, ItemKind::Fn(_) | ItemKind::RustFn { .. }) {
                         format!("    // takes the place of the built-in `{0}`; `@{0}(...)` calls the built-in", d.item.name)
@@ -454,15 +730,21 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         "show" | "view" => {
             let stored = has("--stored");
             let names: Vec<String> = rest.iter().filter(|a| *a != "--stored").cloned().collect();
-            let pr = match (cmd, stored) {
-                ("view", _) => print::reading(),
-                (_, true) => print::stored(),
-                _ => print::short(),
-            };
-            let fns: std::collections::HashSet<String> = db.names.keys().cloned().collect();
-            let user = |n: &str| fns.contains(n);
-            let pr = print::Pr { user: &user, ..pr };
-            let texts: Vec<String> = select(db, &names)?.iter().map(|d| pr.item(&d.item)).collect();
+            let ids: Vec<usize> = select(db, &names)?.iter().map(|d| d.id).collect();
+            let mut texts = Vec::new();
+            for id in ids {
+                // Names are printed as they would be written from the
+                // definition's own scope. `--stored` prints every one in full.
+                let item = if stored { db.defs[&id].item.clone() } else { db.shown(id) };
+                let scope = syntax::scope_of(&item.name).to_string();
+                let user = |n: &str| db.lookup(&scope, n).is_some();
+                let base = match (cmd, stored) {
+                    ("view", _) => print::reading(),
+                    (_, true) => print::stored(),
+                    _ => print::short(),
+                };
+                texts.push(print::Pr { user: &user, ..base }.item(&item));
+            }
             print!("{}", texts.join("\n"));
         }
         "deps" | "users" => {
@@ -530,7 +812,17 @@ fn log(dir: &Path, args: &[String], outcome: &str) {
     }
 }
 
+extern "C" {
+    fn signal(sig: i32, handler: usize) -> usize;
+}
+
 fn main() {
+    // Writing to a pipe whose reader has gone (`tern ls | head`) ends the
+    // process quietly, as it does for any command-line tool.
+    #[cfg(unix)]
+    unsafe {
+        signal(13, 0);
+    }
     // Interpreted and compiled frames share one stack, so it needs room. On
     // macOS the program must also run on the first thread, where windows are
     // allowed; build.rs makes that thread's stack large. Elsewhere a big

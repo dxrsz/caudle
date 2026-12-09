@@ -64,6 +64,10 @@ unset TERN_GC_STRESS
 peak=$(echo 5000 | TERN_GC_STATS=1 "$W/gc.db/prog" 2>&1 > /dev/null | sed -n 's/.*peak \([0-9]*\) KB.*/\1/p')
 [ -n "$peak" ] && [ "$peak" -lt 150000 ] && echo "ok   a program that allocates 700 MB peaks at $((peak / 1024)) MB" || { echo "FAIL memory is not being freed (peak ${peak:-?} KB)"; fail=1; }
 
+load scopes
+{ cat tests/scopes.out; echo "exit 0"; } > "$W/want"
+check scopes /dev/null "$W/want" "scopes: nearest name wins, :: for the top, built-ins taken over in one scope"
+
 load enums
 { cat tests/enums.out; echo "exit 0"; } > "$W/want"
 check enums /dev/null "$W/want" "enums, match, sort_by, value-if, heap"
@@ -171,6 +175,20 @@ a=$(t run --interp --no-warm 2>&1 | grep -c 'while xs\[i\] > 0'); b=$(t run --no
 printf 'fn answer() -> int {\n  return 41\n}\nfn main() {\n  print(answer())\n}\n' | t put > /dev/null; t warm > /dev/null
 f=$(grep -l 'return 41' "$D"/defs/*.tn); sleep 1; sed -i.bak 's/return 41/return 42/' "$f"; rm -f "$f.bak"
 [ "$(t run --no-warm)" = 42 ] && [ "$(t run --interp --no-warm)" = 42 ]; reg $? "an edit made outside the tool is not hidden by old compiled code"
+
+# Scopes as the tool sees them.
+SD="$W/scopes.db"; st() { "$T" --db "$SD" "$@"; }
+st index | grep -q '^  sort::    (3 definitions)$' && st index geo::sort | grep -q '^  fn biggest(shapes: list\[Shape\]) -> Shape$'; reg $? "index shows scopes as a tree, names as written from inside"
+[ "$(st find --reaches area | wc -l | tr -d ' ')" = 5 ] && st find --reaches geo::area | grep -q 'fn main()' && st find --in geo --text 'area(' | grep -q 'return ::area(w, h)'; reg $? "find by what is reached and by text"
+st show geo:: > "$W/geo.tn" && [ "$(grep -c '^fn \|^enum ' "$W/geo.tn")" = 6 ] && st put "$W/geo.tn" | grep -q '6 definition(s) submitted are the same as stored'; reg $? "a scope shown and put back is unchanged"
+cp -R "$SD/defs" "$W/defs.before"
+st mv geo::sort:: ranking:: > /dev/null && [ "$(diff -r "$W/defs.before" "$SD/defs" | grep -c '^diff')" = 3 ] && [ "$(st run --interp --no-warm | head -1)" = "lens 4 of 3" ] && st show ranking::biggest | grep -q 'area + len(s)'; reg $? "moving a scope rewrites only the moved definitions"
+st show ranking::before | grep -q 'geo::area(a) > geo::area(b)'; reg $? "after the move, names are written as the new scope needs"
+st show --all | st put | grep -q '11 definition(s) submitted are the same as stored'; reg $? "everything shown and put back is unchanged after the move"
+st mv ranking:: :: 2>&1 | grep -q 'is taken'; reg $? "a scope move that would collide is refused"
+st rm ranking:: 2>&1 | grep -q 'still used by: main'; reg $? "removing a scope something uses is refused"
+printf 'fn f(a::b: int) -> int {\n  return 1\n}\n' | st put 2>&1 | grep -q "only a definition's name may have"; reg $? "a variable cannot be a path"
+printf 'scope Geo\nfn f() -> int {\n  return 1\n}\n' | st put 2>&1 | grep -q 'starts with a lower-case letter'; reg $? "a scope name must be lower case"
 
 # Recursion that is too deep is a fault, with earlier output kept, and a
 # release build has the same room as `tern run`.

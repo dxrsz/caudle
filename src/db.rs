@@ -334,7 +334,12 @@ impl Db {
         let d = &self.defs[&id];
         let own = d.item.name.as_str();
         let namer = |n: &str| if n == own { n.to_string() } else { self.reference(n).unwrap_or_else(|| n.to_string()) };
-        let deps: Vec<String> = d.deps.iter().map(|n| self.reference(n).unwrap_or_else(|| n.clone())).collect();
+        // In id order, not name order: a rename must not reorder this line
+        // in the files of the definitions that use the renamed one.
+        let mut by_id: Vec<(usize, String)> =
+            d.deps.iter().map(|n| (self.names.get(n).copied().unwrap_or(usize::MAX), self.reference(n).unwrap_or_else(|| n.clone()))).collect();
+        by_id.sort();
+        let deps: Vec<String> = by_id.into_iter().map(|(_, r)| r).collect();
         let pr = Pr { namer: &namer, py: false, doc: true, sugar: false, user: &|_| false };
         format!("@deps {}\n{}", deps.join(" "), pr.item(&d.item))
     }
@@ -417,6 +422,22 @@ impl Db {
                 }
             }
         }
+        // Names as written are relative to the definition's scope. From here
+        // on every name is the full path, which is what the checker, the
+        // stored form and every other command work with.
+        let all: std::collections::HashSet<String> = self.names.keys().cloned().collect();
+        for (id, _) in &submitted {
+            let item = &mut self.defs.get_mut(id).unwrap().item;
+            let scope = scope_of(&item.name).to_string();
+            let locals = locals_of(item);
+            let resolve = |n: &str| {
+                if locals.iter().any(|l| l == n) {
+                    return None;
+                }
+                lookup(&all, &scope, n).filter(|full| full != n)
+            };
+            map_names(item, &resolve, false, None);
+        }
         let mut todo: BTreeSet<usize> = submitted.iter().map(|s| s.0).collect();
         let mut rechecked = BTreeSet::new();
         for name in &changed {
@@ -434,7 +455,7 @@ impl Db {
             let d = self.defs.get_mut(id).unwrap();
             // For a stored definition, how `tern show` prints it, taken before
             // checking: a check that fails can leave it half rewritten.
-            let shown = if rechecked.contains(id) { crate::print::short().item(&d.item) } else { String::new() };
+            let shown = if rechecked.contains(id) { crate::print::short().item(&relative(&all, &d.item)) } else { String::new() };
             match check_item(&mut d.item, &env) {
                 Ok(deps) => {
                     d.deps = deps;
@@ -551,29 +572,45 @@ impl Db {
     /// Renames a definition and every reference to it. Returns how many
     /// stored definitions were rewritten.
     pub fn mv(&mut self, old: &str, new: &str) -> R<usize> {
-        let id = self.get(old)?.id;
-        if self.names.contains_key(new) || KEYWORDS.contains(&new) {
-            return Err(format!("the name `{new}` is taken"));
+        self.mv_many(&[(old.to_string(), new.to_string())])
+    }
+
+    /// The definitions in a scope and in the scopes inside it.
+    pub fn in_scope(&self, scope: &str) -> Vec<String> {
+        let mut names: Vec<String> = self.names.keys().filter(|n| within(n, scope)).cloned().collect();
+        names.sort();
+        names
+    }
+
+    /// Renames several definitions in one write. Used to move a scope.
+    pub fn mv_many(&mut self, pairs: &[(String, String)]) -> R<usize> {
+        let mut ids = Vec::new();
+        for (old, new) in pairs {
+            let id = self.get(old)?.id;
+            let taken = self.names.contains_key(new) && !pairs.iter().any(|(o, _)| o == new);
+            if taken || KEYWORDS.contains(&new.as_str()) || pairs.iter().filter(|(_, n)| n == new).count() > 1 {
+                return Err(format!("the name `{new}` is taken"));
+            }
+            let ok = check_path(new, true).is_ok()
+                && leaf(new).as_bytes()[0].is_ascii_uppercase() == leaf(old).as_bytes()[0].is_ascii_uppercase();
+            if !ok {
+                return Err(format!("`{new}` is not a valid name for a {}", self.defs[&id].item.kind_word()));
+            }
+            if matches!(self.defs[&id].item.kind, ItemKind::Crate(_)) {
+                return Err(format!("`{old}` is a crate; its name is the crate's and cannot be changed"));
+            }
+            ids.push(id);
         }
-        let ok = !new.is_empty()
-            && new.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            && !new.as_bytes()[0].is_ascii_digit()
-            && new.as_bytes()[0].is_ascii_uppercase() == old.as_bytes()[0].is_ascii_uppercase();
-        if !ok {
-            return Err(format!("`{new}` is not a valid name for a {}", self.defs[&id].item.kind_word()));
-        }
-        let mut touched = self.dependents(old);
-        if !touched.contains(&id) {
-            touched.push(id);
-        }
+        let mut touched: Vec<usize> = pairs.iter().flat_map(|(old, _)| self.dependents(old)).collect();
+        touched.extend(&ids);
+        touched.sort();
+        touched.dedup();
         self.load(&touched)?;
         // If a function being rewritten has a variable called `new`, its uses
         // of the definition would turn into uses of that variable.
-        for t in &touched {
-            if let ItemKind::Fn(f) = &self.defs[t].item.kind {
-                let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-                local_names(&f.body, &mut locals);
-                if locals.contains(&new) {
+        for (_, new) in pairs {
+            for t in &touched {
+                if locals_of(&self.defs[t].item).iter().any(|l| l == new) {
                     return Err(format!(
                         "`{}` has a variable called `{new}`, which would hide the renamed definition there; choose another name",
                         self.defs[t].item.name
@@ -581,23 +618,59 @@ impl Db {
                 }
             }
         }
-        let rename = |n: &str| (n == old).then(|| new.to_string());
+        let rename = |n: &str| pairs.iter().find(|(old, _)| old == n).map(|(_, new)| new.clone());
+        // A function with a variable that has a definition's old name means
+        // the variable by it. Only a name at the top level can be one.
+        let skip = pairs.iter().map(|(old, _)| old.as_str()).find(|old| !old.contains("::"));
         for t in &touched {
             let d = self.defs.get_mut(t).unwrap();
-            map_names(&mut d.item, &rename, true, Some(old));
-            if d.deps.remove(old) {
-                d.deps.insert(new.to_string());
+            map_names(&mut d.item, &rename, true, skip);
+            for (old, new) in pairs {
+                if d.deps.remove(old) {
+                    d.deps.insert(new.clone());
+                }
             }
         }
-        self.names.remove(old);
-        self.names.insert(new.to_string(), id);
-        // Other definitions refer to this one by id, so only its own file,
-        // which holds the name, is rewritten. Resolve it first so that the
-        // functions it uses as values are written by id too.
-        self.defs.get_mut(&id).unwrap().resolved = false;
-        self.resolve(&[id])?;
-        self.commit(&[id], &[])?;
-        Ok(1)
+        for (old, _) in pairs {
+            self.names.remove(old);
+        }
+        for ((_, new), id) in pairs.iter().zip(&ids) {
+            self.names.insert(new.clone(), *id);
+        }
+        // Other definitions refer to these by id, so only their own files,
+        // which hold the names, are rewritten. Resolve them first so that the
+        // functions they use as values are written by id too.
+        for id in &ids {
+            self.defs.get_mut(id).unwrap().resolved = false;
+        }
+        self.resolve(&ids)?;
+        self.commit(&ids, &[])?;
+        Ok(ids.len())
+    }
+
+    /// A definition with the names in it written as they would be from its
+    /// own scope: the form `show` prints and `put` reads.
+    pub fn shown(&self, id: usize) -> Item {
+        let all: std::collections::HashSet<String> = self.names.keys().cloned().collect();
+        relative(&all, &self.defs[&id].item)
+    }
+
+    /// What `name` means when written in `scope`.
+    pub fn lookup(&self, scope: &str, name: &str) -> Option<String> {
+        let mut s = scope;
+        if let Some(top) = name.strip_prefix("::") {
+            return self.names.contains_key(top).then(|| top.to_string());
+        }
+        loop {
+            let full = if s.is_empty() { name.to_string() } else { format!("{s}::{name}") };
+            if self.names.contains_key(&full) {
+                return Some(full);
+            }
+            if s.is_empty() {
+                return None;
+            }
+            s = scope_of(s);
+        }
     }
 
     /// Identifies the compiled form of a function. It covers the function's
@@ -620,6 +693,61 @@ impl Db {
     pub fn fn_ids(&self) -> Vec<usize> {
         self.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_))).map(|d| d.id).collect()
     }
+}
+
+/// What `name` means when written in `scope`: the nearest definition of that
+/// name, looking in the scope itself and then in each scope around it.
+/// `::name` looks only at the top level.
+pub fn lookup(all: &std::collections::HashSet<String>, scope: &str, name: &str) -> Option<String> {
+    if let Some(top) = name.strip_prefix("::") {
+        return all.contains(top).then(|| top.to_string());
+    }
+    let mut s = scope;
+    loop {
+        let full = if s.is_empty() { name.to_string() } else { format!("{s}::{name}") };
+        if all.contains(&full) {
+            return Some(full);
+        }
+        if s.is_empty() {
+            return None;
+        }
+        s = scope_of(s);
+    }
+}
+
+/// The parameters and variables of a function; nothing for other kinds.
+pub fn locals_of(item: &Item) -> Vec<String> {
+    let ItemKind::Fn(f) = &item.kind else { return Vec::new() };
+    let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+    local_names(&f.body, &mut locals);
+    locals.into_iter().map(|s| s.to_string()).collect()
+}
+
+/// A copy of `item` in which each name of another definition is the
+/// shortest that means the same from the item's own scope.
+pub fn relative(all: &std::collections::HashSet<String>, item: &Item) -> Item {
+    let mut out = item.clone();
+    let scope = scope_of(&item.name).to_string();
+    let locals = locals_of(item);
+    let shorten = |n: &str| {
+        // A variable hides a definition of the same name, so this is the variable.
+        if locals.iter().any(|l| l == n) || !all.contains(n) {
+            return None;
+        }
+        let parts: Vec<&str> = n.split("::").collect();
+        for k in (0..parts.len()).rev() {
+            let short = parts[k..].join("::");
+            if k + 1 == parts.len() && locals.iter().any(|l| *l == short) {
+                continue;
+            }
+            if lookup(all, &scope, &short).as_deref() == Some(n) {
+                return (short != n).then_some(short);
+            }
+        }
+        Some(format!("::{n}"))
+    };
+    map_names(&mut out, &shorten, false, None);
+    out
 }
 
 /// From a name to what replaces it, if anything does.
