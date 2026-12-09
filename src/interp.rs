@@ -1,0 +1,223 @@
+//! The interpreter: walks resolved definitions directly.
+//!
+//! Values are the same 64-bit words compiled code uses, and every operation
+//! with a non-obvious edge goes through the shared C runtime, so a call may
+//! cross between interpreted and compiled definitions in either direction.
+
+use crate::check::*;
+use crate::syntax::*;
+use std::ffi::c_void;
+
+pub struct Machine<'a> {
+    /// Resolved functions by id; `None` for ids that are compiled or unused.
+    pub fns: Vec<Option<&'a FnDef>>,
+    /// Compiled entry points by id; null when the definition is interpreted.
+    pub native: Vec<*mut c_void>,
+    /// Runtime functions in `check::RT` order.
+    pub rt: Vec<*mut c_void>,
+}
+
+enum Flow {
+    Next,
+    Break,
+    Continue,
+    Ret(i64),
+}
+
+type F0 = unsafe extern "C" fn() -> i64;
+type F1 = unsafe extern "C" fn(i64) -> i64;
+type F2 = unsafe extern "C" fn(i64, i64) -> i64;
+type F3 = unsafe extern "C" fn(i64, i64, i64) -> i64;
+type F4 = unsafe extern "C" fn(i64, i64, i64, i64) -> i64;
+type F5 = unsafe extern "C" fn(i64, i64, i64, i64, i64) -> i64;
+type F6 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64;
+type F7 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64;
+type F8 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64;
+
+#[inline]
+unsafe fn call_ptr(p: *mut c_void, a: &[i64]) -> i64 {
+    use std::mem::transmute as t;
+    match a.len() {
+        0 => t::<_, F0>(p)(),
+        1 => t::<_, F1>(p)(a[0]),
+        2 => t::<_, F2>(p)(a[0], a[1]),
+        3 => t::<_, F3>(p)(a[0], a[1], a[2]),
+        4 => t::<_, F4>(p)(a[0], a[1], a[2], a[3]),
+        5 => t::<_, F5>(p)(a[0], a[1], a[2], a[3], a[4]),
+        6 => t::<_, F6>(p)(a[0], a[1], a[2], a[3], a[4], a[5]),
+        7 => t::<_, F7>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
+        _ => t::<_, F8>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]),
+    }
+}
+
+impl<'a> Machine<'a> {
+    pub fn call(&self, id: usize, args: &[i64]) -> i64 {
+        let native = self.native[id];
+        if !native.is_null() {
+            return unsafe { call_ptr(native, args) };
+        }
+        let f = self.fns[id].expect("definition is neither compiled nor resolved");
+        let mut frame = vec![0i64; f.nlocals.max(args.len())];
+        frame[..args.len()].copy_from_slice(args);
+        match self.exec(&f.body, &mut frame) {
+            Flow::Ret(v) => v,
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    fn rt(&self, i: usize, args: &[i64]) -> i64 {
+        unsafe { call_ptr(self.rt[i], args) }
+    }
+
+    fn exec(&self, body: &[Stmt], f: &mut [i64]) -> Flow {
+        for s in body {
+            match &s.kind {
+                SK::Let { init, slot, .. } => f[*slot] = self.eval(init, f),
+                SK::Assign(target, value) => match &target.kind {
+                    EK::Local(_, slot) => f[*slot] = self.eval(value, f),
+                    EK::Index(l, i) => {
+                        let l = self.eval(l, f);
+                        let i = self.eval(i, f);
+                        let v = self.eval(value, f);
+                        self.rt(RT_LIST_SET, &[l, i, v]);
+                    }
+                    EK::Field(o, _, idx) => {
+                        let o = self.eval(o, f);
+                        let v = self.eval(value, f);
+                        unsafe { *(o as *mut i64).add(*idx) = v };
+                    }
+                    _ => unreachable!(),
+                },
+                SK::If(c, t, e) => {
+                    let branch = if self.eval(c, f) != 0 { t } else { e };
+                    match self.exec(branch, f) {
+                        Flow::Next => {}
+                        other => return other,
+                    }
+                }
+                SK::While(c, body) => {
+                    while self.eval(c, f) != 0 {
+                        match self.exec(body, f) {
+                            Flow::Break => break,
+                            Flow::Ret(v) => return Flow::Ret(v),
+                            _ => {}
+                        }
+                    }
+                }
+                SK::For { slot, lo, hi, body, .. } => {
+                    let mut i = self.eval(lo, f);
+                    let hi = self.eval(hi, f);
+                    while i < hi {
+                        f[*slot] = i;
+                        match self.exec(body, f) {
+                            Flow::Break => break,
+                            Flow::Ret(v) => return Flow::Ret(v),
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
+                SK::Return(v) => return Flow::Ret(v.as_ref().map_or(0, |v| self.eval(v, f))),
+                SK::Break => return Flow::Break,
+                SK::Continue => return Flow::Continue,
+                SK::Expr(x) => {
+                    self.eval(x, f);
+                }
+            }
+        }
+        Flow::Next
+    }
+
+    fn eval(&self, e: &Expr, f: &mut [i64]) -> i64 {
+        match &e.kind {
+            EK::Int(n) => *n,
+            EK::Bool(b) => *b as i64,
+            EK::Str(s, cache) => {
+                let mut v = cache.get();
+                if v == 0 {
+                    v = self.rt(RT_TEXT_NEW, &[s.as_ptr() as i64, s.len() as i64]);
+                    cache.set(v);
+                }
+                v
+            }
+            EK::Local(_, slot) => f[*slot],
+            EK::Call(_, args, callee) => {
+                let mut a = [0i64; MAX_PARAMS];
+                for (i, x) in args.iter().enumerate() {
+                    a[i] = self.eval(x, f);
+                }
+                match callee {
+                    Callee::Fn(id) => self.call(*id, &a[..args.len()]),
+                    Callee::Rt(i) => self.rt(*i, &a[..args.len()]),
+                    Callee::Unresolved => unreachable!(),
+                }
+            }
+            EK::Field(o, _, idx) => {
+                let o = self.eval(o, f);
+                unsafe { *(o as *const i64).add(*idx) }
+            }
+            EK::Index(l, i) => {
+                let l = self.eval(l, f);
+                let i = self.eval(i, f);
+                self.rt(RT_LIST_GET, &[l, i])
+            }
+            EK::Bin(op, l, r) => {
+                let a = self.eval(l, f);
+                match op {
+                    Op::And => return if a != 0 { self.eval(r, f) } else { 0 },
+                    Op::Or => return if a != 0 { 1 } else { self.eval(r, f) },
+                    _ => {}
+                }
+                let b = self.eval(r, f);
+                match op {
+                    Op::Add => a.wrapping_add(b),
+                    Op::Sub => a.wrapping_sub(b),
+                    Op::Mul => a.wrapping_mul(b),
+                    Op::Div => self.rt(RT_DIV, &[a, b]),
+                    Op::Mod => self.rt(RT_MOD, &[a, b]),
+                    Op::Eq => (a == b) as i64,
+                    Op::Ne => (a != b) as i64,
+                    Op::Lt => (a < b) as i64,
+                    Op::Le => (a <= b) as i64,
+                    Op::Gt => (a > b) as i64,
+                    Op::Ge => (a >= b) as i64,
+                    Op::And | Op::Or => unreachable!(),
+                }
+            }
+            EK::Neg(v) => self.eval(v, f).wrapping_neg(),
+            EK::Not(v) => (self.eval(v, f) == 0) as i64,
+            EK::StructLit(_, fields) => {
+                let mut vals = [0i64; 64];
+                let mut big;
+                let vals: &mut [i64] = if fields.len() <= 64 {
+                    &mut vals[..fields.len()]
+                } else {
+                    big = vec![0i64; fields.len()];
+                    &mut big
+                };
+                for (_, x, idx) in fields {
+                    vals[*idx] = self.eval(x, f);
+                }
+                let p = self.rt(RT_ALLOC, &[fields.len() as i64]);
+                unsafe { std::ptr::copy_nonoverlapping(vals.as_ptr(), p as *mut i64, fields.len()) };
+                p
+            }
+            EK::ListLit(items) => {
+                let vals: Vec<i64> = items.iter().map(|x| self.eval(x, f)).collect();
+                let l = self.rt(RT_LIST_NEW, &[vals.len() as i64]);
+                let push = rt_push();
+                for v in vals {
+                    self.rt(push, &[l, v]);
+                }
+                l
+            }
+        }
+    }
+}
+
+fn rt_push() -> usize {
+    use std::sync::OnceLock;
+    static ID: OnceLock<usize> = OnceLock::new();
+    *ID.get_or_init(|| rt_id("push"))
+}

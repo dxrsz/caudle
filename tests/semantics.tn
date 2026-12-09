@@ -1,0 +1,166 @@
+struct Node { val: int, kids: list[Node] }
+struct Pair { a: int, b: Inner }
+struct Inner { tag: text, n: int }
+
+fn note(log: list[int], v: int) -> int {
+  push(log, v)
+  return v
+}
+
+fn yes(log: list[int], v: int) -> bool {
+  push(log, v)
+  return true
+}
+
+fn no(log: list[int], v: int) -> bool {
+  push(log, v)
+  return false
+}
+
+fn three(a: int, b: int, c: int) -> int {
+  return a * 100 + b * 10 + c
+}
+
+fn show(log: list[int]) {
+  var s = ""
+  for i in 0..len(log) {
+    s = s + str(log[i]) + " "
+  }
+  print(s)
+}
+
+fn order() {
+  let log: list[int] = []
+  print(note(log, 1) + note(log, 2) * note(log, 3))
+  print(three(note(log, 4), note(log, 5), note(log, 6)))
+  let p = Pair { b: Inner { tag: "t", n: note(log, 7) }, a: note(log, 8) }
+  print(p.a - p.b.n)
+  let xs = [note(log, 9), note(log, 10)]
+  xs[note(log, 11) - 11] = note(log, 12)
+  print(xs[0])
+  print(yes(log, 13) || yes(log, 14))
+  print(no(log, 15) && yes(log, 16))
+  print(no(log, 17) || no(log, 18) || yes(log, 19))
+  print(yes(log, 20) && (no(log, 21) || yes(log, 22)))
+  show(log)
+}
+
+fn arith() {
+  print(7 / 2)
+  print(-7 / 2)
+  print(7 / -2)
+  print(-7 % 3)
+  print(7 % -3)
+  let big = 9223372036854775807
+  print(big + 1)
+  print(-big - 1)
+  print((-big - 1) / -1)
+  print((-big - 1) % -1)
+  print(big * 3)
+  print(-(-big - 1))
+  print(1 - 2 - 3)
+  print(2 * 3 + 4 * 5 - 6 / 3 % 2)
+  print(1 < 2 == true)
+  print(!(1 < 2) || 3 >= 3 && 4 != 5)
+}
+
+fn is_even(n: int) -> bool {
+  if n == 0 { return true }
+  return is_odd(n - 1)
+}
+
+fn is_odd(n: int) -> bool {
+  if n == 0 { return false }
+  return is_even(n - 1)
+}
+
+fn tree(depth: int, seed: int) -> Node {
+  let kids: list[Node] = []
+  if depth > 0 {
+    for i in 0..3 {
+      push(kids, tree(depth - 1, seed * 3 + i))
+    }
+  }
+  return Node { val: seed, kids: kids }
+}
+
+fn sum_tree(n: Node) -> int {
+  var s = n.val
+  for i in 0..len(n.kids) {
+    s = s + sum_tree(n.kids[i])
+  }
+  return s
+}
+
+fn classify(n: int) -> text {
+  if n < 0 {
+    return "neg"
+  } else if n == 0 {
+    return "zero"
+  } else if n < 10 {
+    return "small"
+  } else {
+    return "big"
+  }
+}
+
+fn loops() {
+  var i = 0
+  var acc = 0
+  while true {
+    i = i + 1
+    if i % 3 == 0 { continue }
+    if i > 20 { break }
+    acc = acc + i
+  }
+  print(acc)
+  var found = -1
+  for a in 0..10 {
+    for b in 0..10 {
+      if a * b == 42 {
+        found = a * 10 + b
+        break
+      }
+    }
+    if found >= 0 { break }
+  }
+  print(found)
+  for k in 5..5 { print(k) }
+  for k in 5..3 { print(k) }
+  let xs = [3, 1, 2]
+  let ys = xs
+  ys[0] = 99
+  push(ys, 7)
+  print(xs[0] + len(xs))
+  print(pop(xs) + len(ys))
+}
+
+fn texts() {
+  let s = "héllo, \"world\"\t\\ end"
+  print(s)
+  print(len(s))
+  print(substr(s, 0, 1) + substr(s, 7, 9))
+  print(ord(s, 0) + ord("A", 0))
+  print(chr(72) + chr(105))
+  print(parse_int("-1234") + parse_int("+6") + parse_int("0"))
+  print("a" == "a")
+  print("a" != "a")
+  print("ab" == "a" + "b")
+  print(str(true) + str(-5) + str(false))
+  print(classify(-3) + classify(0) + classify(7) + classify(70))
+  let p = Pair { a: 1, b: Inner { tag: "x", n: 2 } }
+  p.b.n = p.b.n + 40
+  p.b = Inner { tag: p.b.tag + "y", n: p.b.n }
+  print(p.b.tag + str(p.b.n))
+}
+
+fn main() {
+  order()
+  arith()
+  print(is_even(10))
+  print(is_odd(7))
+  print(is_even(100001))
+  print(sum_tree(tree(6, 1)))
+  loops()
+  texts()
+}

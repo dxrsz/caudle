@@ -1,0 +1,67 @@
+fn sieve(n: int) -> int {
+  let composite: list[bool] = []
+  for i in 0..n + 1 { push(composite, false) }
+  var count = 0
+  for i in 2..n + 1 {
+    if !composite[i] {
+      count = count + 1
+      var j = i * i
+      while j <= n {
+        composite[j] = true
+        j = j + i
+      }
+    }
+  }
+  return count
+}
+
+fn collatz_steps(start: int) -> int {
+  var n = start
+  var steps = 0
+  while n != 1 {
+    if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+    steps = steps + 1
+  }
+  return steps
+}
+
+fn longest_collatz(limit: int) -> int {
+  var best = 0
+  var at = 0
+  for i in 1..limit {
+    let s = collatz_steps(i)
+    if s > best {
+      best = s
+      at = i
+    }
+  }
+  return at
+}
+
+fn safe(cols: list[int], row: int, col: int) -> bool {
+  for r in 0..row {
+    let c = cols[r]
+    if c == col || c - col == row - r || col - c == row - r { return false }
+  }
+  return true
+}
+
+fn queens(cols: list[int], row: int, n: int) -> int {
+  if row == n { return 1 }
+  var total = 0
+  for col in 0..n {
+    if safe(cols, row, col) {
+      cols[row] = col
+      total = total + queens(cols, row + 1, n)
+    }
+  }
+  return total
+}
+
+fn main() {
+  print(sieve(5000000))
+  print(longest_collatz(1000000))
+  let cols: list[int] = []
+  for i in 0..10 { push(cols, 0) }
+  print(queens(cols, 0, 10))
+}

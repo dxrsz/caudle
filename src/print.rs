@@ -1,0 +1,294 @@
+//! Two renderings of the same tree.
+//!
+//! * the stored form: explicit, canonical, and what `put` accepts back;
+//! * the reading view: Python-like, with everything the compiler needs but a
+//!   reader does not (binding types, resolved builtin names) left out.
+
+use crate::syntax::*;
+
+pub fn op_str(op: Op, py: bool) -> &'static str {
+    match op {
+        Op::Add => "+",
+        Op::Sub => "-",
+        Op::Mul => "*",
+        Op::Div => if py { "//" } else { "/" },
+        Op::Mod => "%",
+        Op::Eq => "==",
+        Op::Ne => "!=",
+        Op::Lt => "<",
+        Op::Le => "<=",
+        Op::Gt => ">",
+        Op::Ge => ">=",
+        Op::And => if py { "and" } else { "&&" },
+        Op::Or => if py { "or" } else { "||" },
+    }
+}
+
+fn prec(op: Op) -> u8 {
+    match op {
+        Op::Or => 1,
+        Op::And => 2,
+        Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => 3,
+        Op::Add | Op::Sub => 4,
+        Op::Mul | Op::Div | Op::Mod => 5,
+    }
+}
+
+fn quote(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\n' => o.push_str("\\n"),
+            '\t' => o.push_str("\\t"),
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+pub struct Pr<'a> {
+    /// Maps the name of a definition to what is printed for it. The identity
+    /// for people; ids when hashing, so that a rename changes no hash.
+    pub namer: &'a dyn Fn(&str) -> String,
+    pub py: bool,
+    pub doc: bool,
+}
+
+fn same(n: &str) -> String {
+    n.to_string()
+}
+
+pub fn stored() -> Pr<'static> {
+    Pr { namer: &same, py: false, doc: true }
+}
+
+pub fn reading() -> Pr<'static> {
+    Pr { namer: &same, py: true, doc: true }
+}
+
+impl<'a> Pr<'a> {
+    pub fn ty(&self, t: &Ty) -> String {
+        match t {
+            Ty::List(t) => format!("list[{}]", self.ty(t)),
+            Ty::Struct(n) => (self.namer)(n),
+            Ty::Text if self.py => "str".into(),
+            Ty::Unit if self.py => "None".into(),
+            t => t.to_string(),
+        }
+    }
+
+    fn wrap(s: String, p: u8, min: u8) -> String {
+        if p < min {
+            format!("({s})")
+        } else {
+            s
+        }
+    }
+
+    fn infix(&self, op: Op, l: &Expr, r: &Expr, min: u8) -> String {
+        let p = prec(op);
+        Self::wrap(format!("{} {} {}", self.expr(l, p), op_str(op, self.py), self.expr(r, p + 1)), p, min)
+    }
+
+    pub fn expr(&self, e: &Expr, min: u8) -> String {
+        match &e.kind {
+            EK::Int(n) => n.to_string(),
+            EK::Bool(b) => match (self.py, *b) {
+                (true, true) => "True".into(),
+                (true, false) => "False".into(),
+                (false, b) => b.to_string(),
+            },
+            EK::Str(s, _) => quote(s),
+            EK::Local(n, _) => n.clone(),
+            EK::Call(n, args, _) => {
+                if self.py && args.len() == 2 && (n == "text_concat" || n == "text_eq") {
+                    let op = if n == "text_eq" { Op::Eq } else { Op::Add };
+                    return self.infix(op, &args[0], &args[1], min);
+                }
+                let name = match n.as_str() {
+                    "print_int" | "print_text" | "print_bool" if self.py => "print".to_string(),
+                    "list_len" | "text_len" if self.py => "len".to_string(),
+                    "int_to_text" | "bool_to_text" if self.py => "str".to_string(),
+                    n => (self.namer)(n),
+                };
+                let a: Vec<String> = args.iter().map(|a| self.expr(a, 1)).collect();
+                format!("{name}({})", a.join(", "))
+            }
+            EK::Field(o, f, _) => format!("{}.{f}", self.expr(o, 7)),
+            EK::Index(l, i) => format!("{}[{}]", self.expr(l, 7), self.expr(i, 1)),
+            EK::Bin(op, l, r) => self.infix(*op, l, r, min),
+            EK::Neg(v) => Self::wrap(format!("-{}", self.expr(v, 6)), 6, min),
+            EK::Not(v) => {
+                if self.py {
+                    if let EK::Call(n, args, _) = &v.kind {
+                        if n == "text_eq" && args.len() == 2 {
+                            return self.infix(Op::Ne, &args[0], &args[1], min);
+                        }
+                    }
+                    Self::wrap(format!("not {}", self.expr(v, 6)), 2, min)
+                } else {
+                    Self::wrap(format!("!{}", self.expr(v, 6)), 6, min)
+                }
+            }
+            EK::StructLit(n, fields) => {
+                let name = (self.namer)(n);
+                if self.py {
+                    let f: Vec<String> = fields.iter().map(|(k, v, _)| format!("{k}={}", self.expr(v, 1))).collect();
+                    format!("{name}({})", f.join(", "))
+                } else {
+                    let f: Vec<String> = fields.iter().map(|(k, v, _)| format!("{k}: {}", self.expr(v, 1))).collect();
+                    format!("{name} {{ {} }}", f.join(", "))
+                }
+            }
+            EK::ListLit(items) => {
+                let a: Vec<String> = items.iter().map(|a| self.expr(a, 1)).collect();
+                format!("[{}]", a.join(", "))
+            }
+        }
+    }
+
+    fn block(&self, body: &[Stmt], ind: usize, out: &mut String) {
+        let pad = if self.py { "    " } else { "  " }.repeat(ind);
+        if self.py && body.is_empty() {
+            out.push_str(&format!("{pad}pass\n"));
+        }
+        for s in body {
+            self.stmt(s, ind, &pad, out);
+        }
+    }
+
+    fn stmt(&self, s: &Stmt, ind: usize, pad: &str, out: &mut String) {
+        let py = self.py;
+        let (open, close) = if py { (":", String::new()) } else { (" {", format!("{pad}}}\n")) };
+        match &s.kind {
+            SK::Let { name, mutable, ty, init, .. } => {
+                let v = self.expr(init, 1);
+                if py {
+                    out.push_str(&format!("{pad}{name} = {v}\n"));
+                } else {
+                    let kw = if *mutable { "var" } else { "let" };
+                    let t = ty.as_ref().map(|t| format!(": {}", self.ty(t))).unwrap_or_default();
+                    out.push_str(&format!("{pad}{kw} {name}{t} = {v}\n"));
+                }
+            }
+            SK::Assign(t, v) => out.push_str(&format!("{pad}{} = {}\n", self.expr(t, 1), self.expr(v, 1))),
+            SK::If(..) => {
+                let mut cur = s;
+                let mut first = true;
+                loop {
+                    let SK::If(c, t, f) = &cur.kind else { unreachable!() };
+                    let kw = match (first, py) {
+                        (true, _) => format!("{pad}if"),
+                        (false, true) => format!("{pad}elif"),
+                        (false, false) => format!("{pad}}} else if"),
+                    };
+                    out.push_str(&format!("{kw} {}{open}\n", self.expr(c, 1)));
+                    self.block(t, ind + 1, out);
+                    first = false;
+                    if f.len() == 1 && matches!(f[0].kind, SK::If(..)) {
+                        cur = &f[0];
+                        continue;
+                    }
+                    if !f.is_empty() {
+                        out.push_str(&if py { format!("{pad}else:\n") } else { format!("{pad}}} else {{\n") });
+                        self.block(f, ind + 1, out);
+                    }
+                    break;
+                }
+                out.push_str(&close);
+            }
+            SK::While(c, body) => {
+                out.push_str(&format!("{pad}while {}{open}\n", self.expr(c, 1)));
+                self.block(body, ind + 1, out);
+                out.push_str(&close);
+            }
+            SK::For { var, lo, hi, body, .. } => {
+                if py {
+                    let range = match lo.kind {
+                        EK::Int(0) => format!("range({})", self.expr(hi, 1)),
+                        _ => format!("range({}, {})", self.expr(lo, 1), self.expr(hi, 1)),
+                    };
+                    out.push_str(&format!("{pad}for {var} in {range}:\n"));
+                } else {
+                    out.push_str(&format!("{pad}for {var} in {}..{} {{\n", self.expr(lo, 1), self.expr(hi, 1)));
+                }
+                self.block(body, ind + 1, out);
+                out.push_str(&close);
+            }
+            SK::Return(Some(v)) => out.push_str(&format!("{pad}return {}\n", self.expr(v, 1))),
+            SK::Return(None) => out.push_str(&format!("{pad}return\n")),
+            SK::Break => out.push_str(&format!("{pad}break\n")),
+            SK::Continue => out.push_str(&format!("{pad}continue\n")),
+            SK::Expr(x) => out.push_str(&format!("{pad}{}\n", self.expr(x, 1))),
+        }
+    }
+
+    /// The one-line signature: for a function this is its whole interface.
+    pub fn sig(&self, item: &Item) -> String {
+        let name = (self.namer)(&item.name);
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                let p: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
+                let ret = if f.ret == Ty::Unit { String::new() } else { format!(" -> {}", self.ty(&f.ret)) };
+                let kw = if self.py { "def" } else { "fn" };
+                format!("{kw} {name}({}){ret}", p.join(", "))
+            }
+            ItemKind::Struct(fields) => {
+                let p: Vec<String> = fields.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
+                format!("struct {name} {{ {} }}", p.join(", "))
+            }
+        }
+    }
+
+    /// What other definitions may depend on: types only, no parameter names.
+    pub fn interface(&self, item: &Item) -> String {
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                let p: Vec<String> = f.params.iter().map(|p| self.ty(&p.ty)).collect();
+                format!("fn({}) -> {}", p.join(", "), self.ty(&f.ret))
+            }
+            ItemKind::Struct(_) => self.sig(item),
+        }
+    }
+
+    pub fn item(&self, item: &Item) -> String {
+        let mut out = String::new();
+        if self.doc {
+            for d in &item.doc {
+                out.push_str(&format!("{} {d}\n", if self.py { "#" } else { "//" }));
+            }
+        }
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                out.push_str(&self.sig(item));
+                out.push_str(if self.py { ":\n" } else { " {\n" });
+                self.block(&f.body, 1, &mut out);
+                if !self.py {
+                    out.push_str("}\n");
+                }
+            }
+            ItemKind::Struct(fields) => {
+                let name = (self.namer)(&item.name);
+                if self.py {
+                    out.push_str(&format!("class {name}:\n"));
+                    for p in fields {
+                        out.push_str(&format!("    {}: {}\n", p.name, self.ty(&p.ty)));
+                    }
+                    if fields.is_empty() {
+                        out.push_str("    pass\n");
+                    }
+                } else {
+                    out.push_str(&format!("struct {name} {{\n"));
+                    for p in fields {
+                        out.push_str(&format!("  {}: {},\n", p.name, self.ty(&p.ty)));
+                    }
+                    out.push_str("}\n");
+                }
+            }
+        }
+        out
+    }
+}

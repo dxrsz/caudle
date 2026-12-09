@@ -1,0 +1,636 @@
+//! Tokens, the syntax tree, and the parser.
+//!
+//! One tree serves both the text a model submits and the stored form. The
+//! checker fills in the resolved parts (local slots, callee ids, field
+//! positions, the types of `let` bindings).
+
+use std::cell::Cell;
+
+pub type R<T> = Result<T, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ty {
+    Int,
+    Bool,
+    Text,
+    Unit,
+    List(Box<Ty>),
+    Struct(String),
+}
+
+impl std::fmt::Display for Ty {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Ty::Int => write!(f, "int"),
+            Ty::Bool => write!(f, "bool"),
+            Ty::Text => write!(f, "text"),
+            Ty::Unit => write!(f, "nothing"),
+            Ty::List(t) => write!(f, "list[{t}]"),
+            Ty::Struct(n) => write!(f, "{n}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Callee {
+    Unresolved,
+    /// A definition in the database, by id.
+    Fn(usize),
+    /// A runtime function, by position in `check::RT`.
+    Rt(usize),
+}
+
+pub struct Expr {
+    pub kind: EK,
+    pub ty: Ty,
+    pub line: u32,
+}
+
+pub enum EK {
+    Int(i64),
+    Bool(bool),
+    /// The cell caches the runtime text object the interpreter made for it.
+    Str(String, Cell<i64>),
+    Local(String, usize),
+    Call(String, Vec<Expr>, Callee),
+    Field(Box<Expr>, String, usize),
+    Index(Box<Expr>, Box<Expr>),
+    Bin(Op, Box<Expr>, Box<Expr>),
+    Neg(Box<Expr>),
+    Not(Box<Expr>),
+    StructLit(String, Vec<(String, Expr, usize)>),
+    ListLit(Vec<Expr>),
+}
+
+pub struct Stmt {
+    pub kind: SK,
+    pub line: u32,
+}
+
+pub enum SK {
+    Let { name: String, mutable: bool, ty: Option<Ty>, init: Expr, slot: usize },
+    Assign(Expr, Expr),
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    While(Expr, Vec<Stmt>),
+    For { var: String, slot: usize, lo: Expr, hi: Expr, body: Vec<Stmt> },
+    Return(Option<Expr>),
+    Break,
+    Continue,
+    Expr(Expr),
+}
+
+pub struct Param {
+    pub name: String,
+    pub ty: Ty,
+}
+
+pub struct FnDef {
+    pub params: Vec<Param>,
+    pub ret: Ty,
+    pub body: Vec<Stmt>,
+    pub nlocals: usize,
+}
+
+pub enum ItemKind {
+    Fn(FnDef),
+    Struct(Vec<Param>),
+}
+
+pub struct Item {
+    pub name: String,
+    pub doc: Vec<String>,
+    pub kind: ItemKind,
+    pub line: u32,
+}
+
+impl Item {
+    pub fn kind_word(&self) -> &'static str {
+        match self.kind {
+            ItemKind::Fn(_) => "fn",
+            ItemKind::Struct(_) => "struct",
+        }
+    }
+}
+
+pub const KEYWORDS: &[&str] = &[
+    "fn", "struct", "let", "var", "if", "else", "while", "for", "in", "return", "break",
+    "continue", "true", "false", "int", "bool", "text", "list",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Int(i64),
+    Str(String),
+    Ident(String),
+    Sym(&'static str),
+    Nl,
+    Comment(String),
+    Eof,
+}
+
+fn show(t: &Tok) -> String {
+    match t {
+        Tok::Int(n) => format!("`{n}`"),
+        Tok::Str(_) => "a text literal".into(),
+        Tok::Ident(s) => format!("`{s}`"),
+        Tok::Sym(s) => format!("`{s}`"),
+        Tok::Nl => "end of line".into(),
+        Tok::Comment(_) => "a comment".into(),
+        Tok::Eof => "end of input".into(),
+    }
+}
+
+const SYMS2: &[&str] = &["->", "..", "==", "!=", "<=", ">=", "&&", "||"];
+const SYMS1: &[&str] = &[
+    "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!",
+];
+
+fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
+    let b = src.as_bytes();
+    let (mut i, mut line, mut depth) = (0usize, 1u32, 0i32);
+    let mut out = Vec::new();
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\n' {
+            if depth == 0 {
+                out.push((Tok::Nl, line));
+            }
+            line += 1;
+            i += 1;
+        } else if c == b' ' || c == b'\t' || c == b'\r' {
+            i += 1;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            let s = i + 2;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            if depth == 0 {
+                out.push((Tok::Comment(src[s..i].trim().to_string()), line));
+            }
+        } else if c.is_ascii_digit() {
+            let s = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let n = src[s..i]
+                .parse::<i64>()
+                .map_err(|_| format!("line {line}: integer `{}` does not fit in 64 bits", &src[s..i]))?;
+            out.push((Tok::Int(n), line));
+        } else if c == b'"' {
+            i += 1;
+            let mut s = Vec::new();
+            loop {
+                match b.get(i) {
+                    None | Some(b'\n') => return Err(format!("line {line}: text literal is not closed")),
+                    Some(b'"') => break,
+                    Some(b'\\') => {
+                        let e = match b.get(i + 1) {
+                            Some(b'n') => b'\n',
+                            Some(b't') => b'\t',
+                            Some(b'"') => b'"',
+                            Some(b'\\') => b'\\',
+                            _ => return Err(format!("line {line}: unknown escape (use \\n \\t \\\" \\\\)")),
+                        };
+                        s.push(e);
+                        i += 2;
+                    }
+                    Some(&x) => {
+                        s.push(x);
+                        i += 1;
+                    }
+                }
+            }
+            i += 1;
+            let s = String::from_utf8(s).map_err(|_| format!("line {line}: text literal is not valid UTF-8"))?;
+            out.push((Tok::Str(s), line));
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push((Tok::Ident(src[s..i].to_string()), line));
+        } else {
+            let two = src.get(i..i + 2).and_then(|t| SYMS2.iter().find(|s| **s == t));
+            let one = src.get(i..i + 1).and_then(|t| SYMS1.iter().find(|s| **s == t));
+            if let Some(s) = two {
+                out.push((Tok::Sym(s), line));
+                i += 2;
+            } else if let Some(s) = one {
+                match *s {
+                    "(" | "[" => depth += 1,
+                    ")" | "]" => depth -= 1,
+                    _ => {}
+                }
+                out.push((Tok::Sym(s), line));
+                i += 1;
+            } else {
+                let ch = src[i..].chars().next().unwrap();
+                return Err(format!("line {line}: unexpected character `{ch}`"));
+            }
+        }
+    }
+    out.push((Tok::Nl, line));
+    out.push((Tok::Eof, line));
+    Ok(out)
+}
+
+struct Parser {
+    toks: Vec<(Tok, u32)>,
+    p: usize,
+}
+
+fn ex(kind: EK, line: u32) -> Expr {
+    Expr { kind, ty: Ty::Unit, line }
+}
+
+impl Parser {
+    fn peek(&self) -> &Tok {
+        &self.toks[self.p].0
+    }
+    fn line(&self) -> u32 {
+        self.toks[self.p].1
+    }
+    fn err<T>(&self, want: &str) -> R<T> {
+        Err(format!("line {}: expected {want}, found {}", self.line(), show(self.peek())))
+    }
+    fn is_sym(&self, s: &str) -> bool {
+        matches!(self.peek(), Tok::Sym(x) if *x == s)
+    }
+    fn is_kw(&self, s: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(x) if x == s)
+    }
+    fn eat(&mut self, s: &str) -> bool {
+        if self.is_sym(s) {
+            self.p += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn expect(&mut self, s: &str) -> R<()> {
+        if self.eat(s) {
+            Ok(())
+        } else {
+            self.err(&format!("`{s}`"))
+        }
+    }
+    fn ident(&mut self, what: &str) -> R<String> {
+        match self.peek().clone() {
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+                self.p += 1;
+                Ok(s)
+            }
+            _ => self.err(what),
+        }
+    }
+    /// Skips line ends, comments and `;`.
+    fn skip(&mut self) {
+        while matches!(self.peek(), Tok::Nl | Tok::Comment(_)) || self.is_sym(";") {
+            self.p += 1;
+        }
+    }
+    fn skip_nl(&mut self) {
+        while matches!(self.peek(), Tok::Nl | Tok::Comment(_)) {
+            self.p += 1;
+        }
+    }
+
+    fn ty(&mut self) -> R<Ty> {
+        match self.peek().clone() {
+            Tok::Ident(s) => {
+                self.p += 1;
+                Ok(match s.as_str() {
+                    "int" => Ty::Int,
+                    "bool" => Ty::Bool,
+                    "text" => Ty::Text,
+                    "list" => {
+                        self.expect("[")?;
+                        let t = self.ty()?;
+                        self.expect("]")?;
+                        Ty::List(Box::new(t))
+                    }
+                    _ => Ty::Struct(s),
+                })
+            }
+            _ => self.err("a type"),
+        }
+    }
+
+    fn param(&mut self) -> R<Param> {
+        let name = self.ident("a name")?;
+        self.expect(":")?;
+        Ok(Param { name, ty: self.ty()? })
+    }
+
+    fn item(&mut self, doc: Vec<String>) -> R<Item> {
+        let line = self.line();
+        if self.is_kw("fn") {
+            self.p += 1;
+            let name = self.ident("a function name")?;
+            self.expect("(")?;
+            let mut params = Vec::new();
+            while !self.is_sym(")") {
+                params.push(self.param()?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.expect(")")?;
+            let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+            let body = self.block()?;
+            Ok(Item { name, doc, kind: ItemKind::Fn(FnDef { params, ret, body, nlocals: 0 }), line })
+        } else if self.is_kw("struct") {
+            self.p += 1;
+            let name = self.ident("a struct name")?;
+            self.expect("{")?;
+            let mut fields = Vec::new();
+            loop {
+                self.skip_nl();
+                if self.eat("}") {
+                    break;
+                }
+                fields.push(self.param()?);
+                if !self.eat(",") && !matches!(self.peek(), Tok::Nl) && !self.is_sym("}") {
+                    return self.err("`,` or `}`");
+                }
+            }
+            Ok(Item { name, doc, kind: ItemKind::Struct(fields), line })
+        } else {
+            self.err("`fn` or `struct`")
+        }
+    }
+
+    fn block(&mut self) -> R<Vec<Stmt>> {
+        self.expect("{")?;
+        let mut out = Vec::new();
+        loop {
+            self.skip();
+            if self.eat("}") {
+                return Ok(out);
+            }
+            out.push(self.stmt()?);
+            if !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym(";") && !self.is_sym("}") {
+                return self.err("the end of the statement");
+            }
+        }
+    }
+
+    fn stmt(&mut self) -> R<Stmt> {
+        let line = self.line();
+        let kw = match self.peek() {
+            Tok::Ident(s) => s.clone(),
+            _ => String::new(),
+        };
+        let kind = match kw.as_str() {
+            "let" | "var" => {
+                self.p += 1;
+                let name = self.ident("a name")?;
+                let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+                self.expect("=")?;
+                let init = self.expr()?;
+                SK::Let { name, mutable: kw == "var", ty, init, slot: 0 }
+            }
+            "if" => return self.if_stmt(),
+            "while" => {
+                self.p += 1;
+                let c = self.expr()?;
+                SK::While(c, self.block()?)
+            }
+            "for" => {
+                self.p += 1;
+                let var = self.ident("a loop variable name")?;
+                if !self.is_kw("in") {
+                    return self.err("`in`");
+                }
+                self.p += 1;
+                let lo = self.expr()?;
+                self.expect("..")?;
+                let hi = self.expr()?;
+                SK::For { var, slot: 0, lo, hi, body: self.block()? }
+            }
+            "return" => {
+                self.p += 1;
+                if matches!(self.peek(), Tok::Nl | Tok::Comment(_)) || self.is_sym("}") || self.is_sym(";") {
+                    SK::Return(None)
+                } else {
+                    SK::Return(Some(self.expr()?))
+                }
+            }
+            "break" => {
+                self.p += 1;
+                SK::Break
+            }
+            "continue" => {
+                self.p += 1;
+                SK::Continue
+            }
+            _ => {
+                let e = self.expr()?;
+                if self.eat("=") {
+                    if !matches!(e.kind, EK::Local(..) | EK::Index(..) | EK::Field(..)) {
+                        return Err(format!("line {line}: only a variable, `list[i]` or `value.field` can be assigned to"));
+                    }
+                    SK::Assign(e, self.expr()?)
+                } else {
+                    SK::Expr(e)
+                }
+            }
+        };
+        Ok(Stmt { kind, line })
+    }
+
+    fn if_stmt(&mut self) -> R<Stmt> {
+        let line = self.line();
+        self.p += 1;
+        let c = self.expr()?;
+        let then = self.block()?;
+        let save = self.p;
+        self.skip_nl();
+        let els = if self.is_kw("else") {
+            self.p += 1;
+            if self.is_kw("if") {
+                vec![self.if_stmt()?]
+            } else {
+                self.block()?
+            }
+        } else {
+            self.p = save;
+            Vec::new()
+        };
+        Ok(Stmt { kind: SK::If(c, then, els), line })
+    }
+
+    fn expr(&mut self) -> R<Expr> {
+        self.bin(1)
+    }
+
+    fn bin(&mut self, min: u8) -> R<Expr> {
+        let mut l = self.unary()?;
+        loop {
+            let (op, prec) = match self.peek() {
+                Tok::Sym(s) => match *s {
+                    "||" => (Op::Or, 1),
+                    "&&" => (Op::And, 2),
+                    "==" => (Op::Eq, 3),
+                    "!=" => (Op::Ne, 3),
+                    "<" => (Op::Lt, 3),
+                    "<=" => (Op::Le, 3),
+                    ">" => (Op::Gt, 3),
+                    ">=" => (Op::Ge, 3),
+                    "+" => (Op::Add, 4),
+                    "-" => (Op::Sub, 4),
+                    "*" => (Op::Mul, 5),
+                    "/" => (Op::Div, 5),
+                    "%" => (Op::Mod, 5),
+                    _ => break,
+                },
+                _ => break,
+            };
+            if prec < min {
+                break;
+            }
+            let line = self.line();
+            self.p += 1;
+            self.skip_nl();
+            let r = self.bin(prec + 1)?;
+            l = ex(EK::Bin(op, Box::new(l), Box::new(r)), line);
+        }
+        Ok(l)
+    }
+
+    fn unary(&mut self) -> R<Expr> {
+        let line = self.line();
+        if self.eat("-") {
+            return Ok(ex(EK::Neg(Box::new(self.unary()?)), line));
+        }
+        if self.eat("!") {
+            return Ok(ex(EK::Not(Box::new(self.unary()?)), line));
+        }
+        let mut e = self.primary()?;
+        loop {
+            let line = self.line();
+            if self.eat(".") {
+                let f = self.ident("a field name")?;
+                e = ex(EK::Field(Box::new(e), f, 0), line);
+            } else if self.eat("[") {
+                let i = self.expr()?;
+                self.expect("]")?;
+                e = ex(EK::Index(Box::new(e), Box::new(i)), line);
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn primary(&mut self) -> R<Expr> {
+        let line = self.line();
+        match self.peek().clone() {
+            Tok::Int(n) => {
+                self.p += 1;
+                Ok(ex(EK::Int(n), line))
+            }
+            Tok::Str(s) => {
+                self.p += 1;
+                Ok(ex(EK::Str(s, Cell::new(0)), line))
+            }
+            Tok::Ident(s) if s == "true" || s == "false" => {
+                self.p += 1;
+                Ok(ex(EK::Bool(s == "true"), line))
+            }
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+                self.p += 1;
+                if self.eat("(") {
+                    let mut args = Vec::new();
+                    while !self.is_sym(")") {
+                        args.push(self.expr()?);
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    self.expect(")")?;
+                    Ok(ex(EK::Call(s, args, Callee::Unresolved), line))
+                } else if s.as_bytes()[0].is_ascii_uppercase() && self.is_sym("{") {
+                    self.p += 1;
+                    let mut fields = Vec::new();
+                    loop {
+                        self.skip_nl();
+                        if self.eat("}") {
+                            break;
+                        }
+                        let f = self.ident("a field name")?;
+                        self.expect(":")?;
+                        fields.push((f, self.expr()?, 0));
+                        self.skip_nl();
+                        if !self.eat(",") && !self.is_sym("}") {
+                            return self.err("`,` or `}`");
+                        }
+                    }
+                    Ok(ex(EK::StructLit(s, fields), line))
+                } else {
+                    Ok(ex(EK::Local(s, 0), line))
+                }
+            }
+            Tok::Sym("(") => {
+                self.p += 1;
+                let e = self.expr()?;
+                self.expect(")")?;
+                Ok(e)
+            }
+            Tok::Sym("[") => {
+                self.p += 1;
+                let mut items = Vec::new();
+                while !self.is_sym("]") {
+                    items.push(self.expr()?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect("]")?;
+                Ok(ex(EK::ListLit(items), line))
+            }
+            _ => self.err("an expression"),
+        }
+    }
+}
+
+/// Parses any number of definitions. Comment lines directly above a
+/// definition are kept as its documentation.
+pub fn parse_items(src: &str) -> R<Vec<Item>> {
+    let mut p = Parser { toks: lex(src)?, p: 0 };
+    let mut items = Vec::new();
+    loop {
+        let mut doc = Vec::new();
+        loop {
+            match p.peek().clone() {
+                Tok::Nl => p.p += 1,
+                Tok::Sym(";") => p.p += 1,
+                Tok::Comment(c) => {
+                    doc.push(c);
+                    p.p += 1;
+                }
+                _ => break,
+            }
+        }
+        if matches!(p.peek(), Tok::Eof) {
+            return Ok(items);
+        }
+        items.push(p.item(doc)?);
+    }
+}

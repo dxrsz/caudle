@@ -1,0 +1,22 @@
+fn pick(xs: list[int], i: int) -> int {
+  return xs[i]
+}
+
+fn ratio(a: int, b: int) -> int {
+  return a / b
+}
+
+fn main() {
+  let lines = input()
+  let which = parse_int(lines[0])
+  print("before")
+  if which == 1 { print(pick([1, 2, 3], 3)) }
+  if which == 2 { print(ratio(1, 0)) }
+  if which == 3 { let xs: list[int] = []
+    print(pop(xs)) }
+  if which == 4 { fault("custom " + str(which)) }
+  if which == 5 { print(substr("abc", 2, 9)) }
+  if which == 6 { print(parse_int("12x")) }
+  if which == 7 { print(pick([1], -1)) }
+  print("after")
+}

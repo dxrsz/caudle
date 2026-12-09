@@ -1,0 +1,346 @@
+mod cgen;
+mod check;
+mod db;
+mod interp;
+mod native;
+mod print;
+mod syntax;
+
+use db::Db;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use syntax::*;
+
+const USAGE: &str = "tern: a definition database with an interpreter and a compiler
+
+usage: tern [--db DIR] COMMAND        (DIR defaults to $TERN_DB, then ./tern.db)
+
+write
+  put [FILE...]       add or replace definitions (reads stdin without FILE);
+                      checked first, applied only if the whole database still checks
+  rm NAME...          remove definitions nothing else uses
+  mv OLD NEW          rename a definition and every reference to it
+
+read
+  ls [TEXT]           one-line signatures, optionally only names containing TEXT
+  show NAME...|--all  the stored form (the form `put` accepts)
+  view NAME...|--all  a Python-like reading view (not accepted by `put`)
+  deps NAME           the definitions whose interfaces NAME relies on
+  users NAME          the definitions that rely on NAME's interface
+  check               recheck everything from scratch
+
+run
+  run [--interp] [--no-warm] [--stats]
+                      run `main`: compiled code where it is current, the
+                      interpreter for anything edited since; then compile the
+                      rest in the background (unless --no-warm).
+                      --mix 0|1 interprets every other function, for testing
+  warm                compile every function that is not current
+  build -o FILE       optimised standalone executable
+  status              how many functions have current compiled code
+";
+
+fn read_inputs(files: &[String]) -> R<String> {
+    let mut text = String::new();
+    if files.is_empty() {
+        std::io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?;
+    }
+    for f in files {
+        text.push_str(&std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+fn salt() -> String {
+    format!("{}|{}", cgen::VERSION, db::hash(native::RUNTIME))
+}
+
+/// Records which compiled library is current and, per function id, the key
+/// of the version it contains. A function runs compiled only when its key
+/// still matches; otherwise it has been edited since and is interpreted.
+struct Manifest {
+    lib: PathBuf,
+    keys: HashMap<usize, String>,
+}
+
+fn read_manifest(db: &Db) -> Option<Manifest> {
+    let cache = db.dir.join("cache");
+    let text = std::fs::read_to_string(cache.join("manifest")).ok()?;
+    let mut lines = text.lines();
+    let lib = cache.join(lines.next()?);
+    if !lib.exists() {
+        return None;
+    }
+    let keys = lines.filter_map(|l| l.split_once(' ')).filter_map(|(id, k)| Some((id.parse().ok()?, k.to_string()))).collect();
+    Some(Manifest { lib, keys })
+}
+
+fn current_keys(db: &Db) -> Vec<(usize, String)> {
+    let salt = salt();
+    db.fn_ids().into_iter().map(|id| (id, db.key(id, &salt))).collect()
+}
+
+fn main_id(db: &Db) -> R<usize> {
+    let d = db.get("main").map_err(|_| "there is no `fn main()` to run".to_string())?;
+    match &d.item.kind {
+        ItemKind::Fn(f) if f.params.is_empty() && f.ret == Ty::Unit => Ok(d.id),
+        _ => Err("`main` must be `fn main()` with no parameters and no result".into()),
+    }
+}
+
+/// Brings compiled code up to date: compiles the functions with no cached
+/// object file, then links every function's object into one library.
+fn warm(db: &mut Db, quiet: bool) -> R<()> {
+    let start = Instant::now();
+    let cache = db.dir.join("cache");
+    // Loaded so the new library can be loaded here once it is linked.
+    native::open(&native::ensure_runtime(&cache)?, true)?;
+    let keys = current_keys(db);
+    let stale: Vec<&(usize, String)> = keys.iter().filter(|(_, k)| !cache.join(format!("{k}.o")).exists()).collect();
+    db.resolve(&stale.iter().map(|s| s.0).collect::<Vec<_>>())?;
+    for (id, k) in &stale {
+        let src = cache.join(format!("{k}.c"));
+        std::fs::write(&src, cgen::dev_unit(db, *id)).map_err(|e| format!("{}: {e}", src.display()))?;
+    }
+    native::objects(&cache, &stale.iter().map(|s| s.1.clone()).collect::<Vec<_>>())?;
+    let compiled = start.elapsed();
+    let old = read_manifest(db);
+    let fresh = old.as_ref().is_some_and(|m| m.keys.len() == keys.len() && keys.iter().all(|(id, k)| m.keys.get(id) == Some(k)));
+    if !fresh && !keys.is_empty() {
+        let all: Vec<String> = keys.iter().map(|k| k.1.clone()).collect();
+        let name = format!("code-{}.lib", &db::hash(&all.join(" "))[..16]);
+        native::link(&cache, &all, &cache.join(&name))?;
+        let text: String = keys.iter().map(|(id, k)| format!("{id} {k}\n")).collect();
+        let tmp = cache.join(format!("manifest.tmp{}", std::process::id()));
+        std::fs::write(&tmp, format!("{name}\n{text}")).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, cache.join("manifest")).map_err(|e| e.to_string())?;
+        if let Some(m) = old {
+            if m.lib != cache.join(&name) {
+                let _ = std::fs::remove_file(m.lib);
+            }
+        }
+    }
+    if !quiet {
+        println!(
+            "compiled {} function(s) in {} ms, {} already current; {} in {} ms",
+            stale.len(),
+            compiled.as_millis(),
+            keys.len() - stale.len(),
+            if fresh { "library already current" } else { "linked and loaded" },
+            (start.elapsed() - compiled).as_millis()
+        );
+    }
+    Ok(())
+}
+
+static mut MACHINE: *const interp::Machine<'static> = std::ptr::null();
+
+/// Entry point for compiled code calling a definition that is interpreted.
+unsafe extern "C" fn host_call(id: i64, argv: *const i64, argc: i64) -> i64 {
+    let m = &*MACHINE;
+    m.call(id as usize, std::slice::from_raw_parts(argv, argc as usize))
+}
+
+fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Option<usize>) -> R<()> {
+    let start = Instant::now();
+    let main = main_id(db)?;
+    let rt_lib = native::open(&native::ensure_runtime(&db.dir.join("cache"))?, true)?;
+    let slots = db.defs.keys().next_back().map_or(0, |m| m + 1);
+    let mut native_fns: Vec<*mut c_void> = vec![std::ptr::null_mut(); slots];
+    let mut interpreted = Vec::new();
+    let manifest = if interp_only { None } else { read_manifest(db) };
+    let code = match &manifest {
+        Some(m) => Some(native::open(&m.lib, false)?),
+        None => None,
+    };
+    for (id, key) in current_keys(db) {
+        match (&manifest, code) {
+            (Some(m), Some(code)) if mix != Some(id % 2) && m.keys.get(&id) == Some(&key) => {
+                native_fns[id] = native::sym(code, &format!("tn_f{id}"))?;
+            }
+            _ => interpreted.push(id),
+        }
+    }
+    db.resolve(&interpreted)?;
+    if warm_after && !interp_only && !interpreted.is_empty() {
+        if let Ok(exe) = std::env::current_exe() {
+            use std::process::Stdio;
+            let _ = std::process::Command::new(exe)
+                .arg("--db")
+                .arg(&db.dir)
+                .args(["warm", "--quiet"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+    let mut fns: Vec<Option<&FnDef>> = vec![None; slots];
+    for id in &interpreted {
+        if let ItemKind::Fn(f) = &db.defs[id].item.kind {
+            fns[*id] = Some(f);
+        }
+    }
+    let mut rt = Vec::new();
+    for (name, _) in check::RT {
+        rt.push(native::sym(rt_lib, &format!("tr_{name}"))?);
+    }
+    let n_native = native_fns.iter().filter(|p| !p.is_null()).count();
+    let machine = interp::Machine { fns, native: native_fns, rt };
+    unsafe {
+        *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
+        *(native::sym(rt_lib, "tr_host")? as *mut usize) = host_call as *const () as usize;
+        MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
+    }
+    let ready = start.elapsed();
+    machine.call(main, &[]);
+    native::flush_c_stdout();
+    if stats {
+        let names: Vec<&str> = interpreted.iter().map(|id| db.defs[id].item.name.as_str()).collect();
+        let shown = if names.is_empty() || names.len() > 8 { String::new() } else { format!(" ({})", names.join(", ")) };
+        eprintln!(
+            "[tern] {n_native} compiled, {} interpreted{shown}; ready in {:.1} ms, ran in {:.1} ms",
+            interpreted.len(),
+            ready.as_secs_f64() * 1e3,
+            (start.elapsed() - ready).as_secs_f64() * 1e3
+        );
+    }
+    Ok(())
+}
+
+fn build(db: &mut Db, out: &Path) -> R<()> {
+    let start = Instant::now();
+    let main = main_id(db)?;
+    let ids: Vec<usize> = db.defs.keys().copied().collect();
+    db.resolve(&ids)?;
+    let src = db.dir.join("cache").join("release.c");
+    std::fs::write(&src, cgen::release_unit(db, main, native::RUNTIME)).map_err(|e| format!("{}: {e}", src.display()))?;
+    native::executable(&src, out)?;
+    println!("built {} from {} definitions in {} ms", out.display(), ids.len(), start.elapsed().as_millis());
+    Ok(())
+}
+
+fn select<'a>(db: &'a Db, args: &[String]) -> R<Vec<&'a db::Def>> {
+    if args.is_empty() {
+        return Err("give one or more names, or --all".into());
+    }
+    if args[0] == "--all" {
+        let mut all: Vec<&db::Def> = db.defs.values().collect();
+        all.sort_by_key(|d| (matches!(d.item.kind, ItemKind::Fn(_)), d.item.name.clone()));
+        return Ok(all);
+    }
+    args.iter().map(|n| db.get(n)).collect()
+}
+
+fn real_main() -> R<()> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut dir = PathBuf::from(std::env::var("TERN_DB").unwrap_or_else(|_| "tern.db".into()));
+    if args.first().map(|s| s.as_str()) == Some("--db") {
+        if args.len() < 2 {
+            return Err("--db needs a directory".into());
+        }
+        dir = PathBuf::from(&args[1]);
+        args.drain(..2);
+    }
+    let Some(cmd) = args.first().cloned() else {
+        print!("{USAGE}");
+        return Ok(());
+    };
+    let rest = &args[1..];
+    let has = |flag: &str| rest.iter().any(|a| a == flag);
+    if matches!(cmd.as_str(), "help" | "--help" | "-h") {
+        print!("{USAGE}");
+        return Ok(());
+    }
+    let mut db = Db::open(&dir)?;
+    match cmd.as_str() {
+        "put" => {
+            let text = read_inputs(rest)?;
+            for line in db.put(&text)? {
+                println!("{line}");
+            }
+        }
+        "rm" => {
+            db.rm(rest)?;
+            println!("removed {}", rest.join(", "));
+        }
+        "mv" => {
+            let [old, new] = rest else { return Err("usage: tern mv OLD NEW".into()) };
+            let n = db.mv(old, new)?;
+            println!("renamed `{old}` to `{new}`; rewrote {n} stored definition(s), recompiled none");
+        }
+        "ls" => {
+            let mut lines: Vec<String> = db
+                .defs
+                .values()
+                .filter(|d| rest.first().map_or(true, |t| d.item.name.contains(t.as_str())))
+                .map(|d| print::stored().sig(&d.item))
+                .collect();
+            lines.sort();
+            for l in lines {
+                println!("{l}");
+            }
+        }
+        "show" | "view" => {
+            let pr = if cmd == "show" { print::stored() } else { print::reading() };
+            let texts: Vec<String> = select(&db, rest)?.iter().map(|d| pr.item(&d.item)).collect();
+            print!("{}", texts.join("\n"));
+        }
+        "deps" | "users" => {
+            let [name] = rest else { return Err(format!("usage: tern {cmd} NAME")) };
+            db.get(name)?;
+            let mut ids: Vec<usize> = if cmd == "users" {
+                db.dependents(name)
+            } else {
+                db.get(name)?.deps.iter().filter_map(|n| db.names.get(n).copied()).collect()
+            };
+            ids.sort_by_key(|id| db.defs[id].item.name.clone());
+            for id in ids {
+                println!("{}", print::stored().sig(&db.defs[&id].item));
+            }
+        }
+        "check" => {
+            let ids: Vec<usize> = db.defs.keys().copied().collect();
+            db.resolve(&ids)?;
+            println!("ok: all {} definitions check", ids.len());
+        }
+        "status" => {
+            let ids = db.fn_ids();
+            let m = read_manifest(&db);
+            let current = current_keys(&db).iter().filter(|(id, k)| m.as_ref().is_some_and(|m| m.keys.get(id) == Some(k))).count();
+            println!("{} definitions, {} functions, {current} with current compiled code", db.defs.len(), ids.len());
+        }
+        "warm" => warm(&mut db, has("--quiet"))?,
+        "run" => {
+            // --mix 0|1 (for testing): interpret every function with that id parity.
+            let mix = rest.iter().position(|a| a == "--mix").and_then(|i| rest.get(i + 1)).and_then(|v| v.parse().ok());
+            run(&mut db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix)?
+        }
+        "build" => {
+            let [flag, out] = rest else { return Err("usage: tern build -o FILE".into()) };
+            if flag != "-o" {
+                return Err("usage: tern build -o FILE".into());
+            }
+            build(&mut db, Path::new(out))?;
+        }
+        other => return Err(format!("unknown command `{other}`; run `tern help`")),
+    }
+    Ok(())
+}
+
+fn main() {
+    // Interpreted and compiled frames share this thread's stack, so give it room.
+    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(real_main).expect("thread");
+    match worker.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        Err(_) => std::process::exit(101),
+    }
+}

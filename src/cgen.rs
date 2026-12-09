@@ -1,0 +1,303 @@
+//! C generation.
+//!
+//! Development: one C file per function, compiled to its own shared library.
+//! Calls to other definitions go through the slot table, so a callee can be
+//! compiled, recompiled or interpreted without touching its callers.
+//!
+//! Release: every function in one C file with the runtime included, direct
+//! calls, and the C compiler's whole-program optimisation.
+//!
+//! Each intermediate value gets its own C temporary, in source order. C
+//! leaves the evaluation order of operands and arguments unspecified; this
+//! pins it to the interpreter's left-to-right order.
+
+use crate::check::*;
+use crate::db::Db;
+use crate::syntax::*;
+use std::collections::BTreeSet;
+
+pub const VERSION: &str = "cgen-1";
+
+struct Gen<'a> {
+    db: &'a Db,
+    release: bool,
+    id: usize,
+    out: String,
+    statics: String,
+    callees: BTreeSet<usize>,
+    tmp: usize,
+    lit: usize,
+    ind: usize,
+}
+
+fn params(n: usize, name: &str) -> String {
+    if n == 0 {
+        return "void".into();
+    }
+    (0..n).map(|i| format!("int64_t {name}{i}")).collect::<Vec<_>>().join(", ")
+}
+
+impl<'a> Gen<'a> {
+    fn line(&mut self, s: &str) {
+        for _ in 0..self.ind {
+            self.out.push_str("  ");
+        }
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    fn temp(&mut self, value: &str) -> String {
+        self.tmp += 1;
+        let t = format!("t{}", self.tmp);
+        self.line(&format!("int64_t {t} = {value};"));
+        t
+    }
+
+    fn expr(&mut self, e: &Expr) -> String {
+        match &e.kind {
+            EK::Int(n) => format!("INT64_C({n})"),
+            EK::Bool(b) => (*b as i64).to_string(),
+            EK::Str(s, _) => {
+                self.lit += 1;
+                let name = format!("s{}_{}", self.id, self.lit);
+                let bytes: String = s.bytes().map(|b| format!("\\{b:03o}")).collect();
+                self.statics.push_str(&format!(
+                    "static const struct {{ int64_t len; char d[{}]; }} {name} = {{ {}, \"{bytes}\" }};\n",
+                    s.len() + 1,
+                    s.len()
+                ));
+                format!("(int64_t)&{name}")
+            }
+            EK::Local(_, slot) => format!("v{slot}"),
+            EK::Call(_, args, callee) => {
+                let a: Vec<String> = args.iter().map(|x| self.expr(x)).collect();
+                let f = match callee {
+                    Callee::Fn(id) if self.release || *id == self.id => format!("tn_f{id}"),
+                    Callee::Fn(id) => {
+                        self.callees.insert(*id);
+                        format!("c{id}")
+                    }
+                    Callee::Rt(i) => format!("tr_{}", RT[*i].0),
+                    Callee::Unresolved => unreachable!(),
+                };
+                self.temp(&format!("{f}({})", a.join(", ")))
+            }
+            EK::Field(o, _, idx) => {
+                let o = self.expr(o);
+                self.temp(&format!("((int64_t *){o})[{idx}]"))
+            }
+            EK::Index(l, i) => {
+                let l = self.expr(l);
+                let i = self.expr(i);
+                self.temp(&format!("tr_list_get({l}, {i})"))
+            }
+            EK::Bin(op @ (Op::And | Op::Or), l, r) => {
+                let l = self.expr(l);
+                let t = self.temp(&l);
+                self.line(&format!("if ({}{t}) {{", if *op == Op::And { "" } else { "!" }));
+                self.ind += 1;
+                let r = self.expr(r);
+                self.line(&format!("{t} = {r};"));
+                self.ind -= 1;
+                self.line("}");
+                t
+            }
+            EK::Bin(op, l, r) => {
+                let a = self.expr(l);
+                let b = self.expr(r);
+                let wrap = |c: &str| format!("(int64_t)((uint64_t){a} {c} (uint64_t){b})");
+                let v = match op {
+                    Op::Add => wrap("+"),
+                    Op::Sub => wrap("-"),
+                    Op::Mul => wrap("*"),
+                    Op::Div => format!("tr_div({a}, {b})"),
+                    Op::Mod => format!("tr_mod({a}, {b})"),
+                    Op::Eq => format!("{a} == {b}"),
+                    Op::Ne => format!("{a} != {b}"),
+                    Op::Lt => format!("{a} < {b}"),
+                    Op::Le => format!("{a} <= {b}"),
+                    Op::Gt => format!("{a} > {b}"),
+                    Op::Ge => format!("{a} >= {b}"),
+                    Op::And | Op::Or => unreachable!(),
+                };
+                self.temp(&v)
+            }
+            EK::Neg(v) => {
+                let v = self.expr(v);
+                self.temp(&format!("(int64_t)(0 - (uint64_t){v})"))
+            }
+            EK::Not(v) => {
+                let v = self.expr(v);
+                self.temp(&format!("!{v}"))
+            }
+            EK::StructLit(_, fields) => {
+                let vals: Vec<(usize, String)> = fields.iter().map(|(_, x, idx)| (*idx, self.expr(x))).collect();
+                let t = self.temp(&format!("tr_alloc({})", fields.len()));
+                for (idx, v) in vals {
+                    self.line(&format!("((int64_t *){t})[{idx}] = {v};"));
+                }
+                t
+            }
+            EK::ListLit(items) => {
+                let vals: Vec<String> = items.iter().map(|x| self.expr(x)).collect();
+                let t = self.temp(&format!("tr_list_new({})", items.len()));
+                for v in vals {
+                    self.line(&format!("tr_push({t}, {v});"));
+                }
+                t
+            }
+        }
+    }
+
+    fn block(&mut self, body: &[Stmt]) {
+        self.ind += 1;
+        for s in body {
+            self.stmt(s);
+        }
+        self.ind -= 1;
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            SK::Let { init, slot, .. } => {
+                let v = self.expr(init);
+                self.line(&format!("v{slot} = {v};"));
+            }
+            SK::Assign(target, value) => match &target.kind {
+                EK::Local(_, slot) => {
+                    let v = self.expr(value);
+                    self.line(&format!("v{slot} = {v};"));
+                }
+                EK::Index(l, i) => {
+                    let l = self.expr(l);
+                    let i = self.expr(i);
+                    let v = self.expr(value);
+                    self.line(&format!("tr_list_set({l}, {i}, {v});"));
+                }
+                EK::Field(o, _, idx) => {
+                    let o = self.expr(o);
+                    let v = self.expr(value);
+                    self.line(&format!("((int64_t *){o})[{idx}] = {v};"));
+                }
+                _ => unreachable!(),
+            },
+            SK::If(c, t, e) => {
+                let c = self.expr(c);
+                self.line(&format!("if ({c}) {{"));
+                self.block(t);
+                if !e.is_empty() {
+                    self.line("} else {");
+                    self.block(e);
+                }
+                self.line("}");
+            }
+            SK::While(c, body) => {
+                self.line("for (;;) {");
+                self.ind += 1;
+                let c = self.expr(c);
+                self.line(&format!("if (!{c}) break;"));
+                self.ind -= 1;
+                self.block(body);
+                self.line("}");
+            }
+            SK::For { slot, lo, hi, body, .. } => {
+                self.line("{");
+                self.ind += 1;
+                let lo = self.expr(lo);
+                let hi = self.expr(hi);
+                let hi = self.temp(&hi);
+                self.line(&format!("for (v{slot} = {lo}; v{slot} < {hi}; v{slot}++) {{"));
+                self.block(body);
+                self.line("}");
+                self.ind -= 1;
+                self.line("}");
+            }
+            SK::Return(Some(v)) => {
+                let v = self.expr(v);
+                self.line(&format!("return {v};"));
+            }
+            SK::Return(None) => self.line("return 0;"),
+            SK::Break => self.line("break;"),
+            SK::Continue => self.line("continue;"),
+            SK::Expr(x) => {
+                self.expr(x);
+            }
+        }
+    }
+
+    fn function(&mut self, f: &FnDef) {
+        let n = f.params.len();
+        let head = format!("int64_t tn_f{}({})", self.id, params(n, "v"));
+        self.line(&format!("{}{head} {{", if self.release { "static " } else { "" }));
+        self.ind += 1;
+        if f.nlocals > n {
+            let locals: Vec<String> = (n..f.nlocals).map(|i| format!("v{i} = 0")).collect();
+            self.line(&format!("int64_t {};", locals.join(", ")));
+        }
+        self.ind -= 1;
+        self.block(&f.body);
+        self.line("  return 0;");
+        self.line("}");
+    }
+}
+
+fn arity(db: &Db, id: usize) -> usize {
+    match &db.defs[&id].item.kind {
+        ItemKind::Fn(f) => f.params.len(),
+        _ => unreachable!(),
+    }
+}
+
+fn rt_protos() -> String {
+    let mut s = String::new();
+    for (name, n) in RT {
+        s.push_str(&format!("extern int64_t tr_{name}({});\n", params(*n, "a")));
+    }
+    s
+}
+
+/// One resolved function as a self-contained C file for a development build.
+pub fn dev_unit(db: &Db, id: usize) -> String {
+    let d = &db.defs[&id];
+    let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
+    let mut g = Gen { db, release: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, ind: 0 };
+    g.function(f);
+    let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
+    c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\n");
+    c.push_str(&rt_protos());
+    c.push_str(&g.statics);
+    for callee in &g.callees {
+        let n = arity(g.db, *callee);
+        let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        let types = if n == 0 { "void".to_string() } else { vec!["int64_t"; n].join(", ") };
+        c.push_str(&format!(
+            "static inline int64_t c{callee}({}) {{\n  void *f = tr_slots[{callee}];\n  if (__builtin_expect(f != 0, 1)) return ((int64_t (*)({types}))f)({});\n  int64_t av[{}] = {{ {} }};\n  return tr_host({callee}, av, {n});\n}}\n",
+            params(n, "a"),
+            names.join(", "),
+            n.max(1),
+            if n == 0 { "0".to_string() } else { names.join(", ") },
+        ));
+    }
+    c.push_str(&g.out);
+    c
+}
+
+/// The whole program as one C file. Every function must be resolved.
+pub fn release_unit(db: &Db, main: usize, runtime: &str) -> String {
+    let mut c = format!("#define TR_STATIC\n{runtime}\n");
+    let ids = db.fn_ids();
+    for id in &ids {
+        c.push_str(&format!("static int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
+    }
+    let mut bodies = String::new();
+    for id in &ids {
+        let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
+        let mut g = Gen { db, release: true, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, ind: 0 };
+        g.function(f);
+        c.push_str(&g.statics);
+        bodies.push_str(&format!("// {}\n{}", db.defs[id].item.name, g.out));
+    }
+    c.push_str(&bodies);
+    c.push_str(&format!("int main(void) {{\n  tn_f{main}();\n  return 0;\n}}\n"));
+    c
+}

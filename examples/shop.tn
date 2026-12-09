@@ -1,0 +1,46 @@
+// One line of an order.
+struct Line { name: text, qty: int, cents: int }
+
+struct Totals { items: int, cents: int }
+
+// Price of one line, in cents.
+fn line_cents(l: Line) -> int {
+  return l.qty * l.cents
+}
+
+fn discount(cents: int) -> int {
+  if cents >= 10000 { return cents / 10 }
+  return 0
+}
+
+fn total(lines: list[Line]) -> Totals {
+  var items = 0
+  var cents = 0
+  for i in 0..len(lines) {
+    items = items + lines[i].qty
+    cents = cents + line_cents(lines[i])
+  }
+  return Totals { items: items, cents: cents - discount(cents) }
+}
+
+fn money(cents: int) -> text {
+  let c = cents % 100
+  var pad = ""
+  if c < 10 { pad = "0" }
+  return "$" + str(cents / 100) + "." + pad + str(c)
+}
+
+fn main() {
+  let lines = [
+    Line { name: "widget", qty: 12, cents: 499 },
+    Line { name: "gadget", qty: 3, cents: 2500 },
+    Line { name: "gizmo", qty: 1, cents: 5 },
+  ]
+  let t = total(lines)
+  print(str(t.items) + " items, " + money(t.cents))
+  for i in 0..len(lines) {
+    if lines[i].name != "gizmo" && line_cents(lines[i]) > 6000 {
+      print(lines[i].name + " is the big one")
+    }
+  }
+}
