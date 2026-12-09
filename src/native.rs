@@ -76,8 +76,8 @@ pub fn shared(src: &Path, out: &Path) -> R<()> {
     std::fs::rename(&tmp, out).map_err(|e| format!("{}: {e}", out.display()))
 }
 
-pub fn executable(src: &Path, out: &Path) -> R<()> {
-    run(Command::new(cc()).args(["-O2", "-w", "-o"]).arg(out).arg(src))
+pub fn executable(src: &Path, out: &Path, extra: &[String]) -> R<()> {
+    run(Command::new(cc()).args(["-O2", "-w", "-o"]).arg(out).arg(src).args(extra))
 }
 
 /// The runtime as a shared library, built once per runtime version.

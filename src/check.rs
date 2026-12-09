@@ -64,6 +64,11 @@ pub const RT: &[(&str, usize)] = &[
     ("repeat", 2),
     ("reverse", 1),
     ("slice", 3),
+    ("fields_on", 2),
+    ("is_digits", 1),
+    ("is_digit", 1),
+    ("is_alpha", 1),
+    ("is_space", 1),
 ];
 pub const INTERNAL: usize = 8;
 pub const RT_MAP_NEW: usize = 7;
@@ -93,6 +98,20 @@ pub const MAX_PARAMS: usize = 8;
 pub struct Env {
     pub fns: HashMap<String, (usize, Vec<Ty>, Ty)>,
     pub structs: HashMap<String, (usize, Vec<(String, Ty)>)>,
+    /// Rust types: present in `structs` with no fields, and only obtainable
+    /// from a `rust fn`.
+    pub opaque: std::collections::HashSet<String>,
+}
+
+/// Whether a value of this type can be handed to or returned from Rust.
+fn bridgeable(t: &Ty, env: &Env, nested: bool) -> bool {
+    match t {
+        Ty::Int | Ty::Bool | Ty::Text => true,
+        Ty::Unit => !nested,
+        Ty::List(t) => bridgeable(t, env, true) && !matches!(**t, Ty::Struct(_)),
+        Ty::Struct(n) => !nested && env.opaque.contains(n),
+        Ty::Map(..) | Ty::Error => false,
+    }
 }
 
 struct Ck<'a> {
@@ -163,15 +182,48 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 ck.ty(&p.ty, line)?;
                 ck.declare(&p.name, p.ty.clone(), false, line)?;
             }
+            ck.scopes.push(Vec::new());
             ck.stmts(&mut f.body)?;
+            if f.ret != Ty::Unit && !returns(&f.body) {
+                let last = f.body.last().map_or(line, |s| s.line);
+                ck.errors.push(format!(
+                    "line {last}: `{}` returns {}, so every path must end with `return` (or `fault`); the last statement does not",
+                    item.name, f.ret
+                ));
+            }
             if !ck.errors.is_empty() {
                 return Err(ck.errors.join("\n"));
             }
-            if f.ret != Ty::Unit && !returns(&f.body) {
-                return e(line, format!("`{}` must end with `return` on every path (it returns {})", item.name, f.ret));
-            }
             f.nlocals = ck.n;
         }
+        ItemKind::RustFn { params, ret, .. } => {
+            if upper {
+                return e(line, format!("function names start with a lowercase letter: `{}`", item.name));
+            }
+            if params.len() > MAX_PARAMS {
+                return e(line, format!("a function takes at most {MAX_PARAMS} parameters"));
+            }
+            let tys = params.iter().map(|p| &p.ty).chain(std::iter::once(&*ret));
+            for t in tys {
+                ck.ty(t, line)?;
+                if !bridgeable(t, env, false) {
+                    return e(line, format!(
+                        "a `rust fn` cannot take or return {t}: use int, bool, text, lists of those, or a `rust type`"
+                    ));
+                }
+            }
+            for (i, p) in params.iter().enumerate() {
+                if params[..i].iter().any(|q| q.name == p.name) {
+                    return e(line, format!("parameter `{}` is listed twice", p.name));
+                }
+            }
+        }
+        ItemKind::RustType(_) => {
+            if !upper {
+                return e(line, format!("type names start with a capital letter: `{}`", item.name));
+            }
+        }
+        ItemKind::Crate(_) => {}
     }
     ck.deps.remove(&item.name);
     Ok(ck.deps)
@@ -202,8 +254,11 @@ impl<'a> Ck<'a> {
         if name.as_bytes()[0].is_ascii_uppercase() {
             return e(line, format!("variable names start with a lowercase letter: `{name}`"));
         }
+        if self.scopes[0].iter().any(|v| v.0 == name) && self.scopes.len() > 1 {
+            return e(line, format!("`{name}` is already a parameter of this function; choose another name"));
+        }
         if self.scopes.iter().flatten().any(|v| v.0 == name) {
-            return e(line, format!("`{name}` is already defined here; choose another name"));
+            return e(line, format!("`{name}` is already defined in this scope or an enclosing one; choose another name"));
         }
         let slot = self.n;
         self.n += 1;
@@ -287,7 +342,12 @@ impl<'a> Ck<'a> {
                 self.expr(target, None)?;
                 if let EK::Local(name, _) = &target.kind {
                     if !self.lookup(name).unwrap().3 {
-                        return e(line, format!("`{name}` cannot be reassigned; declare it with `var`"));
+                        let own = self.scopes.iter().skip(1).flatten().any(|v| v.0 == *name);
+                        return e(line, if own {
+                            format!("`{name}` cannot be reassigned; declare it with `var`")
+                        } else {
+                            format!("`{name}` is a parameter or loop variable and cannot be reassigned; copy it first: `var {name}2 = {name}`")
+                        });
                     }
                 }
                 let t = target.ty.clone();
@@ -450,6 +510,9 @@ impl<'a> Ck<'a> {
                 let Some((_, fields)) = env.structs.get(name.as_str()) else {
                     return e(line, format!("unknown struct `{name}`"));
                 };
+                if env.opaque.contains(name.as_str()) {
+                    return e(line, format!("`{name}` is a Rust type: a value of it can only come from a `rust fn`"));
+                }
                 self.deps.insert(name.clone());
                 for i in 0..given.len() {
                     let fname = given[i].0.clone();
@@ -592,6 +655,11 @@ impl<'a> Ck<'a> {
             ("order" | "order_texts", [List(t)]) if **t == Text => ("order_texts", List(Box::new(Int))),
             ("split", [Text, Text]) => ("split", List(Box::new(Text))),
             ("fields", [Text]) => ("fields", List(Box::new(Text))),
+            ("fields" | "fields_on", [Text, Text]) => ("fields_on", List(Box::new(Text))),
+            ("is_digits", [Text]) => ("is_digits", Bool),
+            ("is_digit", [Int]) => ("is_digit", Bool),
+            ("is_alpha", [Int]) => ("is_alpha", Bool),
+            ("is_space", [Int]) => ("is_space", Bool),
             ("trim", [Text]) => ("trim", Text),
             ("join", [List(t), Text]) if **t == Text => ("join", Text),
             ("find", [Text, Text]) => ("find", Int),
@@ -642,7 +710,9 @@ fn usage(name: &str) -> &'static str {
         "parse_int" => "parse_int(text) -> int",
         "is_int" => "is_int(text) -> bool",
         "split" => "split(text, separator text) -> list[text]",
-        "fields" => "fields(text) -> list[text]",
+        "fields" => "fields(text) or fields(text, separator bytes) -> list[text]",
+        "is_digits" => "is_digits(text) -> bool",
+        "is_digit" | "is_alpha" | "is_space" => "(int) -> bool, for one byte such as ord(t, i)",
         "join" => "join(list[text], separator text) -> text",
         "find" => "find(text, text) -> int",
         "trim" | "lower" | "upper" => "(text) -> text",

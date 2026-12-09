@@ -1,0 +1,75 @@
+// Whether byte c is an ASCII letter.
+fn is_letter(c: int) -> bool {
+  return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let counts: map[text, int] = {}
+  let lens: map[int, int] = {}
+  var total: int = 0
+  for line in lines {
+    total = total + scan_line(line, counts, lens)
+  }
+  print("LINES " + str(len(lines)))
+  print("WORDS " + str(total))
+  print("UNIQUE " + str(len(counts)))
+  print("TOP")
+  let words: list[text] = keys(counts)
+  let by_word: list[int] = order(words)
+  let key: list[int] = []
+  for i in by_word {
+    push(key, -counts[words[i]])
+  }
+  var shown: int = 0
+  for j in order(key) {
+    if shown >= 10 {
+      break
+    }
+    let w: text = words[by_word[j]]
+    print(w + " " + str(counts[w]))
+    shown = shown + 1
+  }
+  if len(words) == 0 {
+    print("LONGEST -")
+  } else {
+    var best: text = ""
+    for w in words {
+      if len(w) > len(best) || len(w) == len(best) && w < best {
+        best = w
+      }
+    }
+    print("LONGEST " + best)
+  }
+  print("LENGTHS")
+  let ls: list[int] = keys(lens)
+  sort(ls)
+  for l in ls {
+    print(str(l) + " " + str(lens[l]))
+  }
+}
+
+// Adds every word of line to counts (lower-cased) and to lens; returns words found.
+fn scan_line(line: text, counts: map[text, int], lens: map[int, int]) -> int {
+  var n: int = 0
+  var start: int = -1
+  let size: int = len(line)
+  for i in 0..size + 1 {
+    var letter: bool = false
+    if i < size {
+      letter = is_letter(ord(line, i))
+    }
+    if letter {
+      if start < 0 {
+        start = i
+      }
+    } else if start >= 0 {
+      let w: text = lower(substr(line, start, i))
+      counts[w] = get(counts, w, 0) + 1
+      lens[i - start] = get(lens, i - start, 0) + 1
+      n = n + 1
+      start = -1
+    }
+  }
+  return n
+}

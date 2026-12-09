@@ -32,6 +32,8 @@ Rules for `put`:
   same `put`. In particular, adding a field to a struct breaks every
   `Name { ... }` literal of it, so resubmit those functions too.
 - Editing only a function's body never affects any other definition.
+- Resubmitting a definition that is identical to the stored one does nothing,
+  so it is safe to `put` a whole file again after changing part of it.
 
 `show` prints what you would write, with one difference: every `let` and `var`
 carries its type. The database itself keeps a more explicit form
@@ -121,8 +123,14 @@ continue
 - Function parameters and loop variables cannot be reassigned.
 - In `for i in a..b`, the whole of `a` and `b` are the bounds: `0..n + 1` runs
   to `n`.
+- `for i in a..b` runs zero times when `a >= b`.
 - `for x in xs` looks at positions 0, 1, 2, ... for as long as they exist, so
   items pushed during the loop are visited too.
+- There is no `++`, no `? :` and no `if` used as a value: write `x += 1`, and
+  assign in both branches of an `if` statement.
+- `var side = book.bids` makes `side` another name for the same list:
+  `side[0].qty = 1` changes the book.
+- Recursion thousands of calls deep is fine.
 
 ## Expressions
 
@@ -151,7 +159,7 @@ Output and input:
 | Call | Result |
 |---|---|
 | `print(x)` | Prints an int, bool or text, then a line break. |
-| `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line; a last line without one is still returned; a `\r` before a line break is removed. Empty input gives an empty list. |
+| `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line; a last line without one is still returned; a `\r` directly before a line break is removed (any other `\r` is kept). Empty input gives an empty list. |
 | `fault(t)` | Stops the program with the message `t`. |
 
 Text (positions count bytes, from 0):
@@ -166,13 +174,17 @@ Text (positions count bytes, from 0):
 | `find(t, part)` | Position of the first occurrence of `part`, or `-1`. |
 | `split(t, sep)` | The pieces of `t` between occurrences of `sep`. `split("a,,b", ",")` is `["a", "", "b"]`; `split("", ",")` is `[""]`. `sep` must not be empty. |
 | `fields(t)` | The pieces of `t` separated by runs of spaces and tabs, with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
+| `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. |
 | `join(parts, sep)` | The texts of a `list[text]` with `sep` between them. |
 | `trim(t)` | Without leading and trailing spaces, tabs and line ends. |
 | `lower(t)`, `upper(t)` | ASCII letters changed, other bytes kept. |
-| `is_int(t)` | Whether `parse_int(t)` would succeed. |
+| `is_int(t)` | Whether `parse_int(t)` would succeed (so a sign is allowed). |
+| `is_digits(t)` | Whether `t` is one or more of the bytes `0`-`9` and nothing else. |
 | `parse_int(t)` | The int written in `t`: an optional `+` or `-`, then one or more digits, nothing else. Leading zeros are fine. Fault if it is not of that form or does not fit in 64 bits. |
 
-Ints: `min(a, b)`, `max(a, b)`, `abs(n)`.
+Ints: `min(a, b)`, `max(a, b)`, `abs(n)`. For one byte `c` (an int, such as
+`ord(t, i)`): `is_digit(c)`, `is_alpha(c)` (ASCII letters), `is_space(c)`
+(space, tab, `\r`, `\n`).
 
 Lists:
 
@@ -186,7 +198,7 @@ Lists:
 | `slice(xs, from, to)` | A new list of positions `from` up to but not including `to`. |
 | `reverse(xs)` | Reverses in place. |
 | `repeat(v, n)` | A new list of `n` copies of `v`. A list or struct `v` is shared by all positions, not copied: build a grid by pushing a fresh `repeat(0, cols)` for each row. |
-| `sort(xs)` | Sorts a `list[int]` or `list[text]` in place, ascending. |
+| `sort(xs)` | Sorts a `list[int]` or `list[text]` in place, ascending (text in byte order). |
 | `order(xs)` | For a `list[int]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
 
 There is no sort with a custom comparison. Sort records by building a key
@@ -217,6 +229,63 @@ Maps:
 | `keys(m)` | A new `list[K]` of the keys, in the order they were first added. |
 
 `m[k] += 1` needs the key to exist; to count, write `m[k] = get(m, k, 0) + 1`.
+
+## Using Rust
+
+A definition can be written in Rust, and can use crates from crates.io.
+
+```
+crate regex = "1"
+
+rust type Regex = regex::Regex
+
+rust fn compile(pattern: text) -> Regex {
+    regex::Regex::new(pattern)
+}
+
+rust fn find_all(re: Regex, s: text) -> list[text] {
+    re.find_iter(s).map(|m| m.as_str()).collect::<Vec<_>>()
+}
+
+rust fn replace_all(re: Regex, s: text, with: text) -> text = regex::Regex::replace_all
+
+fn main() {
+  let re = compile("[0-9]+")
+  print(join(find_all(re, "a1 b22"), ","))
+}
+```
+
+- `crate NAME = SPEC` adds a dependency. SPEC is what follows `NAME =` in a
+  Cargo.toml: `"1"`, or `{ version = "1", features = ["derive"] }`, or
+  `{ package = "name-with-dashes", version = "1" }`.
+- `rust fn` has a Tern signature and a Rust body. It is called from Tern like
+  any function. The body is the body of a Rust closure: its last expression
+  (or `return`) is the result. Tern code cannot be called from Rust.
+- `rust fn name(...) -> T = some::rust::path` calls that Rust function with
+  the parameters, in order.
+- `rust type Name = rust::path::Type` makes a Rust type usable in Tern as an
+  opaque value. It has no fields and cannot be built in Tern; it comes from a
+  `rust fn` and is passed back to others.
+
+How values cross:
+
+| Tern type | The Rust body receives | The Rust body may return |
+|---|---|---|
+| `int` | `i64` | any integer type |
+| `bool` | `bool` | `bool` |
+| `text` | `&str` (a fault if it is not UTF-8) | `String`, `&str`, `Cow<str>`, `char`, `Vec<u8>`, `&[u8]` |
+| `list[T]` | `Vec<...>` of the above (`Vec<&str>` for `list[text]`) | `Vec<...>` of the above |
+| a `rust type` | `&mut Type` | `Type` |
+| nothing | | `()` |
+
+- Structs and maps cannot cross; pass their parts.
+- A body may return `Result<T, E>` for any `E` that implements `Display`. `Ok`
+  gives the value; `Err` is a fault with the error as its message. A panic is
+  also a fault.
+- Rust is compiled when you `put` it. A Rust compile error refuses the write
+  like any other error, with lines numbered from the `rust fn` line. The
+  first `put` that adds a crate downloads and builds it, which takes longer.
+- Lists and text are copied across; a `rust type` value is shared.
 
 ## Faults
 

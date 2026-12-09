@@ -172,7 +172,7 @@ impl Db {
             let own = parts.next().ok_or_else(bad)?.to_string();
             let deps = parts.next().ok_or_else(bad)?.split_whitespace().map(|s| s.to_string()).collect();
             let sig = parts.next().ok_or_else(bad)?;
-            let src = if sig.starts_with("fn ") { format!("{sig} {{}}") } else { sig.to_string() };
+            let src = if sig.starts_with("fn ") || sig.starts_with("rust fn ") { format!("{sig} {{}}") } else { sig.to_string() };
             let item = parse_items(&src).ok().and_then(|mut v| v.pop()).ok_or_else(bad)?;
             self.names.insert(item.name.clone(), id);
             self.defs.insert(id, Def { id, item, deps, own, loaded: false, resolved: false });
@@ -273,6 +273,15 @@ impl Db {
                     let fields = fields.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
                     env.structs.insert(d.item.name.clone(), (d.id, fields));
                 }
+                ItemKind::RustFn { params, ret, .. } => {
+                    let params = params.iter().map(|p| p.ty.clone()).collect();
+                    env.fns.insert(d.item.name.clone(), (d.id, params, ret.clone()));
+                }
+                ItemKind::RustType(_) => {
+                    env.structs.insert(d.item.name.clone(), (d.id, Vec::new()));
+                    env.opaque.insert(d.item.name.clone());
+                }
+                ItemKind::Crate(_) => {}
             }
         }
         env
@@ -298,6 +307,13 @@ impl Db {
         Ok(())
     }
 
+    /// The contents of a definition's file.
+    fn def_text(&self, id: usize) -> String {
+        let d = &self.defs[&id];
+        let deps: Vec<&str> = d.deps.iter().map(|s| s.as_str()).collect();
+        format!("@deps {}\n{}", deps.join(" "), stored().item(&d.item))
+    }
+
     /// Makes a set of changes durable, all or nothing.
     ///
     /// Everything the write will do is first written to `journal.tmp`,
@@ -313,9 +329,7 @@ impl Db {
         }
         let mut j: Vec<u8> = Vec::new();
         for id in written {
-            let d = &self.defs[id];
-            let deps: Vec<&str> = d.deps.iter().map(|s| s.as_str()).collect();
-            let text = format!("@deps {}\n{}", deps.join(" "), stored().item(&d.item));
+            let text = self.def_text(*id);
             j.extend(format!("put {id} {}\n", text.len()).bytes());
             j.extend(text.bytes());
         }
@@ -404,8 +418,14 @@ impl Db {
                     } else {
                         ""
                     };
+                    let shown = if rechecked.contains(id) { crate::print::short().item(&d.item) } else { String::new() };
                     for line in e.lines() {
                         errors.push(format!("error in {} `{}`{why}: {line}", d.item.kind_word(), d.item.name));
+                        // For a stored definition, show the line itself.
+                        let n = line.strip_prefix("line ").and_then(|l| l.split(':').next()?.parse::<usize>().ok());
+                        if let Some(src) = n.and_then(|n| shown.lines().nth(n.wrapping_sub(1))) {
+                            errors.push(format!("    {} | {}", n.unwrap(), src.trim()));
+                        }
                     }
                 }
             }
@@ -414,11 +434,28 @@ impl Db {
             errors.push("nothing was changed".into());
             return Err(errors.join("\n"));
         }
-        self.commit(&todo, &[])?;
+        // A definition submitted again with nothing different is left alone.
+        let write: Vec<usize> = todo
+            .iter()
+            .copied()
+            .filter(|id| std::fs::read_to_string(def_path(&self.dir, *id)).ok() != Some(self.def_text(*id)))
+            .collect();
+        // Rust is checked by the Rust compiler, before anything is stored.
+        if write.iter().any(|id| crate::rust::is_rust(&self.defs[id].item)) {
+            crate::rust::verify(self).map_err(|e| format!("{e}\nnothing was changed"))?;
+        }
+        if !write.is_empty() {
+            self.commit(&write, &[])?;
+        }
         let mut report: Vec<String> = submitted
             .iter()
+            .filter(|(id, _)| write.contains(id))
             .map(|(id, note)| format!("ok  {} ({note})", stored().sig(&self.defs[id].item)))
             .collect();
+        let same = submitted.iter().filter(|(id, _)| !write.contains(id)).count();
+        if same > 0 {
+            report.push(format!("{same} definition(s) submitted are the same as stored: unchanged"));
+        }
         if !rechecked.is_empty() {
             let names: Vec<&str> = rechecked.iter().map(|id| self.defs[id].item.name.as_str()).collect();
             let more = if names.len() > 12 { format!(", and {} more", names.len() - 12) } else { String::new() };
@@ -450,9 +487,15 @@ impl Db {
             errors.push("nothing was changed".into());
             return Err(errors.join("\n"));
         }
+        let mut rust = false;
         for id in &ids {
             let d = self.defs.remove(id).unwrap();
             self.names.remove(&d.item.name);
+            rust |= crate::rust::is_rust(&d.item);
+        }
+        if rust {
+            // Removing a crate or a Rust type can break Rust that used it.
+            crate::rust::verify(self).map_err(|e| format!("{e}\nnothing was changed"))?;
         }
         self.commit(&[], &ids)
     }
@@ -601,5 +644,10 @@ fn rename_item(item: &mut Item, old: &str, new: &str) {
             rename_block(&mut f.body, old, new);
         }
         ItemKind::Struct(fields) => fields.iter_mut().for_each(|p| rename_ty(&mut p.ty, old, new)),
+        ItemKind::RustFn { params, ret, .. } => {
+            params.iter_mut().for_each(|p| rename_ty(&mut p.ty, old, new));
+            rename_ty(ret, old, new);
+        }
+        ItemKind::RustType(_) | ItemKind::Crate(_) => {}
     }
 }

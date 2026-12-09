@@ -33,3 +33,25 @@ One more change came from writing the tests: with 28 new built-ins, three
 functions in a 16-function program clashed with built-in names. A definition
 may now share a name with a built-in, and the stored form marks built-ins
 with `@` so existing code cannot change meaning.
+
+## Round 2 (one agent per task, after those changes)
+
+| Task | Hidden tests | `put` commands | Rejected | Lines written (round 1) |
+|---|---|---|---|---|
+| orderbook | 8/8 | 1 | 0 | 191 (266) |
+| wordstats | 8/8 | 1 | 0 | 75 (153) |
+| route | 8/8 | 1 | 0 | 199 (213) |
+| calc | 6/6 | 3 | 0 | 274 (291) |
+| bignum | 6/6 | 1 | 0 | 273 (308) |
+| amend | 8/8 | 1 | 0 | 316 (344) |
+
+No write was rejected. What agents still reported, and what changed:
+
+| Reported by | Gap | Change made |
+|---|---|---|
+| 3 of 6 | `fields` also splits on tabs; tasks wanted spaces only | `fields(t, seps)` |
+| 2 of 6 | `is_int` accepts a sign; no plain digits check | `is_digits`, `is_digit`, `is_alpha`, `is_space` |
+| 2 of 6 | A missing `return` was only reported after other errors were fixed | Reported together |
+| 2 of 6 | No priority queue or tuples | Not added |
+| 1 each | Reassigning a parameter suggested `var`; `i++` gave a bare syntax error; a broken dependent was not quoted; resubmitting a file listed every definition | Messages fixed; unchanged definitions are skipped |
+| 1 each | No conditional expression, no custom sort, no set, no `tern diff` | Not added |

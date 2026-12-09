@@ -4,6 +4,7 @@ mod db;
 mod interp;
 mod native;
 mod print;
+mod rust;
 mod syntax;
 
 use db::Db;
@@ -188,6 +189,15 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
             _ => interpreted.push(id),
         }
     }
+    // Rust functions are always native: their library is built when they
+    // are written, so this is normally just a load.
+    if let Some(glue) = rust::generate(db)? {
+        rust::ensure(db, &glue)?;
+        let lib = native::open(&rust::shared_path(db, &glue), false)?;
+        for id in &glue.fns {
+            native_fns[*id] = native::sym(lib, &format!("tn_f{id}"))?;
+        }
+    }
     db.resolve(&interpreted)?;
     if warm_after && !interp_only && !interpreted.is_empty() {
         if let Ok(exe) = std::env::current_exe() {
@@ -250,8 +260,15 @@ fn build(db: &mut Db, out: &Path) -> R<()> {
     let ids: Vec<usize> = db.defs.keys().copied().collect();
     db.resolve(&ids)?;
     let src = db.dir.join("cache").join("release.c");
-    std::fs::write(&src, cgen::release_unit(db, main, native::RUNTIME)).map_err(|e| format!("{}: {e}", src.display()))?;
-    native::executable(&src, out)?;
+    let (mut rust_fns, mut extra) = (Vec::new(), Vec::new());
+    if let Some(glue) = rust::generate(db)? {
+        rust::ensure(db, &glue)?;
+        extra.push(rust::static_path(db, &glue).to_string_lossy().into_owned());
+        extra.extend(rust::link_args().iter().map(|s| s.to_string()));
+        rust_fns = glue.fns;
+    }
+    std::fs::write(&src, cgen::release_unit(db, main, native::RUNTIME, &rust_fns)).map_err(|e| format!("{}: {e}", src.display()))?;
+    native::executable(&src, out, &extra)?;
     println!("built {} from {} definitions in {} ms", out.display(), ids.len(), start.elapsed().as_millis());
     Ok(())
 }
@@ -320,7 +337,14 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 .defs
                 .values()
                 .filter(|d| rest.first().map_or(true, |t| d.item.name.contains(t.as_str())))
-                .map(|d| print::stored().sig(&d.item))
+                .map(|d| {
+                    let note = if check::is_builtin(&d.item.name) && matches!(d.item.kind, ItemKind::Fn(_) | ItemKind::RustFn { .. }) {
+                        format!("    // takes the place of the built-in `{0}`; `@{0}(...)` calls the built-in", d.item.name)
+                    } else {
+                        String::new()
+                    };
+                    print::stored().sig(&d.item) + &note
+                })
                 .collect();
             lines.sort();
             for l in lines {

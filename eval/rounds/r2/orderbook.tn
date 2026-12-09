@@ -1,0 +1,191 @@
+struct Order {
+  id: text,
+  price: int,
+  qty: int,
+}
+
+struct Stats {
+  trades: int,
+  volume: int,
+  notional: int,
+}
+
+// Removes the order with this id; returns its remaining qty or -1.
+fn cancel_in(book: list[Order], id: text) -> int {
+  for i in 0..len(book) {
+    if book[i].id == id {
+      let o: Order = remove_at(book, i)
+      return o.qty
+    }
+  }
+  return -1
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let bids: list[Order] = []
+  let asks: list[Order] = []
+  let used: map[text, bool] = {}
+  let st: Stats = Stats { trades: 0, volume: 0, notional: 0 }
+  let out: list[text] = []
+  for n in 0..len(lines) {
+    let f: list[text] = split_spaces(lines[n])
+    let ln: int = n + 1
+    if len(f) == 0 {
+      continue
+    }
+    let cmd: text = f[0]
+    if cmd == "BUY" || cmd == "SELL" {
+      if len(f) != 4 {
+        push(out, "REJECT " + str(ln))
+        continue
+      }
+      let price: int = parse_qty(f[2])
+      let qty: int = parse_qty(f[3])
+      if price < 0 || qty < 0 || has(used, f[1]) {
+        push(out, "REJECT " + str(ln))
+        continue
+      }
+      used[f[1]] = true
+      submit(bids, asks, Order { id: f[1], price: price, qty: qty }, cmd == "BUY", st, out)
+    } else if cmd == "CANCEL" {
+      if len(f) != 2 {
+        push(out, "REJECT " + str(ln))
+        continue
+      }
+      var q: int = cancel_in(bids, f[1])
+      if q < 0 {
+        q = cancel_in(asks, f[1])
+      }
+      if q < 0 {
+        push(out, "NOTFOUND " + f[1])
+      } else {
+        push(out, "CANCELLED " + f[1] + " " + str(q))
+      }
+    } else if cmd == "BOOK" {
+      if len(f) != 1 {
+        push(out, "REJECT " + str(ln))
+        continue
+      }
+      push(out, "BIDS")
+      print_levels(bids, out)
+      push(out, "ASKS")
+      print_levels(asks, out)
+    } else if cmd == "TOP" {
+      if len(f) != 1 {
+        push(out, "REJECT " + str(ln))
+        continue
+      }
+      var b: text = "-"
+      var a: text = "-"
+      if len(bids) > 0 {
+        b = str(bids[0].price)
+      }
+      if len(asks) > 0 {
+        a = str(asks[0].price)
+      }
+      push(out, "TOP " + b + " " + a)
+    } else {
+      push(out, "REJECT " + str(ln))
+    }
+  }
+  push(out, "SUMMARY trades=" + str(st.trades) + " volume=" + str(st.volume) + " notional=" + str(st.notional) + " resting=" + str(len(bids) + len(asks)))
+  print(join(out, "\n"))
+}
+
+// Value of 1 to 9 decimal digits, nonzero; -1 if invalid.
+fn parse_qty(t: text) -> int {
+  if len(t) < 1 || len(t) > 9 {
+    return -1
+  }
+  for i in 0..len(t) {
+    let c: int = ord(t, i)
+    if c < '0' || c > '9' {
+      return -1
+    }
+  }
+  let v: int = parse_int(t)
+  if v == 0 {
+    return -1
+  }
+  return v
+}
+
+fn print_levels(book: list[Order], out: list[text]) {
+  var i: int = 0
+  while i < len(book) {
+    let p: int = book[i].price
+    var total: int = 0
+    var count: int = 0
+    while i < len(book) && book[i].price == p {
+      total = total + book[i].qty
+      count = count + 1
+      i = i + 1
+    }
+    push(out, str(p) + " " + str(total) + " " + str(count))
+  }
+}
+
+// Insert keeping priority: bids by price desc, asks by price asc, then arrival.
+fn rest(book: list[Order], o: Order, is_buy: bool) {
+  var i: int = 0
+  while i < len(book) {
+    let p: int = book[i].price
+    if is_buy && o.price > p {
+      break
+    }
+    if !is_buy && o.price < p {
+      break
+    }
+    i = i + 1
+  }
+  insert(book, i, o)
+}
+
+// Split on runs of spaces only (tabs are kept inside fields).
+fn split_spaces(t: text) -> list[text] {
+  let out: list[text] = []
+  for p in split(t, " ") {
+    if len(p) > 0 {
+      push(out, p)
+    }
+  }
+  return out
+}
+
+fn submit(bids: list[Order], asks: list[Order], o: Order, is_buy: bool, st: Stats, out: list[text]) {
+  var other: list[Order] = asks
+  if !is_buy {
+    other = bids
+  }
+  while o.qty > 0 && len(other) > 0 {
+    let r: Order = other[0]
+    if is_buy && r.price > o.price {
+      break
+    }
+    if !is_buy && r.price < o.price {
+      break
+    }
+    let q: int = min(o.qty, r.qty)
+    if is_buy {
+      push(out, "TRADE " + o.id + " " + r.id + " " + str(r.price) + " " + str(q))
+    } else {
+      push(out, "TRADE " + r.id + " " + o.id + " " + str(r.price) + " " + str(q))
+    }
+    st.trades = st.trades + 1
+    st.volume = st.volume + q
+    st.notional = st.notional + q * r.price
+    o.qty = o.qty - q
+    r.qty = r.qty - q
+    if r.qty == 0 {
+      remove_at(other, 0)
+    }
+  }
+  if o.qty > 0 {
+    if is_buy {
+      rest(bids, o, true)
+    } else {
+      rest(asks, o, false)
+    }
+  }
+}

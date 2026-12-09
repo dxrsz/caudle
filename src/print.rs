@@ -98,6 +98,7 @@ fn short_name(n: &str) -> Option<&'static str> {
         "map_keys" => "keys",
         "sort_ints" | "sort_texts" => "sort",
         "order_ints" | "order_texts" => "order",
+        "fields_on" => "fields",
         _ => return None,
     })
 }
@@ -323,6 +324,13 @@ impl<'a> Pr<'a> {
                 let p: Vec<String> = fields.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
                 format!("struct {name} {{ {} }}", p.join(", "))
             }
+            ItemKind::RustFn { params, ret, .. } => {
+                let p: Vec<String> = params.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
+                let ret = if *ret == Ty::Unit { String::new() } else { format!(" -> {}", self.ty(ret)) };
+                format!("rust fn {name}({}){ret}", p.join(", "))
+            }
+            ItemKind::RustType(path) => format!("rust type {name} = {path}"),
+            ItemKind::Crate(spec) => format!("crate {name} = {spec}"),
         }
     }
 
@@ -333,7 +341,11 @@ impl<'a> Pr<'a> {
                 let p: Vec<String> = f.params.iter().map(|p| self.ty(&p.ty)).collect();
                 format!("fn({}) -> {}", p.join(", "), self.ty(&f.ret))
             }
-            ItemKind::Struct(_) => self.sig(item),
+            ItemKind::RustFn { params, ret, .. } => {
+                let p: Vec<String> = params.iter().map(|p| self.ty(&p.ty)).collect();
+                format!("fn({}) -> {}", p.join(", "), self.ty(ret))
+            }
+            ItemKind::Struct(_) | ItemKind::RustType(_) | ItemKind::Crate(_) => self.sig(item),
         }
     }
 
@@ -352,6 +364,15 @@ impl<'a> Pr<'a> {
                 if !self.py {
                     out.push_str("}\n");
                 }
+            }
+            // Rust is shown as written, in every view.
+            ItemKind::RustFn { body, path, .. } => {
+                out.push_str(&self.sig(item).replace("def ", "fn "));
+                out.push_str(&if *path { format!(" = {body}\n") } else { format!(" {{{body}}}\n") });
+            }
+            ItemKind::RustType(_) | ItemKind::Crate(_) => {
+                out.push_str(&self.sig(item));
+                out.push('\n');
             }
             ItemKind::Struct(fields) => {
                 let name = (self.namer)(&item.name);

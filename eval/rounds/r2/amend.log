@@ -1,0 +1,29 @@
+1796775800	ls	ok
+1796775843	ls	ok
+1796775843	show --all	ok
+1796775864	put change1.tern	ok
+1796775870	run	ok
+1796775870	run	ok
+1796775876	users Order	ok
+1796775876	deps handle	ok
+1796775933	check	ok
+1796775933	warm	ok
+1796775934	build -o /var/folders/3z/1q3kjvtn4lb2bs7x97d1sd540000gn/T/tmp.6W4YcPG8rK/prog	ok
+1796775934	run --interp --no-warm	ok
+1796775934	run --no-warm	ok
+1796775934	run --interp --no-warm	ok
+1796775934	run --no-warm	ok
+1796775934	run --interp --no-warm	ok
+1796775934	run --no-warm	ok
+1796775934	run --interp --no-warm	ok
+1796775934	run --no-warm	ok
+1796775934	run --interp --no-warm	ok
+1796775934	run --no-warm	ok
+1796775934	run --interp --no-warm	ok
+1796775934	run --no-warm	ok
+1796775934	run --interp --no-warm	ok
+1796775934	run --no-warm	ok
+1796775934	run --interp --no-warm	ok
+1796775934	run --no-warm	ok
+1796775934	show --all	ok
+1796775934	show --all	ok

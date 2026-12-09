@@ -1,0 +1,63 @@
+// Using Rust from Tern: a crates.io dependency, a Rust type held as a
+// handle, and functions whose bodies are Rust.
+
+crate regex = "1"
+
+rust type Regex = regex::Regex
+
+// An invalid pattern returns Err, which stops the program with that message.
+rust fn compile(pattern: text) -> Regex {
+    regex::Regex::new(pattern)
+}
+
+rust fn is_match(re: Regex, s: text) -> bool {
+    re.is_match(s)
+}
+
+rust fn find_all(re: Regex, s: text) -> list[text] {
+    re.find_iter(s).map(|m| m.as_str()).collect::<Vec<_>>()
+}
+
+// Binds an existing Rust function directly: it is called with the parameters.
+rust fn replace_all(re: Regex, s: text, with: text) -> text = regex::Regex::replace_all
+
+// No crate needed for the standard library.
+rust fn squares(n: int) -> list[int] {
+    (0..n).map(|i| i * i).collect::<Vec<i64>>()
+}
+
+rust fn total_chars(words: list[text]) -> int {
+    words.iter().map(|w| w.chars().count()).sum::<usize>()
+}
+
+rust fn checked_div(a: int, b: int) -> int {
+    a.checked_div(b).ok_or("checked_div: bad divisor")
+}
+
+rust fn boom(n: int) {
+    if n > 2 {
+        panic!("n is {n}");
+    }
+}
+
+fn numbers(re: Regex, line: text) -> int {
+  var total = 0
+  for n in find_all(re, line) { total += parse_int(n) }
+  return total
+}
+
+fn main() {
+  let re = compile("[0-9]+")
+  print(is_match(re, "abc 123") && !is_match(re, "abc"))
+  print(join(find_all(re, "a1 b22 c333"), ","))
+  print(replace_all(re, "a1 b22", "#"))
+  print(numbers(re, "10 apples, 20 pears, 12 figs"))
+  var s = 0
+  for x in squares(5) { s += x }
+  print(s + total_chars(["héllo", "x"]) + checked_div(7, 2))
+  let which = len(input())
+  if which == 1 { print(checked_div(1, 0)) }
+  if which == 2 { boom(3) }
+  if which == 3 { let bad = compile("(") }
+  print("done")
+}

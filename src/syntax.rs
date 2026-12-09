@@ -122,6 +122,13 @@ pub struct FnDef {
 pub enum ItemKind {
     Fn(FnDef),
     Struct(Vec<Param>),
+    /// A function whose body is Rust source. `path` means the body was
+    /// written as `= some::rust::function` and is called with the parameters.
+    RustFn { params: Vec<Param>, ret: Ty, body: String, path: bool },
+    /// A Rust type used from Tern as an opaque handle.
+    RustType(String),
+    /// A crates.io dependency: the right-hand side of its Cargo.toml line.
+    Crate(String),
 }
 
 pub struct Item {
@@ -136,6 +143,9 @@ impl Item {
         match self.kind {
             ItemKind::Fn(_) => "fn",
             ItemKind::Struct(_) => "struct",
+            ItemKind::RustFn { .. } => "rust fn",
+            ItemKind::RustType(_) => "rust type",
+            ItemKind::Crate(_) => "crate",
         }
     }
 }
@@ -154,6 +164,8 @@ enum Tok {
     Sym(&'static str),
     Nl,
     Comment(String),
+    /// Text taken verbatim: a Rust body, a Rust path, a Cargo.toml value.
+    Raw(String),
     Eof,
 }
 
@@ -166,6 +178,7 @@ fn show(t: &Tok) -> String {
         Tok::Sym(s) => format!("`{s}`"),
         Tok::Nl => "end of line".into(),
         Tok::Comment(_) => "a comment".into(),
+        Tok::Raw(_) => "Rust source".into(),
         Tok::Eof => "end of input".into(),
     }
 }
@@ -179,9 +192,24 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
     let b = src.as_bytes();
     let (mut i, mut line, mut depth) = (0usize, 1u32, 0i32);
     let mut out = Vec::new();
+    // Braces open, and whether a `rust fn`, `rust type` or `crate` header is
+    // being read, whose `{...}` or `= ...` is taken verbatim.
+    let (mut braces, mut raw_next) = (0i32, false);
     while i < b.len() {
         let c = b[i];
-        if c == b'\n' {
+        if raw_next && depth == 0 && c == b'{' {
+            let (end, lines) = rust_block(src, i).ok_or_else(|| format!("line {line}: this Rust body is never closed"))?;
+            out.push((Tok::Raw(src[i + 1..end].to_string()), line));
+            line += lines;
+            i = end + 1;
+            raw_next = false;
+        } else if raw_next && depth == 0 && c == b'=' {
+            let end = src[i..].find('\n').map_or(b.len(), |n| i + n);
+            out.push((Tok::Sym("="), line));
+            out.push((Tok::Raw(src[i + 1..end].trim().to_string()), line));
+            i = end;
+            raw_next = false;
+        } else if c == b'\n' {
             if depth == 0 {
                 out.push((Tok::Nl, line));
             }
@@ -258,7 +286,13 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                 i += 1;
             }
-            out.push((Tok::Ident(src[s..i].to_string()), line));
+            let word = &src[s..i];
+            let top = braces == 0 && depth == 0 && matches!(out.last(), None | Some((Tok::Nl | Tok::Comment(_), _)));
+            let rest = src[i..].trim_start_matches(' ');
+            if top && (word == "crate" || (word == "rust" && (rest.starts_with("fn ") || rest.starts_with("type ")))) {
+                raw_next = true;
+            }
+            out.push((Tok::Ident(word.to_string()), line));
         } else {
             let two = src.get(i..i + 2).and_then(|t| SYMS2.iter().find(|s| **s == t));
             let one = src.get(i..i + 1).and_then(|t| SYMS1.iter().find(|s| **s == t));
@@ -269,6 +303,8 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                 match *s {
                     "(" | "[" => depth += 1,
                     ")" | "]" => depth -= 1,
+                    "{" => braces += 1,
+                    "}" => braces -= 1,
                     _ => {}
                 }
                 out.push((Tok::Sym(s), line));
@@ -282,6 +318,83 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
     out.push((Tok::Nl, line));
     out.push((Tok::Eof, line));
     Ok(out)
+}
+
+/// Finds the `}` that closes the Rust block opening at `open`, stepping over
+/// Rust strings, characters and comments. Returns its position and the number
+/// of line breaks inside.
+fn rust_block(src: &str, open: usize) -> Option<(usize, u32)> {
+    let b = src.as_bytes();
+    let (mut i, mut depth, mut lines) = (open, 0i32, 0u32);
+    while i < b.len() {
+        match b[i] {
+            b'\n' => lines += 1,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((i, lines));
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i + 1 < b.len() && b[i + 1] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let mut nest = 1;
+                i += 2;
+                while i < b.len() && nest > 0 {
+                    if b[i] == b'\n' {
+                        lines += 1;
+                    }
+                    if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+                        nest += 1;
+                        i += 1;
+                    } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                        nest -= 1;
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            b'"' => {
+                // A raw string `r#"..."#` ends at `"` followed by its hashes.
+                let mut hashes = 0;
+                while i > hashes && b[i - 1 - hashes] == b'#' {
+                    hashes += 1;
+                }
+                let raw = i > hashes && b[i - 1 - hashes] == b'r';
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\n' {
+                        lines += 1;
+                    }
+                    if b[i] == b'\\' && !raw {
+                        i += 1;
+                    } else if b[i] == b'"' && (!raw || b[i + 1..].iter().take(hashes).filter(|c| **c == b'#').count() == hashes) {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            // A character literal, as opposed to a lifetime.
+            b'\'' => {
+                if b.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    while i < b.len() && b[i] != b'\'' {
+                        i += 1;
+                    }
+                } else if b.get(i + 2) == Some(&b'\'') {
+                    i += 2;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 struct Parser {
@@ -380,20 +493,59 @@ impl Parser {
         Ok(Param { name, ty: self.ty()? })
     }
 
+    fn raw(&mut self, what: &str) -> R<String> {
+        match self.peek().clone() {
+            Tok::Raw(s) => {
+                self.p += 1;
+                Ok(s)
+            }
+            _ => self.err(what),
+        }
+    }
+
+    fn params(&mut self) -> R<Vec<Param>> {
+        self.expect("(")?;
+        let mut params = Vec::new();
+        while !self.is_sym(")") {
+            params.push(self.param()?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect(")")?;
+        Ok(params)
+    }
+
     fn item(&mut self, doc: Vec<String>) -> R<Item> {
         let line = self.line();
+        if self.is_kw("crate") {
+            self.p += 1;
+            let name = self.ident("a crate name")?;
+            self.expect("=")?;
+            let spec = self.raw("a version, like `crate regex = \"1\"`")?;
+            return Ok(Item { name, doc, kind: ItemKind::Crate(spec), line });
+        }
+        if self.is_kw("rust") {
+            self.p += 1;
+            if self.is_kw("type") {
+                self.p += 1;
+                let name = self.ident("a type name")?;
+                self.expect("=")?;
+                let path = self.raw("a Rust type, like `rust type Regex = regex::Regex`")?;
+                return Ok(Item { name, doc, kind: ItemKind::RustType(path), line });
+            }
+            self.p += 1;
+            let name = self.ident("a function name")?;
+            let params = self.params()?;
+            let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+            let path = self.eat("=");
+            let body = self.raw("a Rust body `{ ... }` or `= rust::path`")?;
+            return Ok(Item { name, doc, kind: ItemKind::RustFn { params, ret, body, path }, line });
+        }
         if self.is_kw("fn") {
             self.p += 1;
             let name = self.ident("a function name")?;
-            self.expect("(")?;
-            let mut params = Vec::new();
-            while !self.is_sym(")") {
-                params.push(self.param()?);
-                if !self.eat(",") {
-                    break;
-                }
-            }
-            self.expect(")")?;
+            let params = self.params()?;
             let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
             let body = self.block()?;
             Ok(Item { name, doc, kind: ItemKind::Fn(FnDef { params, ret, body, nlocals: 0 }), line })
@@ -414,7 +566,7 @@ impl Parser {
             }
             Ok(Item { name, doc, kind: ItemKind::Struct(fields), line })
         } else {
-            self.err("`fn` or `struct`")
+            self.err("`fn`, `struct`, `rust fn`, `rust type` or `crate`")
         }
     }
 
@@ -690,6 +842,9 @@ impl Parser {
                 }
                 self.expect("]")?;
                 Ok(ex(EK::ListLit(items), line))
+            }
+            Tok::Sym("+") | Tok::Sym("-") if matches!(self.toks.get(self.p.wrapping_sub(1)), Some((Tok::Sym("+" | "-"), _))) => {
+                Err(format!("line {line}: there is no `++` or `--`; write `x += 1` or `x -= 1`"))
             }
             _ => self.err("an expression"),
         }

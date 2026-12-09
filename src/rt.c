@@ -17,7 +17,13 @@
 #include <string.h>
 
 #ifdef TR_STATIC
+/* TR_EXTERN: a linked Rust library calls into the runtime, so its functions
+ * must be visible to the linker. */
+#ifdef TR_EXTERN
+#define API
+#else
 #define API static
+#endif
 #else
 #define API __attribute__((visibility("default")))
 /* Development builds only: the table of compiled functions by definition id
@@ -564,3 +570,28 @@ API int64_t tr_map_keys(int64_t mw) {
     if (m->e[i].live) tr_push(out, m->e[i].key);
   return out;
 }
+
+/* Pieces of t separated by any byte of seps, with no empty pieces. */
+API int64_t tr_fields_on(int64_t tw, int64_t sw) {
+  tr_text *t = (tr_text *)tw, *s = (tr_text *)sw;
+  int64_t out = tr_list_new(8), i = 0;
+  while (i < t->len) {
+    while (i < t->len && memchr(s->d, t->d[i], (size_t)s->len)) i++;
+    int64_t start = i;
+    while (i < t->len && !memchr(s->d, t->d[i], (size_t)s->len)) i++;
+    if (i > start) tr_push(out, tr_text_new((int64_t)(t->d + start), i - start));
+  }
+  return out;
+}
+
+/* One or more bytes, all '0' to '9'. */
+API int64_t tr_is_digits(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  for (int64_t i = 0; i < t->len; i++)
+    if (t->d[i] < '0' || t->d[i] > '9') return 0;
+  return t->len > 0;
+}
+
+API int64_t tr_is_digit(int64_t c) { return c >= '0' && c <= '9'; }
+API int64_t tr_is_alpha(int64_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+API int64_t tr_is_space(int64_t c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }

@@ -14,6 +14,7 @@ compiled, and as a release executable.
 | `calc` | A tokenizer, a recursive parser, error handling. |
 | `bignum` | Digit-by-digit arithmetic on long numbers. |
 | `amend` | Changing an existing database, including a struct every function uses. |
+| `redact` | Rust interop: the `regex` crate. Added after round 2; not part of the criterion below. |
 
 ## What counts as success
 

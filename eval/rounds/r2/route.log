@@ -1,0 +1,36 @@
+1796775860	put prog.tern	ok
+1796775860	run	ok
+1796775866	rm Query	ok
+1796775866	run	ok
+1796775866	run	ok
+1796775875	run	ok
+1796775875	run	ok
+1796775875	run	ok
+1796775875	run	ok
+1796775875	run	ok
+1796775875	run	ok
+1796775875	run	ok
+1796775875	run	ok
+1796775878	show only_spaces	ok
+1796775878	ls	ok
+1796775932	check	ok
+1796775932	warm	ok
+1796775932	build -o /var/folders/3z/1q3kjvtn4lb2bs7x97d1sd540000gn/T/tmp.1d0m9SQZlU/prog	ok
+1796775932	run --interp --no-warm	ok
+1796775932	run --no-warm	ok
+1796775932	run --interp --no-warm	ok
+1796775932	run --no-warm	ok
+1796775932	run --interp --no-warm	ok
+1796775932	run --no-warm	ok
+1796775932	run --interp --no-warm	ok
+1796775932	run --no-warm	ok
+1796775932	run --interp --no-warm	ok
+1796775932	run --no-warm	ok
+1796775932	run --interp --no-warm	ok
+1796775932	run --no-warm	ok
+1796775932	run --interp --no-warm	ok
+1796775932	run --no-warm	ok
+1796775932	run --interp --no-warm	ok
+1796775932	run --no-warm	ok
+1796775932	show --all	ok
+1796775932	show --all	ok

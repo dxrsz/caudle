@@ -1,7 +1,7 @@
 # Tern
 
-An MVP of a language built for a model to write and a machine to rebuild
-quickly, rather than for a person to organise in files.
+A small language built for a model to write and a machine to rebuild quickly,
+rather than for a person to organise in files.
 
 - **No source files.** A program is a database of definitions. A model changes
   it with `tern put`, addressed by definition name.
@@ -11,15 +11,19 @@ quickly, rather than for a person to organise in files.
   inferred across definitions, so editing a body rechecks and recompiles that
   one definition and nothing else.
 - **Three renderings.** The model writes a short form. The database stores an
-  explicit form (every binding typed, every overloaded operation named). A
+  explicit form (every binding typed, every built-in operation named). A
   person reads a Python-like view with those details removed.
 - **Interpreted and compiled, mixed per definition.** After an edit, `tern run`
   runs the edited definition in an interpreter and everything else as native
   code. A background step then compiles the edit. `tern build` makes an
   optimised executable.
+- **Rust and crates.io from inside the language.** A definition can be a
+  `rust fn` whose body is Rust; `crate regex = "1"` adds a dependency. The
+  glue is generated and `rustc` checks it when the definition is written.
 
-The language itself is deliberately small (ints, bools, text, lists, structs,
-functions). See [SPEC.md](SPEC.md) for the language and the commands.
+[SPEC.md](SPEC.md) is the full reference, written to be handed to a model.
+[eval/](eval/README.md) tests whether a model that has never seen Tern can
+write it from that file alone.
 
 ## Try it
 
@@ -38,17 +42,22 @@ tern run --stats               # everything compiled (the first run compiled it 
 printf 'fn discount(cents: int) -> int {\n  return cents / 4\n}\n' | tern put
 tern run --stats
 
-tern show money                # the stored form
+tern show money                # the definition, ready to edit and put back
+tern show --stored money       # the explicit form the database keeps
 tern view money                # the reading view
 tern mv line_cents line_price  # rename everywhere; nothing is recompiled
 tern build -o shop && ./shop
+
+tern --db rust.db put examples/rust.tn    # Rust functions and the regex crate
+tern --db rust.db run < /dev/null
 ```
 
-`tests/run.sh` runs every test program fully interpreted, fully compiled, half
-and half both ways round, and as a release executable, and requires identical
-output, faults and exit codes.
+Tests: `tests/run.sh` runs every test program fully interpreted, fully
+compiled, half and half both ways round, and as a release executable, and
+requires identical output, faults and exit codes. It also kills writes midway
+to check recovery. `tests/rust.sh` covers Rust interop (needs the network once).
 
-## What the stored form and the reading view look like
+## The three renderings
 
 A model submits:
 
@@ -61,7 +70,7 @@ fn money(cents: int) -> text {
 }
 ```
 
-`tern show money` (stored):
+`tern show --stored money` (what is kept):
 
 ```
 fn money(cents: int) -> text {
@@ -70,7 +79,7 @@ fn money(cents: int) -> text {
   if c < 10 {
     pad = "0"
   }
-  return text_concat(text_concat(text_concat(text_concat("$", int_to_text(cents / 100)), "."), pad), int_to_text(c))
+  return @text_concat(@text_concat(@text_concat(@text_concat("$", @int_to_text(cents / 100)), "."), pad), @int_to_text(c))
 }
 ```
 
@@ -85,6 +94,50 @@ def money(cents: int) -> str:
     return "$" + str(cents // 100) + "." + pad + str(c)
 ```
 
+`tern show money` prints the first form again, with the binding types kept.
+
+## Rust interop
+
+```
+crate regex = "1"
+
+rust type Regex = regex::Regex
+
+rust fn compile(pattern: text) -> Regex {
+    regex::Regex::new(pattern)
+}
+
+rust fn find_all(re: Regex, s: text) -> list[text] {
+    re.find_iter(s).map(|m| m.as_str()).collect::<Vec<_>>()
+}
+
+rust fn replace_all(re: Regex, s: text, with: text) -> text = regex::Regex::replace_all
+```
+
+The approach follows [Crubit](https://github.com/google/crubit) in one
+respect: nobody writes FFI by hand, and the compiler is the judge of whether a
+binding is right. It differs in how much is automatic. Crubit reads a whole
+library's API and generates bindings for it. Tern generates the binding for
+each function you name, from the signature you give it:
+
+- For every `rust fn`, Tern writes an `extern "C"` wrapper that converts the
+  arguments to Rust types, runs the body, and converts the result back.
+  Conversion is by trait, so `rustc` rejects a body whose result cannot become
+  the declared Tern type.
+- `Err` and panics become Tern faults, with the Tern source line attached.
+- A `rust type` is a leaked `Box` that Tern holds as a pointer. Passing one
+  value twice to the same call is refused at run time, because the body would
+  get two `&mut` to it.
+- All Rust definitions and crates go into one generated Cargo project. It is
+  built when a Rust definition is written, so a Rust compile error refuses the
+  write, and editing Tern code never rebuilds it.
+- The built library exports the same calling convention as compiled Tern
+  functions, so the interpreter, development code and release builds call it
+  the same way. Release builds link it statically.
+
+What it does not do: bind a crate's API without you naming the functions, let
+Rust call back into Tern, or pass structs and maps across.
+
 ## Measurements
 
 One machine (Apple Silicon, clang 21), one run each unless noted.
@@ -93,13 +146,12 @@ A generated database of 2,001 functions and one struct (20,005 lines as text):
 
 | Step | Time |
 |---|---|
-| Load all 2,002 definitions (`put`) | 167 ms |
+| Load all 2,002 definitions (`put`) | 175 ms |
 | Compile everything from nothing (`warm`) | 3.0 s |
-| Edit one function body: `put` (1 of 2,002 definitions checked) | 19 ms |
-| Run straight after that edit (2,000 native, 1 interpreted) | 12 ms |
-| Background compile of the edit (compile 26 ms, relink and load 166 ms) | 199 ms |
-| Add a field to a struct that every function uses, then `warm` | 2.7 s |
-| Rename a function | 53 ms, nothing recompiled |
+| Edit one function body: `put` (1 of 2,002 definitions checked) | 22 ms |
+| Run straight after that edit (2,000 native, 1 interpreted) | 13 ms |
+| Background compile of the edit (compile 24 ms, relink and load 167 ms) | 197 ms |
+| Rename a function | 17 ms, nothing recompiled |
 | Optimised executable (`build`) | 2.3 s |
 
 A compute benchmark (`examples/bench.tn`: sieve to 5,000,000, longest Collatz
@@ -107,11 +159,19 @@ chain under 1,000,000, 10 queens), best of 3:
 
 | | Time |
 |---|---|
-| Tern, interpreted | 3.79 s |
+| Tern, interpreted | 3.81 s |
 | Tern, development compiled | 0.35 s |
 | Tern, `build` | 0.12 s |
-| The same program hand-written in C, `-O2` | 0.10 s |
-| The same program in Python 3 | 6.13 s |
+| The same program hand-written in C, `-O2` | 0.11 s |
+| The same program in Python 3 (measured on an earlier build) | 6.13 s |
+
+Rust: the first `put` of `examples/rust.tn` took about 3 s with the `regex`
+crate already downloaded; a `put` of Rust functions with no crates took 0.3 s.
+
+## Can a model write it unseen?
+
+Six tasks, each given to a fresh Claude Opus 5.5 agent with only the binary,
+SPEC.md and the task. See [eval/RESULTS.md](eval/RESULTS.md).
 
 ## How it works
 
@@ -119,12 +179,13 @@ chain under 1,000,000, 10 queens), best of 3:
 |---|---|
 | Parser and syntax tree | `src/syntax.rs` |
 | Checking and expansion to the stored form | `src/check.rs` |
-| Stored form and reading view | `src/print.rs` |
-| Database, write rules, rename, compiled-code keys | `src/db.rs` |
+| Stored form, short form and reading view | `src/print.rs` |
+| Database, write rules, journal, rename, compiled-code keys | `src/db.rs` |
 | Interpreter | `src/interp.rs` |
 | C generation (development and release) | `src/cgen.rs` |
 | Calling `cc`, loading libraries | `src/native.rs` |
-| Runtime, shared by all three ways of running | `src/rt.c` |
+| Rust glue generation and Cargo | `src/rust.rs` |
+| Runtime, shared by all ways of running | `src/rt.c` |
 
 - Each function compiles to its own object file, cached under a key made from
   its own text and the interfaces it uses, with definitions named by id. So a
@@ -137,9 +198,11 @@ chain under 1,000,000, 10 queens), best of 3:
   function, because macOS spends about 75 ms checking each new library the
   first time it is loaded.
 - Every value is one 64-bit word in all modes, and every operation with a
-  tricky edge (division, bounds checks, lists, text, faults) exists once, in
-  `rt.c`. Generated C gives each intermediate value its own temporary so the
-  evaluation order matches the interpreter.
+  tricky edge (division, bounds checks, lists, maps, text, faults) exists
+  once, in `rt.c`. Generated C gives each intermediate value its own temporary
+  so the evaluation order matches the interpreter.
+- The stored form marks built-in operations with `@`. A definition may share
+  a name with a built-in, and code stored before it existed keeps its meaning.
 
 ## Storage
 
@@ -149,34 +212,36 @@ tern.db/
   index          id, hash, dependencies and signature per definition (derived)
   lock           OS file lock: shared while reading, exclusive while writing
   journal        present only while a write is being applied
-  cache/         generated C, object files, the linked library (derived)
+  log            one line per command: time, command, outcome
+  cache/         generated C, object files, libraries, the Rust project (derived)
 ```
 
 - A write is put in full into `journal.tmp`, flushed, and renamed to
   `journal`. That rename is the commit. The files are then updated and the
   journal removed. If the process dies in between, the next command of any
-  kind finishes the write. `tests/run.sh` kills writes at each point and
-  checks the result.
+  kind finishes the write.
 - The lock is an OS lock, so a writer that dies cannot leave it held.
 - Commands read the index and open a definition's file only when they need
-  its body. `ls`, `put` of one function and `run` take 5 to 20 ms at 2,000
-  definitions.
+  its body.
 - Commit `defs/` to git. `index` and `cache/` can be ignored; after `defs/`
   changes underneath the tool (a checkout or merge), run `tern reindex` and
   `tern check`.
 
-## Limits of this MVP
+## Limits
 
-- Memory is never freed. There is no manual memory control, no floating point,
-  no maps, generics, closures, modules or concurrency. It is not yet a systems
-  language; it shows the tooling shape around a small one.
+- Memory is never freed. There is no manual memory control, no floating
+  point, no sum types, tuples, closures, user generics, modules or
+  concurrency. It is not yet a systems language; it shows the tooling shape
+  around a small one.
 - Comments inside function bodies are dropped on write. Only the comment block
   above a definition is kept.
 - The reading view is output only.
-- Faults do not report a line number.
+- Sorting takes no comparison function; records are sorted through `order`.
 - Development-compiled code was about 3x slower than the release build on the
-  benchmark above (indirect calls, no inlining across definitions).
+  benchmark above (indirect calls, a location store per statement, no inlining
+  across definitions). Release builds do not report where a fault happened.
 - Changing a widely used struct recompiles every function that uses it.
+- A write that touches Rust holds the database lock while Cargo runs.
 - The interface is a command-line tool, not a server. Background compiles are
   not locked against each other; the last one to finish wins.
 - The Linux paths are written but untested.

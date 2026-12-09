@@ -283,6 +283,7 @@ impl<'a> Gen<'a> {
 fn arity(db: &Db, id: usize) -> usize {
     match &db.defs[&id].item.kind {
         ItemKind::Fn(f) => f.params.len(),
+        ItemKind::RustFn { params, .. } => params.len(),
         _ => unreachable!(),
     }
 }
@@ -323,8 +324,11 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
 }
 
 /// The whole program as one C file. Every function must be resolved.
-pub fn release_unit(db: &Db, main: usize, runtime: &str) -> String {
-    let mut c = format!("#define TR_STATIC\n{runtime}\n");
+pub fn release_unit(db: &Db, main: usize, runtime: &str, rust: &[usize]) -> String {
+    let mut c = format!("#define TR_STATIC\n{}{runtime}\n", if rust.is_empty() { "" } else { "#define TR_EXTERN\n" });
+    for id in rust {
+        c.push_str(&format!("extern int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
+    }
     let ids = db.fn_ids();
     for id in &ids {
         c.push_str(&format!("static int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));

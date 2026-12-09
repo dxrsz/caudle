@@ -1,0 +1,274 @@
+// AST in parallel lists. kind 0 = number, 1 = variable, 2 = negate, 3 = binary op
+struct Ast {
+  kind: list[int],
+  val: list[int],
+  name: list[text],
+  left: list[int],
+  right: list[int],
+}
+
+struct Lexed {
+  ok: bool,
+  toks: list[Tok],
+}
+
+struct Parser {
+  toks: list[Tok],
+  pos: int,
+  ok: bool,
+  ast: Ast,
+}
+
+struct Res {
+  ok: bool,
+  val: int,
+  err: text,
+}
+
+// Token: kind 1 = number (num), 2 = name (name), 3 = operator char (num)
+struct Tok {
+  kind: int,
+  num: int,
+  name: text,
+}
+
+fn add_node(a: Ast, kind: int, val: int, name: text, left: int, right: int) -> int {
+  push(a.kind, kind)
+  push(a.val, val)
+  push(a.name, name)
+  push(a.left, left)
+  push(a.right, right)
+  return len(a.kind) - 1
+}
+
+fn eval(a: Ast, node: int, vars: map[text, int]) -> Res {
+  let k: int = a.kind[node]
+  if k == 0 {
+    return Res { ok: true, val: a.val[node], err: "" }
+  }
+  if k == 1 {
+    let nm: text = a.name[node]
+    if !has(vars, nm) {
+      return Res { ok: false, val: 0, err: "undefined " + nm }
+    }
+    return Res { ok: true, val: vars[nm], err: "" }
+  }
+  if k == 2 {
+    let r: Res = eval(a, a.left[node], vars)
+    if !r.ok {
+      return r
+    }
+    return Res { ok: true, val: 0 - r.val, err: "" }
+  }
+  let l: Res = eval(a, a.left[node], vars)
+  if !l.ok {
+    return l
+  }
+  let r: Res = eval(a, a.right[node], vars)
+  if !r.ok {
+    return r
+  }
+  let op: int = a.val[node]
+  if op == '+' {
+    return Res { ok: true, val: l.val + r.val, err: "" }
+  }
+  if op == '-' {
+    return Res { ok: true, val: l.val - r.val, err: "" }
+  }
+  if op == '*' {
+    return Res { ok: true, val: l.val * r.val, err: "" }
+  }
+  if r.val == 0 {
+    return Res { ok: false, val: 0, err: "division by zero" }
+  }
+  if op == '/' {
+    return Res { ok: true, val: l.val / r.val, err: "" }
+  }
+  return Res { ok: true, val: l.val % r.val, err: "" }
+}
+
+fn is_digit(c: int) -> bool {
+  return c >= '0' && c <= '9'
+}
+
+fn is_letter(c: int) -> bool {
+  return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+}
+
+fn lex(line: text) -> Lexed {
+  let toks: list[Tok] = []
+  let n: int = len(line)
+  var i: int = 0
+  while i < n {
+    let c: int = ord(line, i)
+    if c == ' ' {
+      i = i + 1
+    } else if is_digit(c) {
+      var j: int = i
+      while j < n && is_digit(ord(line, j)) {
+        j = j + 1
+      }
+      if j - i > 9 {
+        return Lexed { ok: false, toks: toks }
+      }
+      push(toks, Tok { kind: 1, num: parse_int(substr(line, i, j)), name: "" })
+      i = j
+    } else if is_letter(c) {
+      var j: int = i
+      while j < n && (is_letter(ord(line, j)) || is_digit(ord(line, j))) {
+        j = j + 1
+      }
+      push(toks, Tok { kind: 2, num: 0, name: substr(line, i, j) })
+      i = j
+    } else if c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '(' || c == ')' || c == '=' {
+      push(toks, Tok { kind: 3, num: c, name: "" })
+      i = i + 1
+    } else {
+      return Lexed { ok: false, toks: toks }
+    }
+  }
+  return Lexed { ok: true, toks: toks }
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let vars: map[text, int] = {}
+  for i in 0..len(lines) {
+    run_line(lines[i], i + 1, vars)
+  }
+}
+
+// expr := term (('+' | '-') term)*
+fn parse_expr(p: Parser) -> int {
+  var left: int = parse_term(p)
+  while p.ok && (peek_op(p, '+') || peek_op(p, '-')) {
+    let op: int = p.toks[p.pos].num
+    p.pos = p.pos + 1
+    let right: int = parse_term(p)
+    if !p.ok {
+      return -1
+    }
+    left = add_node(p.ast, 3, op, "", left, right)
+  }
+  return left
+}
+
+// term := unary (('*' | '/' | '%') unary)*
+fn parse_term(p: Parser) -> int {
+  var left: int = parse_unary(p)
+  while p.ok && (peek_op(p, '*') || peek_op(p, '/') || peek_op(p, '%')) {
+    let op: int = p.toks[p.pos].num
+    p.pos = p.pos + 1
+    let right: int = parse_unary(p)
+    if !p.ok {
+      return -1
+    }
+    left = add_node(p.ast, 3, op, "", left, right)
+  }
+  return left
+}
+
+// unary := '-' unary | '(' expr ')' | number | name
+fn parse_unary(p: Parser) -> int {
+  if !p.ok {
+    return -1
+  }
+  if p.pos >= len(p.toks) {
+    p.ok = false
+    return -1
+  }
+  let t: Tok = p.toks[p.pos]
+  if t.kind == 1 {
+    p.pos = p.pos + 1
+    return add_node(p.ast, 0, t.num, "", -1, -1)
+  }
+  if t.kind == 2 {
+    p.pos = p.pos + 1
+    return add_node(p.ast, 1, 0, t.name, -1, -1)
+  }
+  if t.num == '-' {
+    p.pos = p.pos + 1
+    let inner: int = parse_unary(p)
+    if !p.ok {
+      return -1
+    }
+    return add_node(p.ast, 2, 0, "", inner, -1)
+  }
+  if t.num == '(' {
+    p.pos = p.pos + 1
+    let inner: int = parse_expr(p)
+    if !p.ok {
+      return -1
+    }
+    if !peek_op(p, ')') {
+      p.ok = false
+      return -1
+    }
+    p.pos = p.pos + 1
+    return inner
+  }
+  p.ok = false
+  return -1
+}
+
+fn peek_op(p: Parser, op: int) -> bool {
+  if p.pos >= len(p.toks) {
+    return false
+  }
+  let t: Tok = p.toks[p.pos]
+  return t.kind == 3 && t.num == op
+}
+
+fn report(n: int, msg: text) {
+  print("ERROR " + str(n) + ": " + msg)
+}
+
+fn run_line(line: text, n: int, vars: map[text, int]) {
+  var only_spaces: bool = true
+  for i in 0..len(line) {
+    if ord(line, i) != ' ' {
+      only_spaces = false
+    }
+  }
+  if only_spaces {
+    return
+  }
+  let lx: Lexed = lex(line)
+  if !lx.ok {
+    report(n, "syntax")
+    return
+  }
+  let toks: list[Tok] = lx.toks
+  let p: Parser = Parser { toks: toks, pos: 0, ok: true, ast: Ast { kind: [], val: [], name: [], left: [], right: [] } }
+  var target: text = ""
+  var is_let: bool = false
+  if len(toks) >= 1 && toks[0].kind == 2 && toks[0].name == "let" {
+    if len(toks) < 3 || toks[1].kind != 2 || toks[2].kind != 3 || toks[2].num != '=' {
+      report(n, "syntax")
+      return
+    }
+    is_let = true
+    target = toks[1].name
+    p.pos = 3
+  } else if len(toks) >= 1 && toks[0].kind == 2 && toks[0].name == "print" {
+    p.pos = 1
+  } else {
+    report(n, "syntax")
+    return
+  }
+  let root: int = parse_expr(p)
+  if !p.ok || p.pos != len(toks) {
+    report(n, "syntax")
+    return
+  }
+  let r: Res = eval(p.ast, root, vars)
+  if !r.ok {
+    report(n, r.err)
+    return
+  }
+  if is_let {
+    vars[target] = r.val
+  } else {
+    print(r.val)
+  }
+}
