@@ -403,6 +403,7 @@ CHECK
 MATCH (a)-[r]->(b) RETURN count(*)
 REPAIR
 CHECK
+CREATE (:P {name: "Cy", email: "c@x.io"})
 :debug corrupt constraint
 CHECK
 REPAIR
@@ -465,7 +466,8 @@ nothing about what any statement prints may change.
 For building such graphs there is one addition: `rand(n)` returns a whole
 number from 0 to n − 1 from a fixed sequence, the same on every run:
 starting from x = 42, each call sets x to (x × 1103515245 + 12345) mod
-2147483648 and returns x mod n. `:seed k` sets x.
+2147483648 and returns (x ÷ 65536, dropping the remainder) mod n. `:seed k`
+sets x. A statement may return the same column name twice.
 --- example
 :seed 7
 RETURN rand(10), rand(10), rand(1000)

@@ -482,6 +482,11 @@ statement, from 1). Errors found while running a statement (an unknown
 function, a type error, a constraint) name the place the same way when it
 belongs to one, pointing at the function name or operator. Errors that
 belong to no place, such as `COMMIT` with no transaction, stay as they are.
+
+So that one mistake does not swallow the rest of a script, a statement left
+open by an unclosed bracket or quote also ends at a line that begins, in
+its first column, with a statement keyword (unless the line before ended in
+a backslash).
 --- example
 RETURN 1 + * 2
 RETURN (1 + 2
