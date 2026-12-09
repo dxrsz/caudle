@@ -1,0 +1,363 @@
+// Breakout, written in Tern, drawn through the Rust crate `minifb`.
+//
+// The Rust below is the whole of the Rust: open a window, fill rectangles,
+// show the frame, read three keys. The game itself (state, physics,
+// collisions, scoring, what to draw) is Tern.
+//
+// Keys: left and right arrows (or A and D) move, space launches or restarts,
+// escape quits.
+//
+// Environment, for testing: TERN_AUTOPLAY=1 lets the game play itself,
+// TERN_FRAMES=n stops after n frames, TERN_HEADLESS=1 runs with no window,
+// TERN_SHOT=file.bmp saves the last frame.
+
+crate minifb = "0.29"
+
+// The window, the pixels being drawn, and their width and height.
+rust type Screen = (minifb::Window, Vec<u32>, usize, usize)
+
+rust fn open_screen(title: text, w: int, h: int) -> Screen {
+    let opts = minifb::WindowOptions { scale: minifb::Scale::X2, ..minifb::WindowOptions::default() };
+    let mut win = minifb::Window::new(title, w as usize, h as usize, opts)?;
+    win.set_target_fps(60);
+    Ok::<_, minifb::Error>((win, vec![0u32; (w * h) as usize], w as usize, h as usize))
+}
+
+rust fn clear(s: Screen, color: int) {
+    s.1.fill(color as u32);
+}
+
+rust fn fill_rect(s: Screen, x: int, y: int, w: int, h: int, color: int) {
+    let (_, pixels, sw, sh) = s;
+    let (sw, sh) = (*sw as i64, *sh as i64);
+    for yy in y.max(0)..(y + h).min(sh) {
+        for xx in x.max(0)..(x + w).min(sw) {
+            pixels[(yy * sw + xx) as usize] = color as u32;
+        }
+    }
+}
+
+// Shows the frame and waits for the next one. False once the window is
+// closed or escape is pressed.
+rust fn present(s: Screen) -> bool {
+    let (win, pixels, w, h) = s;
+    win.update_with_buffer(pixels, *w, *h).is_ok() && win.is_open() && !win.is_key_down(minifb::Key::Escape)
+}
+
+// (left, right, space)
+rust fn read_keys(s: Screen) -> (bool, bool, bool) {
+    use minifb::Key;
+    let win = &s.0;
+    (
+        win.is_key_down(Key::Left) || win.is_key_down(Key::A),
+        win.is_key_down(Key::Right) || win.is_key_down(Key::D),
+        win.is_key_down(Key::Space),
+    )
+}
+
+rust fn env_int(name: text, default: int) -> int {
+    std::env::var(name).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(default)
+}
+
+rust fn env_text(name: text) -> text {
+    std::env::var(name).unwrap_or_default()
+}
+
+// Saves the current frame as a 24-bit BMP.
+rust fn save_bmp(s: Screen, path: text) {
+    let (_, pixels, w, h) = s;
+    let row = (*w * 3 + 3) / 4 * 4;
+    let size = 54 + row * *h;
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+    out.extend_from_slice(&(*w as u32).to_le_bytes());
+    out.extend_from_slice(&(*h as u32).to_le_bytes());
+    out.extend_from_slice(&[1, 0, 24, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&((row * *h) as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    for y in (0..*h).rev() {
+        for x in 0..*w {
+            let p = pixels[y * *w + x];
+            out.extend_from_slice(&[p as u8, (p >> 8) as u8, (p >> 16) as u8]);
+        }
+        out.resize(out.len() + row - *w * 3, 0);
+    }
+    std::fs::write(path, out)
+}
+
+struct Ball { x: float, y: float, vx: float, vy: float }
+
+struct Brick { x: int, y: int, color: int, alive: bool }
+
+enum Phase {
+  Serve,
+  Play,
+  Won,
+  Lost,
+}
+
+struct Game {
+  paddle: float,
+  ball: Ball,
+  bricks: list[Brick],
+  left: int,
+  score: int,
+  lives: int,
+  phase: Phase,
+  frame: int,
+}
+
+struct Input { left: bool, right: bool, launch: bool }
+
+fn screen_w() -> int { return 320 }
+fn screen_h() -> int { return 240 }
+fn paddle_w() -> float { return 48.0 }
+fn paddle_y() -> float { return 222.0 }
+fn brick_w() -> int { return 30 }
+fn brick_h() -> int { return 10 }
+fn ball_speed() -> float { return 3.2 }
+
+fn rgb(r: int, g: int, b: int) -> int {
+  return r * 65536 + g * 256 + b
+}
+
+fn make_bricks() -> list[Brick] {
+  let colors = [rgb(230, 70, 70), rgb(240, 150, 60), rgb(240, 220, 80), rgb(90, 200, 110), rgb(80, 160, 240), rgb(170, 110, 230)]
+  let bricks: list[Brick] = []
+  for row in 0..len(colors) {
+    for col in 0..10 {
+      push(bricks, Brick { x: 6 + col * 31, y: 34 + row * 13, color: colors[row], alive: true })
+    }
+  }
+  return bricks
+}
+
+fn new_game() -> Game {
+  let bricks = make_bricks()
+  return Game {
+    paddle: float(screen_w()) / 2 - paddle_w() / 2,
+    ball: Ball { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0 },
+    bricks: bricks,
+    left: len(bricks),
+    score: 0,
+    lives: 3,
+    phase: Phase.Serve,
+    frame: 0,
+  }
+}
+
+// Puts a finished game back to its starting state, in place.
+fn restart(g: Game) {
+  let fresh = new_game()
+  g.paddle = fresh.paddle
+  g.bricks = fresh.bricks
+  g.left = fresh.left
+  g.score = 0
+  g.lives = 3
+  g.phase = Phase.Serve
+}
+
+fn clamp(x: float, lo: float, hi: float) -> float {
+  return max(lo, min(x, hi))
+}
+
+// Where the ball leaves the paddle decides its angle: the middle sends it
+// straight up, the ends send it out sideways. Speed stays the same.
+fn bounce_off_paddle(g: Game) {
+  let b = g.ball
+  let half = paddle_w() / 2
+  let offset = clamp((b.x - (g.paddle + half)) / half, -1.0, 1.0)
+  b.vx = offset * ball_speed() * 0.85
+  b.vy = -sqrt(ball_speed() * ball_speed() - b.vx * b.vx)
+  b.y = paddle_y() - 3
+}
+
+// Breaks the first brick the ball is inside. Which way the ball came from
+// decides whether it bounces back vertically or sideways.
+fn hit_bricks(g: Game) {
+  let b = g.ball
+  for brick in g.bricks {
+    if !brick.alive { continue }
+    let inside_x = b.x >= float(brick.x) - 2 && b.x <= float(brick.x + brick_w()) + 2
+    let inside_y = b.y >= float(brick.y) - 2 && b.y <= float(brick.y + brick_h()) + 2
+    if !inside_x || !inside_y { continue }
+    brick.alive = false
+    g.left -= 1
+    g.score += 10
+    let before = b.y - b.vy
+    if before < float(brick.y) - 2 || before > float(brick.y + brick_h()) + 2 {
+      b.vy = -b.vy
+    } else {
+      b.vx = -b.vx
+    }
+    break
+  }
+}
+
+fn move_ball(g: Game) {
+  let b = g.ball
+  let w = float(screen_w())
+  b.x += b.vx
+  b.y += b.vy
+  if b.x < 3.0 {
+    b.x = 3.0
+    b.vx = abs(b.vx)
+  }
+  if b.x > w - 3 {
+    b.x = w - 3
+    b.vx = -abs(b.vx)
+  }
+  if b.y < 22.0 {
+    b.y = 22.0
+    b.vy = abs(b.vy)
+  }
+  let over_paddle = b.x >= g.paddle - 3 && b.x <= g.paddle + paddle_w() + 3
+  if b.vy > 0.0 && over_paddle && b.y >= paddle_y() - 3 && b.y <= paddle_y() + 5 {
+    bounce_off_paddle(g)
+  }
+  hit_bricks(g)
+  if g.left == 0 {
+    g.phase = Phase.Won
+  } else if b.y > float(screen_h()) + 6 {
+    g.lives -= 1
+    g.phase = if g.lives == 0 { Phase.Lost } else { Phase.Serve }
+  }
+}
+
+// Advances the game by one frame.
+fn step(g: Game, input: Input) {
+  g.frame += 1
+  if input.left { g.paddle -= 4.5 }
+  if input.right { g.paddle += 4.5 }
+  g.paddle = clamp(g.paddle, 0.0, float(screen_w()) - paddle_w())
+  match g.phase {
+    Serve {
+      g.ball.x = g.paddle + paddle_w() / 2
+      g.ball.y = paddle_y() - 3
+      if input.launch {
+        g.ball.vx = ball_speed() * 0.4
+        g.ball.vy = -ball_speed() * 0.9
+        g.phase = Phase.Play
+      }
+    }
+    Play { move_ball(g) }
+    else {
+      if input.launch && g.frame % 30 == 0 { restart(g) }
+    }
+  }
+}
+
+// Plays the game with no one at the keys: keep the paddle under the ball,
+// a little off-centre so the angle keeps changing.
+fn auto_input(g: Game) -> Input {
+  let wobble = float(g.frame / 40 % 7 - 3) * 5
+  let target = g.ball.x + wobble
+  let centre = g.paddle + paddle_w() / 2
+  return Input { left: target < centre - 3, right: target > centre + 3, launch: true }
+}
+
+// A digit as a 3 by 5 grid of dots, top row in the highest bits.
+fn glyph(digit: int) -> int {
+  let glyphs = [31599, 11415, 29671, 29647, 23497, 31183, 31215, 29257, 31727, 31695]
+  return glyphs[digit]
+}
+
+fn draw_digit(s: Screen, digit: int, x: int, y: int, color: int) {
+  var bits = glyph(digit)
+  for i in 0..15 {
+    let place = 14 - i
+    if bits % 2 == 1 {
+      fill_rect(s, x + place % 3 * 2, y + place / 3 * 2, 2, 2, color)
+    }
+    bits /= 2
+  }
+}
+
+// Draws a number with its last digit ending at `right`.
+fn draw_number(s: Screen, n: int, right: int, y: int, color: int) {
+  var rest = n
+  var x = right - 6
+  while true {
+    draw_digit(s, rest % 10, x, y, color)
+    rest /= 10
+    x -= 8
+    if rest == 0 { break }
+  }
+}
+
+fn draw(s: Screen, g: Game) {
+  let white = rgb(235, 235, 240)
+  clear(s, rgb(16, 16, 26))
+  fill_rect(s, 0, 18, screen_w(), 1, rgb(60, 60, 80))
+  draw_number(s, g.score, 60, 5, white)
+  for i in 0..g.lives {
+    fill_rect(s, screen_w() - 14 - i * 12, 6, 8, 8, rgb(230, 70, 70))
+  }
+  for brick in g.bricks {
+    if brick.alive { fill_rect(s, brick.x, brick.y, brick_w(), brick_h(), brick.color) }
+  }
+  fill_rect(s, int(g.paddle), int(paddle_y()), int(paddle_w()), 5, white)
+  let banner = if g.frame / 20 % 2 == 0 { white } else { rgb(90, 90, 110) }
+  match g.phase {
+    Won { fill_rect(s, 60, 130, 200, 6, rgb(90, 200, 110)) }
+    Lost { fill_rect(s, 60, 130, 200, 6, rgb(230, 70, 70)) }
+    Serve { fill_rect(s, int(g.ball.x) - 2, int(g.ball.y) - 2, 5, 5, banner) }
+    Play { fill_rect(s, int(g.ball.x) - 2, int(g.ball.y) - 2, 5, 5, white) }
+  }
+}
+
+fn phase_name(p: Phase) -> text {
+  match p {
+    Serve { return "serve" }
+    Play { return "play" }
+    Won { return "won" }
+    Lost { return "lost" }
+  }
+}
+
+fn report(g: Game) {
+  print("frames " + str(g.frame) + " score " + str(g.score) + " lives " + str(g.lives) +
+    " bricks " + str(g.left) + " phase " + phase_name(g.phase))
+  print("ball " + str(g.ball.x) + " " + str(g.ball.y) + " paddle " + str(g.paddle))
+}
+
+fn finished(g: Game) -> bool {
+  match g.phase {
+    Won { return true }
+    Lost { return true }
+    else { return false }
+  }
+}
+
+fn main() {
+  let limit = env_int("TERN_FRAMES", 0)
+  let headless = env_int("TERN_HEADLESS", 0) == 1
+  let auto = headless || env_int("TERN_AUTOPLAY", 0) == 1
+  let g = new_game()
+  if headless {
+    while !finished(g) && g.frame < if limit > 0 { limit } else { 200000 } {
+      step(g, auto_input(g))
+    }
+    report(g)
+    return
+  }
+  let s = open_screen("Breakout in Tern", screen_w(), screen_h())
+  while true {
+    var input = Input { left: false, right: false, launch: false }
+    if auto {
+      input = auto_input(g)
+    } else {
+      let (left, right, space) = read_keys(s)
+      input = Input { left: left, right: right, launch: space }
+    }
+    step(g, input)
+    draw(s, g)
+    if !present(s) { break }
+    if limit > 0 && g.frame >= limit { break }
+  }
+  let shot = env_text("TERN_SHOT")
+  if len(shot) > 0 { save_bmp(s, shot) }
+  report(g)
+}

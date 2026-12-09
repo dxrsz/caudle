@@ -266,7 +266,7 @@ fn build(db: &mut Db, out: &Path) -> R<()> {
     if let Some(glue) = rust::generate(db)? {
         rust::ensure(db, &glue)?;
         extra.push(rust::static_path(db, &glue).to_string_lossy().into_owned());
-        extra.extend(rust::link_args().iter().map(|s| s.to_string()));
+        extra.extend(rust::link_args(db, &glue));
         rust_fns = glue.fns;
     }
     std::fs::write(&src, cgen::release_unit(db, main, native::RUNTIME, &rust_fns)).map_err(|e| format!("{}: {e}", src.display()))?;
@@ -431,9 +431,15 @@ fn log(dir: &Path, args: &[String], outcome: &str) {
 }
 
 fn main() {
-    // Interpreted and compiled frames share this thread's stack, so give it room.
-    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(real_main).expect("thread");
-    match worker.join() {
+    // Interpreted and compiled frames share one stack, so it needs room. On
+    // macOS the program must also run on the first thread, where windows are
+    // allowed; build.rs makes that thread's stack large. Elsewhere a big
+    // thread is simpler.
+    #[cfg(target_os = "macos")]
+    let outcome: std::thread::Result<R<()>> = Ok(real_main());
+    #[cfg(not(target_os = "macos"))]
+    let outcome = std::thread::Builder::new().stack_size(1 << 30).spawn(real_main).expect("thread").join();
+    match outcome {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             eprintln!("{e}");

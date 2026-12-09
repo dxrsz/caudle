@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-4";
+const VERSION: &str = "glue-5";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -145,12 +145,24 @@ pub fn static_path(db: &Db, glue: &Glue) -> PathBuf {
     db.dir.join("cache").join(format!("rust-{}.a", &glue.hash[..16]))
 }
 
-/// What a release executable must link besides the static library.
-pub fn link_args() -> Vec<&'static str> {
-    if cfg!(target_os = "macos") {
-        vec!["-framework", "CoreFoundation", "-framework", "Security", "-liconv", "-lSystem", "-lc", "-lm"]
-    } else {
-        vec!["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"]
+fn libs_path(db: &Db, glue: &Glue) -> PathBuf {
+    db.dir.join("cache").join(format!("rust-{}.libs", &glue.hash[..16]))
+}
+
+/// What a release executable must link besides the static library: the
+/// system libraries and frameworks the crates in it use. The Rust compiler
+/// reports them when it builds the library (see `ensure`).
+pub fn link_args(db: &Db, glue: &Glue) -> Vec<String> {
+    match std::fs::read_to_string(libs_path(db, glue)) {
+        Ok(s) if !s.trim().is_empty() => s.split_whitespace().map(|a| a.to_string()).collect(),
+        _ => {
+            let fallback: &[&str] = if cfg!(target_os = "macos") {
+                &["-framework", "CoreFoundation", "-liconv", "-lSystem", "-lc", "-lm"]
+            } else {
+                &["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"]
+            };
+            fallback.iter().map(|a| a.to_string()).collect()
+        }
     }
 }
 
@@ -181,7 +193,7 @@ pub fn ensure(db: &Db, glue: &Glue) -> R<()> {
     )?;
     let out = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(&dir)
-        .args(["build", "--release", "--quiet"])
+        .args(["rustc", "--release", "--quiet", "--lib", "--", "--print", "native-static-libs"])
         .env("CARGO_TARGET_DIR", dir.join("target"))
         .env("CARGO_TERM_COLOR", "never")
         .env_remove("RUSTFLAGS")
@@ -189,6 +201,11 @@ pub fn ensure(db: &Db, glue: &Glue) -> R<()> {
         .map_err(|e| format!("cannot run cargo (needed for `rust fn`): {e}"))?;
     if !out.status.success() {
         return Err(explain(glue, &String::from_utf8_lossy(&out.stderr)));
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if let Some(libs) = stderr.lines().find_map(|l| l.split_once("native-static-libs: ")) {
+        let path = libs_path(db, glue);
+        std::fs::write(&path, libs.1).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let built = dir.join("target").join("release");
     let copy = |from: PathBuf, to: &Path| {

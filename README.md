@@ -139,6 +139,28 @@ What it does not do: bind a crate's API without you naming the functions, let
 Rust call back into Tern, or pass structs, enums and maps across. Ints, floats,
 bools, text, lists, tuples and Rust handles do cross.
 
+### A game
+
+[examples/breakout.tn](examples/breakout.tn) is Breakout in about 300 lines of
+Tern, drawn through the Rust crate `minifb`. Eight short `rust fn`s open a
+window, fill rectangles, show a frame and read keys; state, physics,
+collisions, scoring and drawing are Tern, using structs, an enum, floats and
+tuples.
+
+![Breakout](examples/breakout.png)
+
+```
+tern --db breakout.db put examples/breakout.tn
+tern --db breakout.db run                        # arrows or A/D, space, escape
+tern --db breakout.db build -o breakout && ./breakout
+TERN_AUTOPLAY=1 ./breakout                       # watch it play itself
+```
+
+Tern owns the game loop and calls Rust each frame, because Rust cannot call
+back into Tern. That rules out libraries that insist on owning the loop. On
+macOS a window must be created on the first thread, so `tern run` runs the
+program there.
+
 ## Measurements
 
 One machine (Apple Silicon, clang 21), one run each unless noted.

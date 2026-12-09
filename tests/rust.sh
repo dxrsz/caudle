@@ -50,6 +50,16 @@ printf 'rust fn hypot(p: (float, float)) -> float {\n    p.0.hypot(p.1)\n}\nrust
 [ "$("$T" --db "$W/ft.db" run --interp --no-warm)" = "he|llo|5|5.0" ] && [ "$("$W/ftprog")" = "he|llo|5|5.0" ] \
   && echo "ok   floats and tuples cross to Rust and back" || { echo "FAIL rust floats/tuples"; "$T" --db "$W/ft.db" put "$W/ft.tn" 2>&1 | head -20; fail=1; }
 
+# The Breakout example (minifb): with no window, the game plays itself to the
+# same result however it is run, including linked into a release executable.
+"$T" --db "$W/bo.db" put examples/breakout.tn > /dev/null 2>&1 || { echo "FAIL breakout put"; fail=1; }
+"$T" --db "$W/bo.db" warm > /dev/null; "$T" --db "$W/bo.db" build -o "$W/bo" > /dev/null 2>&1
+want="frames 7633 score 600 lives 3 bricks 0 phase won"
+a=$(TERN_HEADLESS=1 "$T" --db "$W/bo.db" run --interp --no-warm | head -1)
+b=$(TERN_HEADLESS=1 "$T" --db "$W/bo.db" run --no-warm | head -1)
+c=$(TERN_HEADLESS=1 "$W/bo" | head -1)
+[ "$a" = "$want" ] && [ "$b" = "$want" ] && [ "$c" = "$want" ] && echo "ok   breakout plays itself to a win in every mode" || { echo "FAIL breakout: $a / $b / $c"; fail=1; }
+
 # Editing a Tern function does not rebuild the Rust.
 before=$(ls "$D/cache" | grep -c '^rust-')
 printf 'fn numbers(re: Regex, line: text) -> int {\n  return len(find_all(re, line))\n}\n' | "$T" --db "$D" put > /dev/null
