@@ -1,0 +1,52 @@
+rust type Regex = regex::bytes::Regex
+
+// Compile a regular expression that matches over raw bytes; a bad pattern is a fault.
+rust fn compile(pattern: text) -> Regex {
+    regex::bytes::Regex::new(pattern)
+}
+
+// Number of non-overlapping matches of re in the bytes s.
+rust fn count_matches(re: Regex, s: list[int]) -> int {
+    let b: Vec<u8> = s.iter().map(|&c| c as u8).collect();
+    re.find_iter(&b).count()
+}
+
+crate regex = "1"
+
+// Replace every non-overlapping match of re in the bytes s with the literal text with.
+rust fn replace_literal(re: Regex, s: list[int], with: text) -> text {
+    let b: Vec<u8> = s.iter().map(|&c| c as u8).collect();
+    re.replace_all(&b, regex::bytes::NoExpand(with.as_bytes())).into_owned()
+}
+
+// The bytes of t, so that text that is not UTF-8 can still be matched.
+fn bytes_of(t: text) -> list[int] {
+  let out: list[int] = []
+  for i in 0..len(t) {
+    push(out, ord(t, i))
+  }
+  return out
+}
+
+fn main() {
+  let email: Regex = compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+  let number: Regex = compile("[0-9]{3,}")
+  var emails: int = 0
+  var numbers: int = 0
+  var changed: int = 0
+  for line in input() {
+    let raw: list[int] = bytes_of(line)
+    let e: int = count_matches(email, raw)
+    let after_email: text = replace_literal(email, raw, "<email>")
+    let raw2: list[int] = bytes_of(after_email)
+    let n: int = count_matches(number, raw2)
+    let result: text = replace_literal(number, raw2, "#")
+    emails = emails + e
+    numbers = numbers + n
+    if e + n > 0 {
+      changed = changed + 1
+    }
+    print(result)
+  }
+  print("EMAILS " + str(emails) + " NUMBERS " + str(numbers) + " LINES " + str(changed))
+}

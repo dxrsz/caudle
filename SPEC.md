@@ -18,7 +18,10 @@ directory is `$TERN_DB`, or `./tern.db`.
 | `tern rm NAME...` | Remove definitions. Refused while anything else uses them. |
 | `tern mv OLD NEW` | Rename a definition and every reference to it. |
 | `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
-| `tern run` | Run `fn main()`. Standard input and output are the program's. |
+| `tern run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
+
+Other commands exist (`view`, `check`, `status`, `warm`, `build -o FILE`,
+`reindex`; see `tern help`) but are not needed to write programs.
 
 Rules for `put`:
 
@@ -79,15 +82,58 @@ fn main() {
 | `text` | A sequence of bytes. Cannot be changed in place. |
 | `list[T]` | Growable, zero-based. |
 | `map[K, V]` | K is `int` or `text`. Remembers the order keys were first added. |
-| `Name` | A struct. |
+| `Name` | A struct, or an enum: one of several variants (see "Enums"). |
 
-There is no null, no floating point, no tuples, no enums or sum types, no
-function values and no user generics. To return several things, return a
-struct. To report failure, return a struct with an `ok: bool` field, or a
-sentinel such as `-1`.
+There is no null, no floating point, no tuples, no function values and no user
+generics. To return several things, return a struct. To report failure,
+return an enum such as `enum Parsed { Ok(value: int), Err(message: text) }`.
+For a set, use `map[K, bool]` with `has`.
 
-Lists, maps and structs are **references**: assigning or passing one does not
-copy it, and a change made through one name is visible through the others.
+**Ints wrap around silently** when a result does not fit in 64 bits (about
+9.2e18). Nothing faults. If a sum or product can exceed that, split it into
+parts yourself, or use a Rust big-integer crate (see "Using Rust").
+
+Lists, maps, structs and enum values are **references**: assigning or passing
+one does not copy it, and a change made through one name is visible through
+the others. This is true however you got the name: after `let o = orders[i]`,
+`o.qty = 0` changes the order in the list (`let` only stops `o` itself being
+pointed elsewhere), and a function may assign to the fields of a struct
+parameter (`p.pos += 1`) though not to the parameter itself.
+
+Text is bytes. Nothing requires it to be UTF-8: `input()`, `len`, `ord`,
+`substr` and the rest work on any bytes, and `is_alpha` and friends are false
+for bytes 128 and above.
+
+## Enums
+
+```
+enum Shape {
+  Circle(radius: int),
+  Rect(w: int, h: int),
+  Empty,
+}
+
+fn area(s: Shape) -> int {
+  match s {
+    Circle(r) { return 3 * r * r }
+    Rect(w, h) { return w * h }
+    Empty { return 0 }
+  }
+}
+
+let s = Shape.Rect(2, 3)      // a value: EnumName.Variant(fields in order)
+let e = Shape.Empty
+```
+
+- A `match` arm is `Variant(names) { statements }`, with one name per field,
+  in order. Write `_` for a field you do not need. A variant with no fields
+  has no parentheses.
+- A `match` must have an arm for every variant, or end with `else { ... }`.
+  A function whose last statement is a `match` in which every arm returns
+  needs no `return` after it.
+- An enum may refer to itself (`Neg(inner: Expr)`), which makes trees.
+- The names bound by an arm cannot be reassigned. Fields are read only through
+  `match`. Enum values cannot be compared with `==`.
 
 ## Statements
 
@@ -116,7 +162,8 @@ continue
 ```
 
 - An empty `[]` or `{}` takes its type from where it is used: a typed `let`, a
-  function argument, a `return`, a struct field, an assignment.
+  function argument, a `return`, a struct field, an assignment. A list with
+  items gets its type from them: `var r = [1]` is a `list[int]`.
 - A name cannot be declared while another binding of that name is visible (no
   shadowing). Once a block ends its names are free again, so two loops in a
   row may both use `i`, and both branches of an `if` may declare the same name.
@@ -126,8 +173,9 @@ continue
 - `for i in a..b` runs zero times when `a >= b`.
 - `for x in xs` looks at positions 0, 1, 2, ... for as long as they exist, so
   items pushed during the loop are visited too.
-- There is no `++`, no `? :` and no `if` used as a value: write `x += 1`, and
-  assign in both branches of an `if` statement.
+- There is no `++` and no `? :`. Write `x += 1`, and for a choice between two
+  values `let size = if n > 9 { "big" } else { "small" }` (each branch is one
+  expression; `else if` chains are allowed).
 - `var side = book.bids` makes `side` another name for the same list:
   `side[0].qty = 1` changes the book.
 - Recursion thousands of calls deep is fine.
@@ -174,7 +222,9 @@ Text (positions count bytes, from 0):
 | `find(t, part)` | Position of the first occurrence of `part`, or `-1`. |
 | `split(t, sep)` | The pieces of `t` between occurrences of `sep`. `split("a,,b", ",")` is `["a", "", "b"]`; `split("", ",")` is `[""]`. `sep` must not be empty. |
 | `fields(t)` | The pieces of `t` separated by runs of spaces and tabs, with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
-| `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. |
+| `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. A text of only separators gives an empty list. |
+| `words(t)` | The longest runs of ASCII letters: `words("Don't stop9now")` is `["Don", "t", "stop", "now"]`. |
+| `pad_left(t, width, fill)` | `t` with the one-byte text `fill` added on the left until it is `width` bytes long: `pad_left(str(7), 3, "0")` is `"007"`. Longer text is returned unchanged. |
 | `join(parts, sep)` | The texts of a `list[text]` with `sep` between them. |
 | `trim(t)` | Without leading and trailing spaces, tabs and line ends. |
 | `lower(t)`, `upper(t)` | ASCII letters changed, other bytes kept. |
@@ -201,9 +251,18 @@ Lists:
 | `sort(xs)` | Sorts a `list[int]` or `list[text]` in place, ascending (text in byte order). |
 | `order(xs)` | For a `list[int]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
 
-There is no sort with a custom comparison. Sort records by building a key
-list and using `order`. For two keys, sort by the minor key first and then
-stably by the major one:
+| `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the **name** of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`. Stable. |
+| `heap_push(h, v)`, `heap_pop(h)` | Treat a `list[int]` as a priority queue: `heap_pop` removes and returns the smallest value. To queue pairs, pack them into one int, such as `cost * 100000 + cell`. |
+
+```
+fn by_count_then_word(a: Entry, b: Entry) -> bool {
+  return a.count > b.count || a.count == b.count && a.word < b.word
+}
+sort_by(entries, by_count_then_word)
+```
+
+`order` does the same without a struct, by sorting positions. For two keys,
+sort by the minor key first and then stably by the major one:
 
 ```
 // words by count, highest first; equal counts alphabetically
@@ -228,7 +287,14 @@ Maps:
 | `remove(m, k)` | Removes the key if present. |
 | `keys(m)` | A new `list[K]` of the keys, in the order they were first added. |
 
-`m[k] += 1` needs the key to exist; to count, write `m[k] = get(m, k, 0) + 1`.
+`m[k] += 1` needs the key to exist (a missing key is a fault when it runs,
+not an error at `put`); to count, write `m[k] = get(m, k, 0) + 1`. A map or
+list held in a struct field is used the same way: `book.totals[k] = v`.
+
+Costs, roughly: `push`, `pop`, indexing and map operations are constant time;
+`insert`, `remove_at` and `slice` move or copy the items after the position;
+`+` on text copies both sides; `print` is buffered and cheap, and output
+printed before a fault is still written.
 
 ## Using Rust
 
@@ -278,7 +344,16 @@ How values cross:
 | a `rust type` | `&mut Type` | `Type` |
 | nothing | | `()` |
 
-- Structs and maps cannot cross; pass their parts.
+- A `text` parameter whose name ends in `_bytes` arrives as `&[u8]` with no
+  UTF-8 check: `rust fn count(re: Regex, line_bytes: text) -> int`.
+- Structs, enums and maps cannot cross; pass their parts. To return several
+  things, return a list or make several calls.
+- Inside a body you may write `use` lines and call `&self` or `&mut self`
+  methods on a `rust type` parameter.
+- The `= path` form passes the parameters exactly as received. It suits
+  simple functions; write a body when you need a conversion or an option
+  (for example `regex`'s `replace_all` treats `$` in the replacement
+  specially, and a body can wrap it in `regex::NoExpand`).
 - A body may return `Result<T, E>` for any `E` that implements `Display`. `Ok`
   gives the value; `Err` is a fault with the error as its message. A panic is
   also a fault.

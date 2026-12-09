@@ -82,3 +82,21 @@ No write was rejected. What agents still reported, and what changed:
 | No set type | both amend agents |
 | Cannot split on "anything but letters" | both wordstats agents |
 | Spec silent on non-UTF-8 bytes, on changing a struct parameter's fields, on `let r = xs[i]` being a reference, on how `[1]` gets its type, on speed | two agents each |
+
+The extra Rust task (`redact`, one agent) passed 6/6. Its one rejected write
+was a tool bug: with a relative `--db` path, Cargo built into the wrong
+folder. Fixed.
+
+Changes made after round 3:
+
+| Gap | Change |
+|---|---|
+| No sum types or result type | `enum` with `match` (exhaustive, or with `else`) |
+| No custom-comparison sort | `sort_by(xs, name_of_function)` |
+| No priority queue | `heap_push`, `heap_pop` on `list[int]` |
+| No conditional expression | `if c { a } else { b }` as a value |
+| No zero-padding; no split on non-letters | `pad_left`, `words` |
+| Silent overflow | Spec now warns; no wide integer was added |
+| No set type; no tuples | Not added; spec gives the idiom (`map[K, bool]`, a struct) |
+| Spec silences | Bytes and UTF-8, references through `let`, struct parameters, literal typing, costs |
+| Rust: non-UTF-8 text could not be passed | A text parameter named `..._bytes` arrives as `&[u8]` |

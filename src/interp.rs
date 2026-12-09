@@ -22,6 +22,17 @@ pub struct Machine<'a> {
     pub push: usize,
     pub list_len: usize,
     pub map_set: usize,
+    pub sort_by: usize,
+}
+
+/// The machine running, for calls that come back in from C.
+pub static mut MACHINE: *const Machine<'static> = std::ptr::null();
+/// The function `sort_by` is currently ordering with.
+static mut SORT_FN: usize = 0;
+
+/// What the runtime's sort calls to compare two items while interpreting.
+unsafe extern "C" fn sort_before(a: i64, b: i64) -> i64 {
+    (*MACHINE).call(SORT_FN, &[a, b])
 }
 
 enum Flow {
@@ -126,6 +137,28 @@ impl<'a> Machine<'a> {
                         i += 1;
                     }
                 }
+                SK::Match { subject, arms, els } => {
+                    let at = tag;
+                    let p = self.eval(subject, f) as *const i64;
+                    let which = unsafe { *p } as usize;
+                    let body = match arms.iter().find(|a| a.tag == which) {
+                        Some(arm) => {
+                            for (i, (name, slot)) in arm.binds.iter().enumerate() {
+                                if name != "_" {
+                                    f[*slot] = unsafe { *p.add(1 + i) };
+                                }
+                            }
+                            Some(&arm.body)
+                        }
+                        None => els.as_ref(),
+                    };
+                    if let Some(body) = body {
+                        match self.exec(body, f, at) {
+                            Flow::Next => {}
+                            other => return other,
+                        }
+                    }
+                }
                 SK::ForEach { slot, list, body, .. } => {
                     let l = self.eval(list, f);
                     let mut i = 0;
@@ -164,6 +197,35 @@ impl<'a> Machine<'a> {
                 v
             }
             EK::Local(_, slot) => f[*slot],
+            EK::Call(_, args, Callee::Rt(i)) if *i == self.sort_by => {
+                let EK::FnRef(_, id) = &args[1].kind else { unreachable!() };
+                let list = self.eval(&args[0], f);
+                // A comparison may itself sort, so restore afterwards.
+                unsafe {
+                    let outer = SORT_FN;
+                    SORT_FN = *id;
+                    let r = self.rt(*i, &[list, sort_before as *const () as i64]);
+                    SORT_FN = outer;
+                    r
+                }
+            }
+            EK::Variant(_, _, args, tag) => {
+                let vals: Vec<i64> = args.iter().map(|x| self.eval(x, f)).collect();
+                let p = self.rt(RT_ALLOC, &[vals.len() as i64 + 1]);
+                unsafe {
+                    *(p as *mut i64) = *tag as i64;
+                    std::ptr::copy_nonoverlapping(vals.as_ptr(), (p as *mut i64).add(1), vals.len());
+                }
+                p
+            }
+            EK::IfElse(c, a, b) => {
+                if self.eval(c, f) != 0 {
+                    self.eval(a, f)
+                } else {
+                    self.eval(b, f)
+                }
+            }
+            EK::FnRef(..) => 0,
             EK::Call(_, args, callee) => {
                 let mut a = [0i64; MAX_PARAMS];
                 for (i, x) in args.iter().enumerate() {

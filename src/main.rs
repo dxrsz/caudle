@@ -230,13 +230,15 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let n_native = native_fns.iter().filter(|p| !p.is_null()).count();
     let at = native::sym(rt_lib, "tr_at")? as *mut i64;
     let (push, list_len, map_set) = (check::rt_id("push"), check::rt_id("list_len"), check::rt_id("map_set"));
-    let machine = interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set };
+    let sort_by = check::rt_id("sort_by");
+    let machine = interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = host_call as *const () as usize;
         *(native::sym(rt_lib, "tr_where")? as *mut usize) = where_hook as *const () as usize;
         PLACE = &place;
         MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
+        interp::MACHINE = MACHINE;
     }
     let ready = start.elapsed();
     machine.call(main, &[]);
@@ -308,6 +310,9 @@ fn real_main() -> R<()> {
         print!("{USAGE}");
         return Ok(());
     }
+    // Absolute, because Cargo and the C compiler are run from other folders.
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut db = Db::open(&dir, matches!(cmd.as_str(), "put" | "rm" | "mv" | "reindex"))?;
     let result = command(&mut db, &cmd, rest);
     log(&dir, &args, result.as_ref().err().map_or("ok", |e| e.as_str()));

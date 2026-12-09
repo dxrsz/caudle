@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-1";
+const VERSION: &str = "glue-2";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -98,7 +98,9 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
             } else {
                 format!("tern::FromTern::from_tern(a{i})")
             };
-            lib.push_str(&format!("        let {}: {} = {conv};\n", p.name, arg_type(&p.ty, db)));
+            // A text parameter named `..._bytes` arrives as raw bytes, unchecked.
+            let ty = if p.ty == Ty::Text && p.name.ends_with("_bytes") { "&[u8]".to_string() } else { arg_type(&p.ty, db) };
+            lib.push_str(&format!("        let {}: {ty} = {conv};\n", p.name));
         }
         if handles.len() > 1 {
             lib.push_str(&format!("        tern::distinct(&[{}]);\n", handles.join(", ")));
@@ -303,6 +305,11 @@ pub mod tern {
                 Ok(s) => s,
                 Err(_) => fault("a text passed to Rust is not valid UTF-8"),
             }
+        }
+    }
+    impl FromTern for &'static [u8] {
+        unsafe fn from_tern(w: i64) -> Self {
+            bytes(w)
         }
     }
     impl<T: FromTern> FromTern for Vec<T> {

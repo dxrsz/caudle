@@ -595,3 +595,86 @@ API int64_t tr_is_digits(int64_t tw) {
 API int64_t tr_is_digit(int64_t c) { return c >= '0' && c <= '9'; }
 API int64_t tr_is_alpha(int64_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 API int64_t tr_is_space(int64_t c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+/* Stable merge sort with a Tern function deciding order: before(a, b) is
+ * non-zero when a must come before b. */
+typedef int64_t (*tr_before_fn)(int64_t, int64_t);
+
+static void tr_msort_by(int64_t *v, int64_t *tmp, int64_t n, tr_before_fn before) {
+  if (n < 2) return;
+  int64_t h = n / 2;
+  tr_msort_by(v, tmp, h, before);
+  tr_msort_by(v + h, tmp, n - h, before);
+  int64_t a = 0, b = h, k = 0;
+  while (a < h && b < n) tmp[k++] = before(v[b], v[a]) ? v[b++] : v[a++];
+  while (a < h) tmp[k++] = v[a++];
+  while (b < n) tmp[k++] = v[b++];
+  memcpy(v, tmp, (size_t)n * 8);
+}
+
+API int64_t tr_sort_by(int64_t lw, int64_t before) {
+  tr_list *l = (tr_list *)lw;
+  /* Sort a copy: the function being called may look at the list. */
+  int64_t n = l->len;
+  int64_t *v = tr_mem((size_t)n * 16);
+  memcpy(v, l->d, (size_t)n * 8);
+  tr_msort_by(v, v + n, n, (tr_before_fn)before);
+  if (l->len != n) tr_die("sort_by: the list changed length while it was being sorted");
+  memcpy(l->d, v, (size_t)n * 8);
+  free(v);
+  return 0;
+}
+
+/* A list[int] kept as a binary min-heap. */
+API int64_t tr_heap_push(int64_t lw, int64_t v) {
+  tr_push(lw, v);
+  tr_list *l = (tr_list *)lw;
+  int64_t i = l->len - 1;
+  while (i > 0) {
+    int64_t p = (i - 1) / 2;
+    if (l->d[p] <= l->d[i]) break;
+    int64_t t = l->d[p]; l->d[p] = l->d[i]; l->d[i] = t;
+    i = p;
+  }
+  return 0;
+}
+
+API int64_t tr_heap_pop(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  if (l->len == 0) tr_die("heap_pop from an empty list");
+  int64_t top = l->d[0], n = --l->len, i = 0;
+  l->d[0] = l->d[n];
+  for (;;) {
+    int64_t a = 2 * i + 1, b = a + 1, m = i;
+    if (a < n && l->d[a] < l->d[m]) m = a;
+    if (b < n && l->d[b] < l->d[m]) m = b;
+    if (m == i) break;
+    int64_t t = l->d[m]; l->d[m] = l->d[i]; l->d[i] = t;
+    i = m;
+  }
+  return top;
+}
+
+API int64_t tr_pad_left(int64_t tw, int64_t width, int64_t fw) {
+  tr_text *t = (tr_text *)tw, *f = (tr_text *)fw;
+  if (f->len != 1) tr_die("pad_left: the fill must be one byte");
+  if (t->len >= width) return tw;
+  tr_text *o = tr_mem(sizeof(tr_text) + (size_t)width);
+  o->len = width;
+  memset(o->d, f->d[0], (size_t)(width - t->len));
+  memcpy(o->d + (width - t->len), t->d, (size_t)t->len);
+  return (int64_t)o;
+}
+
+/* The longest runs of ASCII letters. */
+API int64_t tr_words(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  int64_t out = tr_list_new(8), i = 0;
+  while (i < t->len) {
+    while (i < t->len && !tr_is_alpha((unsigned char)t->d[i])) i++;
+    int64_t start = i;
+    while (i < t->len && tr_is_alpha((unsigned char)t->d[i])) i++;
+    if (i > start) tr_push(out, tr_text_new((int64_t)(t->d + start), i - start));
+  }
+  return out;
+}

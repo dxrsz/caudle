@@ -86,6 +86,12 @@ pub enum EK {
     StructLit(String, Vec<(String, Expr, usize)>),
     ListLit(Vec<Expr>),
     MapLit(Vec<(Expr, Expr)>),
+    /// `Shape.Circle(1)`: enum name, variant name, field values, variant position.
+    Variant(String, String, Vec<Expr>, usize),
+    /// `if c { a } else { b }` used as a value.
+    IfElse(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// A function named as an argument (only `sort_by` takes one), with its id.
+    FnRef(String, usize),
 }
 
 pub struct Stmt {
@@ -101,10 +107,20 @@ pub enum SK {
     For { var: String, slot: usize, lo: Expr, hi: Expr, body: Vec<Stmt> },
     /// `for x in xs`: visits positions 0, 1, ... while they exist.
     ForEach { var: String, slot: usize, list: Expr, body: Vec<Stmt> },
+    Match { subject: Expr, arms: Vec<Arm>, els: Option<Vec<Stmt>> },
     Return(Option<Expr>),
     Break,
     Continue,
     Expr(Expr),
+}
+
+/// One `Variant(a, b) { ... }` of a `match`. A name of `_` binds nothing.
+pub struct Arm {
+    pub variant: String,
+    pub binds: Vec<(String, usize)>,
+    pub tag: usize,
+    pub body: Vec<Stmt>,
+    pub line: u32,
 }
 
 pub struct Param {
@@ -122,6 +138,8 @@ pub struct FnDef {
 pub enum ItemKind {
     Fn(FnDef),
     Struct(Vec<Param>),
+    /// Variants, each with its fields.
+    Enum(Vec<(String, Vec<Param>)>),
     /// A function whose body is Rust source. `path` means the body was
     /// written as `= some::rust::function` and is called with the parameters.
     RustFn { params: Vec<Param>, ret: Ty, body: String, path: bool },
@@ -143,6 +161,7 @@ impl Item {
         match self.kind {
             ItemKind::Fn(_) => "fn",
             ItemKind::Struct(_) => "struct",
+            ItemKind::Enum(_) => "enum",
             ItemKind::RustFn { .. } => "rust fn",
             ItemKind::RustType(_) => "rust type",
             ItemKind::Crate(_) => "crate",
@@ -152,7 +171,7 @@ impl Item {
 
 pub const KEYWORDS: &[&str] = &[
     "fn", "struct", "let", "var", "if", "else", "while", "for", "in", "return", "break",
-    "continue", "true", "false", "int", "bool", "text", "list", "map",
+    "continue", "true", "false", "int", "bool", "text", "list", "map", "enum", "match",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -542,6 +561,25 @@ impl Parser {
             let body = self.raw("a Rust body `{ ... }` or `= rust::path`")?;
             return Ok(Item { name, doc, kind: ItemKind::RustFn { params, ret, body, path }, line });
         }
+        if self.is_kw("enum") {
+            self.p += 1;
+            let name = self.ident("an enum name")?;
+            self.expect("{")?;
+            let mut variants = Vec::new();
+            loop {
+                self.skip_nl();
+                if self.eat("}") {
+                    break;
+                }
+                let v = self.ident("a variant name")?;
+                let fields = if self.is_sym("(") { self.params()? } else { Vec::new() };
+                variants.push((v, fields));
+                if !self.eat(",") && !matches!(self.peek(), Tok::Nl) && !self.is_sym("}") {
+                    return self.err("`,` or `}`");
+                }
+            }
+            return Ok(Item { name, doc, kind: ItemKind::Enum(variants), line });
+        }
         if self.is_kw("fn") {
             self.p += 1;
             let name = self.ident("a function name")?;
@@ -566,7 +604,7 @@ impl Parser {
             }
             Ok(Item { name, doc, kind: ItemKind::Struct(fields), line })
         } else {
-            self.err("`fn`, `struct`, `rust fn`, `rust type` or `crate`")
+            self.err("`fn`, `struct`, `enum`, `rust fn`, `rust type` or `crate`")
         }
     }
 
@@ -601,6 +639,40 @@ impl Parser {
                 SK::Let { name, mutable: kw == "var", ty, init, slot: 0 }
             }
             "if" => return self.if_stmt(),
+            "match" => {
+                self.p += 1;
+                let subject = self.expr()?;
+                self.expect("{")?;
+                let (mut arms, mut els) = (Vec::new(), None);
+                loop {
+                    self.skip();
+                    if self.eat("}") {
+                        break;
+                    }
+                    let line = self.line();
+                    if self.is_kw("else") {
+                        self.p += 1;
+                        els = Some(self.block()?);
+                        continue;
+                    }
+                    let variant = self.ident("a variant name or `else`")?;
+                    let mut binds = Vec::new();
+                    if self.eat("(") {
+                        while !self.is_sym(")") {
+                            binds.push((self.ident("a name for the field")?, 0));
+                            if !self.eat(",") {
+                                break;
+                            }
+                        }
+                        self.expect(")")?;
+                    }
+                    if self.eat("=") {
+                        return Err(format!("line {line}: an arm is `Variant(a, b) {{ ... }}`, with no `=>`"));
+                    }
+                    arms.push(Arm { variant, binds, tag: 0, body: self.block()?, line });
+                }
+                SK::Match { subject, arms, els }
+            }
             "while" => {
                 self.p += 1;
                 let c = self.expr()?;
@@ -766,6 +838,28 @@ impl Parser {
                 self.p += 1;
                 Ok(ex(EK::Char(c), line))
             }
+            Tok::Ident(s) if s == "if" => {
+                self.p += 1;
+                let c = self.expr()?;
+                let branch = |p: &mut Parser| -> R<Expr> {
+                    p.expect("{")?;
+                    p.skip_nl();
+                    let v = p.expr()?;
+                    p.skip_nl();
+                    if !p.is_sym("}") {
+                        return Err(format!("line {}: as a value, each branch of `if` is one expression: `if c {{ a }} else {{ b }}`", p.line()));
+                    }
+                    p.p += 1;
+                    Ok(v)
+                };
+                let a = branch(self)?;
+                if !self.is_kw("else") {
+                    return self.err("`else` (an `if` used as a value needs both branches)");
+                }
+                self.p += 1;
+                let b = if self.is_kw("if") { self.primary()? } else { branch(self)? };
+                Ok(ex(EK::IfElse(Box::new(c), Box::new(a), Box::new(b)), line))
+            }
             Tok::Str(s) => {
                 self.p += 1;
                 Ok(ex(EK::Str(s, Cell::new(0)), line))
@@ -804,6 +898,20 @@ impl Parser {
                     }
                     self.expect(")")?;
                     Ok(ex(EK::Call(s, args, Callee::Unresolved), line))
+                } else if s.as_bytes()[0].is_ascii_uppercase() && self.is_sym(".") {
+                    self.p += 1;
+                    let v = self.ident("a variant name")?;
+                    let mut args = Vec::new();
+                    if self.eat("(") {
+                        while !self.is_sym(")") {
+                            args.push(self.expr()?);
+                            if !self.eat(",") {
+                                break;
+                            }
+                        }
+                        self.expect(")")?;
+                    }
+                    Ok(ex(EK::Variant(s, v, args, 0), line))
                 } else if s.as_bytes()[0].is_ascii_uppercase() && self.is_sym("{") {
                     self.p += 1;
                     let mut fields = Vec::new();

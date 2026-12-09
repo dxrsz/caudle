@@ -277,6 +277,13 @@ impl Db {
                     let params = params.iter().map(|p| p.ty.clone()).collect();
                     env.fns.insert(d.item.name.clone(), (d.id, params, ret.clone()));
                 }
+                ItemKind::Enum(variants) => {
+                    let vs = variants
+                        .iter()
+                        .map(|(v, fields)| (v.clone(), fields.iter().map(|p| (p.name.clone(), p.ty.clone())).collect()))
+                        .collect();
+                    env.enums.insert(d.item.name.clone(), (d.id, vs));
+                }
                 ItemKind::RustType(_) => {
                     env.structs.insert(d.item.name.clone(), (d.id, Vec::new()));
                     env.opaque.insert(d.item.name.clone());
@@ -592,6 +599,22 @@ fn rename_expr(e: &mut Expr, old: &str, new: &str) {
             rename_expr(k, old, new);
             rename_expr(v, old, new);
         }),
+        EK::Variant(n, _, args, _) => {
+            if n == old {
+                *n = new.to_string();
+            }
+            args.iter_mut().for_each(|a| rename_expr(a, old, new));
+        }
+        EK::IfElse(c, a, b) => {
+            rename_expr(c, old, new);
+            rename_expr(a, old, new);
+            rename_expr(b, old, new);
+        }
+        EK::FnRef(n, _) => {
+            if n == old {
+                *n = new.to_string();
+            }
+        }
         EK::Int(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Local(..) => {}
     }
 }
@@ -627,6 +650,13 @@ fn rename_block(body: &mut [Stmt], old: &str, new: &str) {
                 rename_expr(list, old, new);
                 rename_block(body, old, new);
             }
+            SK::Match { subject, arms, els } => {
+                rename_expr(subject, old, new);
+                arms.iter_mut().for_each(|a| rename_block(&mut a.body, old, new));
+                if let Some(body) = els {
+                    rename_block(body, old, new);
+                }
+            }
             SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, old, new),
             SK::Return(None) | SK::Break | SK::Continue => {}
         }
@@ -647,6 +677,9 @@ fn rename_item(item: &mut Item, old: &str, new: &str) {
         ItemKind::RustFn { params, ret, .. } => {
             params.iter_mut().for_each(|p| rename_ty(&mut p.ty, old, new));
             rename_ty(ret, old, new);
+        }
+        ItemKind::Enum(variants) => {
+            variants.iter_mut().flat_map(|v| v.1.iter_mut()).for_each(|p| rename_ty(&mut p.ty, old, new));
         }
         ItemKind::RustType(_) | ItemKind::Crate(_) => {}
     }

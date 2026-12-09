@@ -1,0 +1,30 @@
+1796776375	put prog.tern	work.db/cache/rust/target/release/libtern_glue.a: No such file or directory (os error 2)
+1796776383	put prog.tern	ok
+1796776384	run	ok
+1796776389	run	ok
+1796776389	run	ok
+1796776389	run	ok
+1796776403	put prog.tern	ok
+1796776403	run	ok
+1796776403	run	ok
+1796776409	run	ok
+1796776409	run	ok
+1796776410	run	ok
+1796776418	run	ok
+1796776427	run	ok
+1796776516	check	ok
+1796776516	warm	ok
+1796776516	build -o /var/folders/3z/1q3kjvtn4lb2bs7x97d1sd540000gn/T/tmp.awLURL9vaH/prog	ok
+1796776516	run --interp --no-warm	ok
+1796776516	run --no-warm	ok
+1796776516	run --interp --no-warm	ok
+1796776516	run --no-warm	ok
+1796776516	run --interp --no-warm	ok
+1796776516	run --no-warm	ok
+1796776516	run --interp --no-warm	ok
+1796776516	run --no-warm	ok
+1796776516	run --interp --no-warm	ok
+1796776516	run --no-warm	ok
+1796776516	run --interp --no-warm	ok
+1796776516	run --no-warm	ok
+1796776516	show --all	ok

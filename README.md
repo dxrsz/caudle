@@ -136,7 +136,7 @@ each function you name, from the signature you give it:
   the same way. Release builds link it statically.
 
 What it does not do: bind a crate's API without you naming the functions, let
-Rust call back into Tern, or pass structs and maps across.
+Rust call back into Tern, or pass structs, enums and maps across.
 
 ## Measurements
 
@@ -230,13 +230,14 @@ tern.db/
 ## Limits
 
 - Memory is never freed. There is no manual memory control, no floating
-  point, no sum types, tuples, closures, user generics, modules or
-  concurrency. It is not yet a systems language; it shows the tooling shape
+  point, no tuples, closures, user generics, modules or concurrency. Ints
+  wrap on overflow and there is no wider integer. It is not yet a systems language; it shows the tooling shape
   around a small one.
 - Comments inside function bodies are dropped on write. Only the comment block
   above a definition is kept.
 - The reading view is output only.
-- Sorting takes no comparison function; records are sorted through `order`.
+- A function can be passed by name only to `sort_by`; there are no function
+  values in general.
 - Development-compiled code was about 3x slower than the release build on the
   benchmark above (indirect calls, a location store per statement, no inlining
   across definitions). Release builds do not report where a fault happened.

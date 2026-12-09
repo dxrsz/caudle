@@ -218,6 +218,24 @@ impl<'a> Pr<'a> {
                 let a: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", self.expr(k, 1), self.expr(v, 1))).collect();
                 format!("{{{}}}", a.join(", "))
             }
+            EK::Variant(en, v, args, _) => {
+                let a: Vec<String> = args.iter().map(|a| self.expr(a, 1)).collect();
+                let tail = if args.is_empty() { String::new() } else { format!("({})", a.join(", ")) };
+                format!("{}.{v}{tail}", (self.namer)(en))
+            }
+            EK::IfElse(c, a, b) => {
+                if self.py {
+                    Self::wrap(format!("{} if {} else {}", self.expr(a, 2), self.expr(c, 2), self.expr(b, 1)), 0, min)
+                } else {
+                    // A nested `else if` is printed back as one chain.
+                    let tail = match b.kind {
+                        EK::IfElse(..) => self.expr(b, 0),
+                        _ => format!("{{ {} }}", self.expr(b, 1)),
+                    };
+                    Self::wrap(format!("if {} {{ {} }} else {tail}", self.expr(c, 1), self.expr(a, 1)), 0, min)
+                }
+            }
+            EK::FnRef(n, _) => (self.namer)(n),
         }
     }
 
@@ -289,6 +307,27 @@ impl<'a> Pr<'a> {
                 self.block(body, ind + 1, out);
                 out.push_str(&close);
             }
+            SK::Match { subject, arms, els } => {
+                let inner = if py { "    " } else { "  " }.repeat(ind + 1);
+                out.push_str(&format!("{pad}match {}{open}\n", self.expr(subject, 1)));
+                for arm in arms {
+                    let names: Vec<&str> = arm.binds.iter().map(|b| b.0.as_str()).collect();
+                    let binds = if names.is_empty() { String::new() } else { format!("({})", names.join(", ")) };
+                    out.push_str(&if py { format!("{inner}case {}{binds}:\n", arm.variant) } else { format!("{inner}{}{binds} {{\n", arm.variant) });
+                    self.block(&arm.body, ind + 2, out);
+                    if !py {
+                        out.push_str(&format!("{inner}}}\n"));
+                    }
+                }
+                if let Some(body) = els {
+                    out.push_str(&if py { format!("{inner}case _:\n") } else { format!("{inner}else {{\n") });
+                    self.block(body, ind + 2, out);
+                    if !py {
+                        out.push_str(&format!("{inner}}}\n"));
+                    }
+                }
+                out.push_str(&close);
+            }
             SK::ForEach { var, list, body, .. } => {
                 out.push_str(&format!("{pad}for {var} in {}{open}\n", self.expr(list, 1)));
                 self.block(body, ind + 1, out);
@@ -310,6 +349,16 @@ impl<'a> Pr<'a> {
         }
     }
 
+    fn variants(&self, variants: &[(String, Vec<Param>)]) -> Vec<String> {
+        variants
+            .iter()
+            .map(|(v, fields)| {
+                let f: Vec<String> = fields.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
+                if f.is_empty() { v.clone() } else { format!("{v}({})", f.join(", ")) }
+            })
+            .collect()
+    }
+
     /// The one-line signature: for a function this is its whole interface.
     pub fn sig(&self, item: &Item) -> String {
         let name = (self.namer)(&item.name);
@@ -329,6 +378,7 @@ impl<'a> Pr<'a> {
                 let ret = if *ret == Ty::Unit { String::new() } else { format!(" -> {}", self.ty(ret)) };
                 format!("rust fn {name}({}){ret}", p.join(", "))
             }
+            ItemKind::Enum(variants) => format!("enum {name} {{ {} }}", self.variants(variants).join(", ")),
             ItemKind::RustType(path) => format!("rust type {name} = {path}"),
             ItemKind::Crate(spec) => format!("crate {name} = {spec}"),
         }
@@ -345,7 +395,7 @@ impl<'a> Pr<'a> {
                 let p: Vec<String> = params.iter().map(|p| self.ty(&p.ty)).collect();
                 format!("fn({}) -> {}", p.join(", "), self.ty(ret))
             }
-            ItemKind::Struct(_) | ItemKind::RustType(_) | ItemKind::Crate(_) => self.sig(item),
+            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::RustType(_) | ItemKind::Crate(_) => self.sig(item),
         }
     }
 
@@ -373,6 +423,13 @@ impl<'a> Pr<'a> {
             ItemKind::RustType(_) | ItemKind::Crate(_) => {
                 out.push_str(&self.sig(item));
                 out.push('\n');
+            }
+            ItemKind::Enum(variants) => {
+                out.push_str(&format!("enum {} {{\n", (self.namer)(&item.name)));
+                for v in self.variants(variants) {
+                    out.push_str(&format!("  {v},\n"));
+                }
+                out.push_str("}\n");
             }
             ItemKind::Struct(fields) => {
                 let name = (self.namer)(&item.name);

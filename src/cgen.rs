@@ -16,7 +16,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-2";
+pub const VERSION: &str = "cgen-3";
 
 struct Gen<'a> {
     db: &'a Db,
@@ -61,6 +61,40 @@ impl<'a> Gen<'a> {
     fn expr(&mut self, e: &Expr) -> String {
         match &e.kind {
             EK::Int(n) => format!("INT64_C({n})"),
+            EK::Variant(_, _, args, tag) => {
+                let vals: Vec<String> = args.iter().map(|x| self.expr(x)).collect();
+                let t = self.temp(&format!("tr_alloc({})", args.len() + 1));
+                self.line(&format!("((int64_t *){t})[0] = {tag};"));
+                for (i, v) in vals.iter().enumerate() {
+                    self.line(&format!("((int64_t *){t})[{}] = {v};", i + 1));
+                }
+                t
+            }
+            EK::IfElse(c, a, b) => {
+                let c = self.expr(c);
+                let t = self.temp("0");
+                self.line(&format!("if ({c}) {{"));
+                self.ind += 1;
+                let a = self.expr(a);
+                self.line(&format!("{t} = {a};"));
+                self.ind -= 1;
+                self.line("} else {");
+                self.ind += 1;
+                let b = self.expr(b);
+                self.line(&format!("{t} = {b};"));
+                self.ind -= 1;
+                self.line("}");
+                t
+            }
+            // The address of the function, for the runtime's sort to call.
+            EK::FnRef(_, id) => {
+                if self.release || *id == self.id {
+                    format!("(int64_t)&tn_f{id}")
+                } else {
+                    self.callees.insert(*id);
+                    format!("(int64_t)&c{id}")
+                }
+            }
             EK::Char(c) => c.to_string(),
             EK::Bool(b) => (*b as i64).to_string(),
             EK::Str(s, _) => {
@@ -233,6 +267,35 @@ impl<'a> Gen<'a> {
                 self.line(&format!("for (v{slot} = {lo}; v{slot} < {hi}; v{slot}++) {{"));
                 self.block(body);
                 self.line("}");
+                self.ind -= 1;
+                self.line("}");
+            }
+            SK::Match { subject, arms, els } => {
+                self.line("{");
+                self.ind += 1;
+                let s = self.expr(subject);
+                let s = self.temp(&s);
+                let tag = self.temp(&format!("((int64_t *){s})[0]"));
+                let mut first = true;
+                for arm in arms {
+                    self.line(&format!("{}if ({tag} == {}) {{", if first { "" } else { "} else " }, arm.tag));
+                    first = false;
+                    self.ind += 1;
+                    for (i, (name, slot)) in arm.binds.iter().enumerate() {
+                        if name != "_" {
+                            self.line(&format!("v{slot} = ((int64_t *){s})[{}];", i + 1));
+                        }
+                    }
+                    self.ind -= 1;
+                    self.block(&arm.body);
+                }
+                if let Some(body) = els {
+                    self.line(if first { "{" } else { "} else {" });
+                    self.block(body);
+                }
+                if !first || els.is_some() {
+                    self.line("}");
+                }
                 self.ind -= 1;
                 self.line("}");
             }

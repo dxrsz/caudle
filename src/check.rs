@@ -69,6 +69,11 @@ pub const RT: &[(&str, usize)] = &[
     ("is_digit", 1),
     ("is_alpha", 1),
     ("is_space", 1),
+    ("sort_by", 2),
+    ("heap_push", 2),
+    ("heap_pop", 1),
+    ("pad_left", 3),
+    ("words", 1),
 ];
 pub const INTERNAL: usize = 8;
 pub const RT_MAP_NEW: usize = 7;
@@ -82,6 +87,7 @@ pub const RT_TEXT_NEW: usize = 6;
 
 /// Short spellings accepted on input and expanded once, at write time.
 pub const SUGAR: &[&str] = &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order"];
+// `sort_by` is in RT so that `is_builtin` knows it; the checker handles it specially.
 
 pub fn rt_id(name: &str) -> usize {
     RT.iter().position(|(n, _)| *n == name).expect("runtime function")
@@ -101,6 +107,8 @@ pub struct Env {
     /// Rust types: present in `structs` with no fields, and only obtainable
     /// from a `rust fn`.
     pub opaque: std::collections::HashSet<String>,
+    /// Enums: their variants, each with its fields, in declaration order.
+    pub enums: HashMap<String, (usize, Vec<(String, Vec<(String, Ty)>)>)>,
 }
 
 /// Whether a value of this type can be handed to or returned from Rust.
@@ -137,6 +145,8 @@ fn returns(body: &[Stmt]) -> bool {
     match body.last().map(|s| &s.kind) {
         Some(SK::Return(_)) => true,
         Some(SK::If(_, t, f)) => returns(t) && returns(f),
+        // A `match` without `else` covers every variant (the checker insists).
+        Some(SK::Match { arms, els, .. }) => arms.iter().all(|a| returns(&a.body)) && els.as_ref().map_or(true, |e| returns(e)),
         Some(SK::Expr(Expr { kind: EK::Call(n, _, _), .. })) => n == "@fault",
         _ => false,
     }
@@ -218,6 +228,25 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 }
             }
         }
+        ItemKind::Enum(variants) => {
+            if !upper {
+                return e(line, format!("enum names start with a capital letter: `{}`", item.name));
+            }
+            if variants.is_empty() {
+                return e(line, "an enum needs at least one variant".into());
+            }
+            for (i, (v, fields)) in variants.iter().enumerate() {
+                if !v.as_bytes()[0].is_ascii_uppercase() {
+                    return e(line, format!("variant names start with a capital letter: `{v}`"));
+                }
+                if variants[..i].iter().any(|w| w.0 == *v) {
+                    return e(line, format!("variant `{v}` is listed twice"));
+                }
+                for f in fields {
+                    ck.ty(&f.ty, line)?;
+                }
+            }
+        }
         ItemKind::RustType(_) => {
             if !upper {
                 return e(line, format!("type names start with a capital letter: `{}`", item.name));
@@ -240,7 +269,7 @@ impl<'a> Ck<'a> {
                 self.ty(v, line)
             }
             Ty::Struct(n) => {
-                if !self.env.structs.contains_key(n) {
+                if !self.env.structs.contains_key(n) && !self.env.enums.contains_key(n) {
                     return e(line, format!("unknown type `{n}`"));
                 }
                 self.deps.insert(n.clone());
@@ -375,6 +404,57 @@ impl<'a> Ck<'a> {
                 self.scopes.pop();
                 r?;
             }
+            SK::Match { subject, arms, els } => {
+                self.expr(subject, None)?;
+                let env = self.env;
+                let variants = match &subject.ty {
+                    Ty::Struct(n) if env.enums.contains_key(n) => {
+                        self.deps.insert(n.clone());
+                        &env.enums[n].1
+                    }
+                    t => return e(line, format!("`match` needs an enum value, found {t}")),
+                };
+                for i in 0..arms.len() {
+                    let (name, aline) = (arms[i].variant.clone(), arms[i].line);
+                    let Some(tag) = variants.iter().position(|v| v.0 == name) else {
+                        let all: Vec<&str> = variants.iter().map(|v| v.0.as_str()).collect();
+                        return e(aline, format!("{} has no variant `{name}`; it has {}", subject.ty, all.join(", ")));
+                    };
+                    if arms[..i].iter().any(|a| a.variant == name) {
+                        return e(aline, format!("variant `{name}` has two arms"));
+                    }
+                    let fields = &variants[tag].1;
+                    if arms[i].binds.len() != fields.len() {
+                        let want: Vec<&str> = fields.iter().map(|f| f.0.as_str()).collect();
+                        return e(aline, format!(
+                            "`{name}` has {} field(s), so write `{name}{}` (use `_` for one you do not need)",
+                            fields.len(),
+                            if fields.is_empty() { String::new() } else { format!("({})", want.join(", ")) }
+                        ));
+                    }
+                    arms[i].tag = tag;
+                    self.scopes.push(Vec::new());
+                    for (j, f) in fields.iter().enumerate() {
+                        if arms[i].binds[j].0 != "_" {
+                            let bind = arms[i].binds[j].0.clone();
+                            arms[i].binds[j].1 = self.declare(&bind, f.1.clone(), false, aline)?;
+                        }
+                    }
+                    let r = self.stmts(&mut arms[i].body);
+                    self.scopes.pop();
+                    r?;
+                }
+                match els {
+                    Some(body) => self.block(body)?,
+                    None => {
+                        let missing: Vec<&str> =
+                            variants.iter().filter(|v| arms.iter().all(|a| a.variant != v.0)).map(|v| v.0.as_str()).collect();
+                        if !missing.is_empty() {
+                            return e(line, format!("this `match` does not cover {}; add arms or an `else {{ ... }}`", missing.join(", ")));
+                        }
+                    }
+                }
+            }
             SK::ForEach { var, slot, list, body } => {
                 self.expr(list, None)?;
                 let elem = match &list.ty {
@@ -489,7 +569,9 @@ impl<'a> Ck<'a> {
                     return e(line, format!("`.{fname}` needs a struct value, found {}", obj.ty));
                 };
                 let env = self.env;
-                let fields = &env.structs[s].1;
+                let Some((_, fields)) = env.structs.get(s) else {
+                    return e(line, format!("`{s}` is an enum: use `match` to read its fields, not `.{fname}`"));
+                };
                 let Some(i) = fields.iter().position(|f| f.0 == *fname) else {
                     return e(line, format!("struct `{s}` has no field `{fname}`"));
                 };
@@ -581,6 +663,37 @@ impl<'a> Ck<'a> {
                     _ => return e(line, "an empty map needs a type here: write `let m: map[text, int] = {}`".into()),
                 }
             }
+            EK::Variant(en, v, args, tag) => {
+                let env = self.env;
+                let Some((_, variants)) = env.enums.get(en.as_str()) else {
+                    return e(line, format!("unknown enum `{en}`"));
+                };
+                self.deps.insert(en.clone());
+                let Some(pos) = variants.iter().position(|w| w.0 == *v) else {
+                    let all: Vec<&str> = variants.iter().map(|w| w.0.as_str()).collect();
+                    return e(line, format!("`{en}` has no variant `{v}`; it has {}", all.join(", ")));
+                };
+                let fields = &variants[pos].1;
+                if fields.len() != args.len() {
+                    return e(line, format!("`{en}.{v}` takes {} value(s), {} given", fields.len(), args.len()));
+                }
+                for (a, f) in args.iter_mut().zip(fields) {
+                    self.want(a, &f.1, &format!("field `{}` of `{en}.{v}`", f.0))?;
+                }
+                *tag = pos;
+                Ty::Struct(en.clone())
+            }
+            EK::IfElse(c, a, b) => {
+                self.want(c, &Ty::Bool, "an `if` condition")?;
+                self.expr(a, want)?;
+                let t = a.ty.clone();
+                if t == Ty::Unit {
+                    return e(line, "the branches of an `if` used as a value must produce a value".into());
+                }
+                self.want(b, &t, "the `else` branch")?;
+                t
+            }
+            EK::FnRef(..) => return e(line, "a function name can only be passed to `sort_by`".into()),
             EK::Bin(..) | EK::Index(..) => unreachable!(),
         };
         x.ty = ty;
@@ -608,6 +721,27 @@ impl<'a> Ck<'a> {
         }
         if !is_builtin(name) {
             return e(line, format!("unknown function `{name}`"));
+        }
+        if name == "sort_by" {
+            // sort_by(xs, before): `before` names a function (T, T) -> bool.
+            let [list, by] = args else { return e(line, format!("`sort_by` is {}", usage("sort_by"))) };
+            self.expr(list, None)?;
+            let Ty::List(t) = list.ty.clone() else { return e(line, format!("`sort_by` needs a list, found {}", list.ty)) };
+            let fname = match &by.kind {
+                EK::Local(n, _) | EK::FnRef(n, _) => n.clone(),
+                _ => return e(by.line, "the second argument of `sort_by` is the name of a function".into()),
+            };
+            let Some((id, params, ret)) = env.fns.get(&fname) else {
+                return e(by.line, format!("`sort_by` needs the name of a function; there is no function `{fname}`"));
+            };
+            if params.len() != 2 || params[0] != *t || params[1] != *t || *ret != Ty::Bool {
+                return e(by.line, format!("to sort a list[{t}], `{fname}` must be `fn {fname}(a: {t}, b: {t}) -> bool`"));
+            }
+            by.kind = EK::FnRef(fname.clone(), *id);
+            self.deps.insert(fname);
+            *name = "@sort_by".into();
+            *callee = Callee::Rt(rt_id("sort_by"));
+            return Ok(Ty::Unit);
         }
         for i in 0..args.len() {
             // What the first argument says about this one, so `[]` and `{}` can be typed.
@@ -656,6 +790,10 @@ impl<'a> Ck<'a> {
             ("split", [Text, Text]) => ("split", List(Box::new(Text))),
             ("fields", [Text]) => ("fields", List(Box::new(Text))),
             ("fields" | "fields_on", [Text, Text]) => ("fields_on", List(Box::new(Text))),
+            ("heap_push", [List(t), Int]) if **t == Int => ("heap_push", Unit),
+            ("heap_pop", [List(t)]) if **t == Int => ("heap_pop", Int),
+            ("pad_left", [Text, Int, Text]) => ("pad_left", Text),
+            ("words", [Text]) => ("words", List(Box::new(Text))),
             ("is_digits", [Text]) => ("is_digits", Bool),
             ("is_digit", [Int]) => ("is_digit", Bool),
             ("is_alpha", [Int]) => ("is_alpha", Bool),
@@ -712,6 +850,11 @@ fn usage(name: &str) -> &'static str {
         "split" => "split(text, separator text) -> list[text]",
         "fields" => "fields(text) or fields(text, separator bytes) -> list[text]",
         "is_digits" => "is_digits(text) -> bool",
+        "sort_by" => "sort_by(list[T], name of a `fn(a: T, b: T) -> bool` that says whether a goes before b)",
+        "heap_push" => "heap_push(list[int], int)",
+        "heap_pop" => "heap_pop(list[int]) -> int",
+        "pad_left" => "pad_left(text, width, fill text) -> text",
+        "words" => "words(text) -> list[text]",
         "is_digit" | "is_alpha" | "is_space" => "(int) -> bool, for one byte such as ord(t, i)",
         "join" => "join(list[text], separator text) -> text",
         "find" => "find(text, text) -> int",
