@@ -21,5 +21,14 @@ c=$(curl -s -o /dev/null -w '%{http_code}' "http://$TRACKER_ADDR/app/../Cargo.to
 curl -s -o /dev/null -X POST "http://$TRACKER_ADDR/shutdown"; wait
 [ "$a" = "200 text/html; charset=utf-8" ] && [ "$b" = "200 application/wasm" ] && [ "$c" = 404 ] \
   && echo "ok   the server hands out the front-end and nothing outside it" || { echo "FAIL serving: $a / $b / $c"; fail=1; }
+# The hot-reload flavour: the page fetches its definitions, and a write to the
+# database rewrites what it fetches.
+TERN="$T" examples/tracker-web/build.sh "$W/t.db" --hot > "$W/build" 2>&1 || { echo "FAIL hot build"; tail -20 "$W/build"; fail=1; }
+before=$(cksum < examples/tracker-web/dist/tern_bundle.txt)
+printf 'fn check_comment(raw: text) -> result[text] {\n  return ok(trim(raw))\n}\n' | "$T" --db "$W/t.db" put > /dev/null
+[ "$before" != "$(cksum < examples/tracker-web/dist/tern_bundle.txt)" ] && grep -q 'return @ok(@trim(raw))' examples/tracker-web/dist/tern_bundle.txt \
+  && echo "ok   the hot-reload front-end builds, and a put rewrites its definitions" || { echo "FAIL hot bundle"; fail=1; }
+"$T" --db "$W/t.db" bundle --remove examples/tracker-web/dist/tern_bundle.txt > /dev/null
+
 rm -rf "$W"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

@@ -550,6 +550,13 @@ function appears in Rust under its own name.
   `rust fn` is refused.
 - Nothing is kept between calls, so write these as plain functions of their
   arguments. `print` goes to a hook the Rust side sets; `input()` is empty.
+- The same command also writes `tern_rt.o` and `tern_hot.rs`: the same
+  functions, interpreted by a page that links the `tern` library and loads
+  their definitions as text. `tern bundle -o FILE NAME...` keeps that text in
+  FILE, rewritten after every `put`, `rm` and `mv`, so an open page can load
+  each change. A change to the signature of a function the page calls is
+  refused by the page until it is rebuilt; changes to bodies, and to anything
+  those functions use, are picked up.
 
 ## Faults
 

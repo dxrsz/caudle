@@ -237,9 +237,42 @@ Leptos code calls `shared::check_title(title.get())` and gets a
 - The UI itself is Rust. Leptos views are a Rust macro, and Tern does not
   write them; it supplies the logic behind them.
 
-`tests/wasm.sh` runs a set of Tern functions as WebAssembly under Node and
-compares the results with native. `tests/web.sh` builds the front-end and
-checks the server hands it out.
+#### Changing the logic of an open page
+
+Built with `--hot`, the page carries Tern's parser, checker and interpreter
+and fetches the definitions as text. `tern put` rewrites that text, the page
+notices within a second, and loads the new definitions into itself. It is not
+rebuilt and does not reload, so what has been typed stays typed.
+
+```
+examples/tracker-web/build.sh tracker.db --hot
+tern --db tracker.db run            # open http://127.0.0.1:8087/app/ and type a title
+tern --db tracker.db show check_title > t.tn   # edit a rule in t.tn, then:
+tern --db tracker.db put t.tn       # the open page now applies the new rule
+```
+
+![After a put, with the typed text still in place](examples/tracker-web/hot-reload.jpg)
+
+- `tern bundle -o FILE NAME...` registers a file that holds the definitions
+  of the named functions and everything they use. Every `put`, `rm` and `mv`
+  rewrites it.
+- `tern build --wasm` writes both flavours with the same Rust interface, so
+  the Leptos code is identical and a Cargo feature picks one. Interpreted,
+  only the runtime is compiled; the page links the `tern` library.
+- The bindings record the signatures they were generated for. If a function
+  the page calls is missing or has changed shape, the new definitions are
+  refused, the old ones keep running, and the page says to rebuild.
+- All definitions are interpreted in this mode. Mixing compiled and
+  interpreted definitions, as the native tool does, is not attempted in the
+  browser.
+- The interpreter adds about 320 KB to the page, and the tracker's server
+  keeps its own definitions until it is restarted: only the page is live.
+
+`tests/wasm.sh` runs a set of Tern functions as WebAssembly under Node both
+ways, compiled and interpreted, requires them to agree, then swaps
+definitions in the running interpreted module and checks a reshaped function
+is refused. `tests/web.sh` builds the front-end both ways and checks the
+server hands it out.
 
 ## Measurements
 
@@ -294,6 +327,7 @@ See [eval/RESULTS.md](eval/RESULTS.md).
 | C generation (development and release) | `src/cgen.rs` |
 | Calling `cc`, loading libraries | `src/native.rs` |
 | WebAssembly builds and their Rust bindings | `src/wasm.rs`, `src/wasm_libc.c` |
+| The interpreter embedded in a page | `src/embed.rs` |
 | Rust glue generation and Cargo | `src/rust.rs` |
 | Runtime, shared by all ways of running | `src/rt.c` |
 
