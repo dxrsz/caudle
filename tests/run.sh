@@ -61,6 +61,15 @@ echo 4 > "$W/gc.in"
 export TERN_GC_STRESS=3
 check gc "$W/gc.in" "$W/want" "collecting constantly changes nothing, in any mode"
 unset TERN_GC_STRESS
+
+# Results and small enum values, which a release build keeps out of the heap:
+# the same in every mode, and with the collector running constantly.
+load unboxed
+{ cat tests/unboxed.out; echo "exit 0"; } > "$W/want"
+check unboxed /dev/null "$W/want" "results and enum values held out of the heap"
+export TERN_GC_STRESS=1
+check unboxed /dev/null "$W/want" "and with a collection at every allocation"
+unset TERN_GC_STRESS
 peak=$(echo 5000 | TERN_GC_STATS=1 "$W/gc.db/prog" 2>&1 > /dev/null | sed -n 's/.*peak \([0-9]*\) KB.*/\1/p')
 [ -n "$peak" ] && [ "$peak" -lt 150000 ] && echo "ok   a program that allocates 700 MB peaks at $((peak / 1024)) MB" || { echo "FAIL memory is not being freed (peak ${peak:-?} KB)"; fail=1; }
 

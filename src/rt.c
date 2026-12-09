@@ -565,6 +565,59 @@ API int64_t tr_mod(int64_t a, int64_t b) {
 
 API int64_t tr_alloc(int64_t words) { return (int64_t)tr_mem((size_t)words * 8); }
 
+#ifdef TR_STATIC
+/* A release build keeps a result, and a value of an enum whose variants have
+ * at most one field, out of the heap while it is in a local, a parameter or
+ * a function's result. These are those forms, and the conversions to and
+ * from the block that such a value is when stored in something else.
+ *
+ * tr_res: `e` is 0 for ok, and `v` is the value or the error's message.
+ * tr_en: the variant, its field, and the block this was read from if any, so
+ * that storing it again does not make another.
+ * tr_res2: a result of such an enum; an error's message is in `v.v`.
+ *
+ * A variant with no field is one shared block (tr_unit), in any build. */
+typedef struct { int64_t e, v; } tr_res;
+typedef struct { int64_t e, v, w; } tr_en;
+typedef struct { int64_t e; tr_en v; } tr_res2;
+static const int64_t tr_unit[64][2] = { { 0, 0 }, { 1, 0 }, { 2, 0 }, { 3, 0 }, { 4, 0 }, { 5, 0 }, { 6, 0 }, { 7, 0 }, { 8, 0 }, { 9, 0 }, { 10, 0 }, { 11, 0 }, { 12, 0 }, { 13, 0 }, { 14, 0 }, { 15, 0 }, { 16, 0 }, { 17, 0 }, { 18, 0 }, { 19, 0 }, { 20, 0 }, { 21, 0 }, { 22, 0 }, { 23, 0 }, { 24, 0 }, { 25, 0 }, { 26, 0 }, { 27, 0 }, { 28, 0 }, { 29, 0 }, { 30, 0 }, { 31, 0 }, { 32, 0 }, { 33, 0 }, { 34, 0 }, { 35, 0 }, { 36, 0 }, { 37, 0 }, { 38, 0 }, { 39, 0 }, { 40, 0 }, { 41, 0 }, { 42, 0 }, { 43, 0 }, { 44, 0 }, { 45, 0 }, { 46, 0 }, { 47, 0 }, { 48, 0 }, { 49, 0 }, { 50, 0 }, { 51, 0 }, { 52, 0 }, { 53, 0 }, { 54, 0 }, { 55, 0 }, { 56, 0 }, { 57, 0 }, { 58, 0 }, { 59, 0 }, { 60, 0 }, { 61, 0 }, { 62, 0 }, { 63, 0 } };
+
+static inline int64_t tr_res_box(tr_res r) {
+  int64_t *p = (int64_t *)tr_alloc(2);
+  p[0] = r.e;
+  p[1] = r.v;
+  return (int64_t)p;
+}
+static inline tr_res tr_res_un(int64_t w) {
+  int64_t *p = (int64_t *)w;
+  return (tr_res){ p[0], p[1] };
+}
+static inline int64_t tr_en_box(tr_en x, uint64_t unit) {
+  if (x.w) return x.w;
+  if ((unit >> x.e) & 1) return (int64_t)&tr_unit[x.e];
+  int64_t *p = (int64_t *)tr_alloc(2);
+  p[0] = x.e;
+  p[1] = x.v;
+  return (int64_t)p;
+}
+static inline tr_en tr_en_un(int64_t w) {
+  int64_t *p = (int64_t *)w;
+  return (tr_en){ p[0], p[1], w };
+}
+static inline int64_t tr_res2_box(tr_res2 r, uint64_t unit) {
+  int64_t inner = r.e ? r.v.v : tr_en_box(r.v, unit);
+  int64_t *p = (int64_t *)tr_alloc(2);
+  p[0] = r.e;
+  p[1] = inner;
+  return (int64_t)p;
+}
+static inline tr_res2 tr_res2_un(int64_t w) {
+  int64_t *p = (int64_t *)w;
+  if (p[0]) return (tr_res2){ p[0], { 0, p[1], 0 } };
+  return (tr_res2){ 0, tr_en_un(p[1]) };
+}
+#endif
+
 API int64_t tr_list_new(int64_t cap) {
   tr_list *l = tr_mem(sizeof(tr_list));
   l->len = 0;

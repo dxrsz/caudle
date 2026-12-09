@@ -554,3 +554,23 @@ million container allocations where the Rust program makes 6.1 million, a
 third of them copying rows. This is a cost model on the real program, not
 an implementation, and does not count copies that value semantics would add
 or remove.
+
+**After keeping results and small enum values out of the heap.** A release
+build now holds a `result`, and a value of an enum whose variants have at
+most one field, as a small C struct while it is in a local, a parameter or
+a function's result, and makes a block for it only when it is stored in
+something else. On the same script, with the program unchanged:
+
+| | Before | After |
+|---|---|---|
+| Blocks allocated | 29.8 million | 22.0 million |
+| Bytes allocated | 1,986 MB | 1,640 MB |
+| Live blocks at the end | 2.34 million | 1.60 million |
+| Time | 2.00 s | 1.69 s |
+| Time with memory management at no cost | 0.61 s | 0.49 s |
+
+Before it, 7.0 million of the blocks were `ok(...)` results and 2.8 million
+were `Value`s. The finished Quiver and Depot give the same output as before
+on every hidden example (55 of 55, and 71 of 72 with the one difference the
+program's own), also with a collection forced at every 13th allocation.
+

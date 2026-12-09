@@ -1,0 +1,26 @@
+[nil, 't0', 1, 2, 't3', 4, 5, 't6', <7>, 8]
+<7> nil 10
+<7> / err too big: 500
+nil / ok 9
+<7> ok 't9'
+ok 3; err not a number: 't3'; err too big: 200
+ok [5, 5]
+err inner too big: 101
+<7> 14
+zero
+up -> left
+left -> down
+cannot turn from down
+none 5 <nil>
+'many' err too big: 1000
+ok 't6'; err too big: 600
+['t0', 't3', 't6', 1, 2, 4, 5, 8, <7>, nil]
+ok <<<4>>> 0
+52020
+err not a number: 't0'
+ok 50
+err not a number: 't48'
+ok 48
+ok 47
+err not a number: 't45'
+ok 45

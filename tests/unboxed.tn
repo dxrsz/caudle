@@ -1,0 +1,210 @@
+// Values a release build keeps out of the heap: results, and values of an
+// enum whose variants have at most one field. Every way one moves between a
+// local, a parameter, a result and a list, map, struct, tuple or another value.
+enum V {
+  Nil,
+  I(n: int),
+  T(t: text),
+  L(items: list[V]),
+  Wrap(inner: V),
+}
+
+enum Dir { Up, Down, Left }
+
+enum Wide { None, Two(a: int, b: int), One(v: V) }
+
+struct Cell { name: text, value: V, last: result[V] }
+
+context depth: int = 0
+
+fn show(v: V) -> text {
+  match v {
+    Nil { return "nil" }
+    I(n) { return str(n) }
+    T(t) { return "'" + t + "'" }
+    L(items) {
+      var parts: list[text] = []
+      for x in items { push(parts, show(x)) }
+      return "[" + join(parts, ", ") + "]"
+    }
+    Wrap(inner) { return "<" + show(inner) + ">" }
+  }
+  return "?"
+}
+
+fn show_r(r: result[V]) -> text {
+  match r {
+    ok(v) { return "ok " + show(v) }
+    err(m) { return "err " + m }
+  }
+  return "?"
+}
+
+fn make(n: int) -> V {
+  if n < 0 { return V.Nil }
+  if n % 3 == 0 { return V.T("t" + str(n)) }
+  if n % 7 == 0 { return V.Wrap(V.I(n)) }
+  return V.I(n)
+}
+
+fn checked(n: int) -> result[V] {
+  if n > 100 { return err("too big: " + str(n)) }
+  return ok(make(n))
+}
+
+fn number(v: V) -> result[int] {
+  match v {
+    I(n) { return ok(n) }
+    Wrap(inner) { return number(inner) }
+    else { return err("not a number: " + show(v)) }
+  }
+  return ok(0)
+}
+
+fn sum(a: int, b: int) -> result[V] {
+  let x = number(checked(a)?)?
+  let y = number(checked(b)?)?
+  return ok(V.I(x + y))
+}
+
+fn twice(r: result[V]) -> result[result[V]] {
+  match r {
+    ok(v) { return ok(ok(V.L([v, v]))) }
+    err(m) { return ok(err("inner " + m)) }
+  }
+  return err("never")
+}
+
+fn pair(n: int) -> result[(V, int)] {
+  if n == 0 { return err("zero") }
+  return ok((make(n), n * 2))
+}
+
+fn turn(d: Dir) -> result[Dir] {
+  match d {
+    Up { return ok(Dir.Left) }
+    Left { return ok(Dir.Down) }
+    Down { return err("cannot turn from down") }
+  }
+  return err("?")
+}
+
+fn dir_name(d: Dir) -> text {
+  match d {
+    Up { return "up" }
+    Down { return "down" }
+    Left { return "left" }
+  }
+  return "?"
+}
+
+fn wide(w: Wide) -> text {
+  match w {
+    None { return "none" }
+    Two(a, b) { return str(a + b) }
+    One(v) { return show(v) }
+  }
+  return "?"
+}
+
+fn deeper(n: int) -> result[V] {
+  with depth = depth + 1 {
+    if n == 0 { return ok(V.I(depth)) }
+    let v = deeper(n - 1)?
+    return ok(V.Wrap(v))
+  }
+  return err("never")
+}
+
+fn smaller(a: V, b: V) -> bool {
+  return show(a) < show(b)
+}
+
+fn through(f: fn(int) -> result[V], n: int) -> text {
+  return show_r(f(n))
+}
+
+fn keep(v: V) -> V { return v }
+
+fn main() {
+  // In and out of a list, a map, a struct and a tuple.
+  var xs: list[V] = []
+  for i in 0..10 { push(xs, make(i - 1)) }
+  print(show(V.L(xs)))
+  let seen: map[text, V] = {}
+  for x in xs { seen[show(x)] = keep(x) }
+  print(show(seen["<7>"]) + " " + show(seen["nil"]) + " " + str(len(seen)))
+  let c = Cell { name: "c", value: xs[8], last: checked(500) }
+  print(show(c.value) + " / " + show_r(c.last))
+  c.value = V.Nil
+  c.last = sum(4, 5)
+  print(show(c.value) + " / " + show_r(c.last))
+  let (v, r) = (make(7), checked(9))
+  print(show(v) + " " + show_r(r))
+
+  // Results of results, of tuples and of an enum with no fields.
+  print(show_r(sum(1, 2)) + "; " + show_r(sum(1, 3)) + "; " + show_r(sum(1, 200)))
+  match twice(checked(5)) {
+    ok(inner) { print(show_r(inner)) }
+    err(m) { print(m) }
+  }
+  match twice(checked(101)) {
+    ok(inner) { print(show_r(inner)) }
+    err(m) { print(m) }
+  }
+  match pair(7) {
+    ok(p) {
+      let (pv, pn) = p
+      print(show(pv) + " " + str(pn))
+    }
+    err(m) { print(m) }
+  }
+  match pair(0) {
+    ok(_) { print("?") }
+    err(m) { print(m) }
+  }
+  var d = Dir.Up
+  var going = true
+  while going {
+    match turn(d) {
+      ok(next) {
+        print(dir_name(d) + " -> " + dir_name(next))
+        d = next
+      }
+      err(m) {
+        print(m)
+        going = false
+      }
+    }
+  }
+  print(wide(Wide.None) + " " + wide(Wide.Two(2, 3)) + " " + wide(Wide.One(V.Wrap(V.Nil))))
+
+  // As a value chosen by `if`, through a function value, sorted, and with a
+  // context set while an error leaves.
+  let chosen = if len(xs) > 3 { V.T("many") } else { V.Nil }
+  let tried = if len(xs) > 30 { checked(1) } else { checked(1000) }
+  print(show(chosen) + " " + show_r(tried))
+  print(through(checked, 6) + "; " + through(checked, 600))
+  sort_by(xs, smaller)
+  print(show(V.L(xs)))
+  print(show_r(deeper(3)) + " " + str(depth))
+
+  // Enough of them that the collector runs while they are held.
+  var total = 0
+  var held: list[result[V]] = []
+  for i in 0..3000 {
+    let s = sum(i % 50, 1)
+    match s {
+      ok(got) {
+        match got {
+          I(n) { total += n }
+          else {}
+        }
+      }
+      err(_) { total += 1 }
+    }
+    if i % 499 == 0 { push(held, s) }
+  }
+  print(total)
+  for h in held { print(show_r(h)) }
+}

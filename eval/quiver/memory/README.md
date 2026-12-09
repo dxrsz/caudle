@@ -36,3 +36,7 @@ Inline structs are modelled as free.
 
 Build each with the flags `tern build` uses, linking the Rust glue library
 from `tern.db/cache/` (Quiver has two `rust fn`s).
+
+These numbers are from before release builds kept results and small enum
+values out of the heap; see `../../RESULTS.md` for the figures after.
+
