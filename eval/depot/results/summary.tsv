@@ -1,0 +1,4 @@
+developer	tickets	seconds	tokens	tool_calls	lines	new_work_pass	earlier_still_passing
+python (reference)	72	3659	665921	280	11183	-	-
+tern	72	3977	772280	338	11778	69/72	2500/2556
+rust	72	5617	857889	383	14810	71/72	2503/2556

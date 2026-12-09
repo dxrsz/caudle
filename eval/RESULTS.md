@@ -419,3 +419,65 @@ current binary and reference.
 | amend | 8/8 | 82,731 | 6 | 51.8 | 82,448 / 8 / 45.4 |
 
 Every first write was accepted. No worse than before, and no better.
+
+## Depot: a product built over 72 tickets
+
+Everything above is one task at a time. This is a job: 72 ordered feature
+tickets for one back-office product, each revealed when the one before is
+closed, worked by a single Opus 5.5 agent per language until none remain.
+See `eval/depot/`. The Python developer went first and its program became
+the reference; the Rust and Tern developers got each ticket with the
+reference's exact output for the ticket's example, and were graded on hidden
+variants of every example with the program as it stood at each ticket.
+
+| | Python (reference) | Tern | Rust |
+|---|---|---|---|
+| Tickets closed | 72 | 72 | 72 |
+| Time | 61 min | 66 min | 94 min |
+| Tokens | 665,921 | 772,280 | 857,889 |
+| Tool calls | 280 | 338 | 383 |
+| Lines at the end | 11,183 | 11,778 | 14,810 |
+| New work passing its hidden variant | n/a | 69 of 72 | 71 of 72 |
+| Earlier variants still passing, over all 72 stages | n/a | 2,500 of 2,556 | 2,503 of 2,556 |
+
+Time by quarter of the queue, in seconds:
+
+| Tickets | Python | Tern | Rust |
+|---|---|---|---|
+| 1 to 18 | 599 | 609 | 748 |
+| 19 to 36 | 927 | 1,194 | 1,457 |
+| 37 to 54 | 926 | 1,038 | 1,381 |
+| 55 to 72 | 1,207 | 1,136 | 2,031 |
+
+- **This is the first comparison Tern wins.** It finished in 70% of Rust's
+  time with 10% fewer tokens and 12% fewer tool calls, at the same
+  correctness: both ended with 70 of 71 earlier variants passing, and the
+  one both fail is the same (the variant of ticket 19 reaches a case its
+  example did not).
+- **The gap grew as the program did.** Tern was 19% quicker than Rust over
+  the first quarter and 44% quicker over the last, where it was also quicker
+  than Python. That is the shape the design predicts: a write that is
+  checked and runnable at once, against a build that takes longer as the
+  crate grows. It is one run per language, so the size of the gap is not
+  established, only that it was there and widening.
+- **Tern's three failures on new work** were two tickets closed while still
+  failing (the developer said so for one) and the shared ticket 19 case.
+  Rust's one was ticket 19.
+- **Both reached for ambient state.** Tern used contexts for the rounding
+  mode, date format, current user and replay mode; Rust used thread-locals
+  for the rounding mode, date format and output mode. Both implemented undo
+  by replaying the audit log.
+- **Neither reached 25,000 lines**, which was the aim; the models write more
+  compactly than estimated.
+
+What the Tern developer found wrong with the toolkit, all since fixed:
+a definition named like a built-in silently replacing it within a scope (now
+announced, and explained when a call hits it by mistake); `text` refused as
+a variable name; `?` only at the end of a statement (now anywhere); adding a
+struct field meant resubmitting every literal (`tern add-field`); most of the
+20,000-order script's time going to the collector (a third faster since);
+and a corrupted compiled cache, which was not reproduced but led to finding
+that reads were not consistent with concurrent writes and that
+`tern show x | tern put` could deadlock.
+
+Data: `eval/depot/results/`.

@@ -437,7 +437,15 @@ seconds against Rust's 36 with a thread-local and 52 passing the argument).
 That leaves Tern level with Rust on this task apart from reading the
 reference, about 16,000 tokens and 14 seconds, which is the cost of a
 language the model was not trained on. Nothing measured shows the database
-beating files. All of it is in [eval/RESULTS.md](eval/RESULTS.md).
+beating files on a single change.
+
+Over a whole job it did better. One agent per language built the same
+product, [Depot](eval/depot/README.md), through 72 ordered feature tickets,
+ending near 12,000 lines. Tern took 66 minutes, Rust 94 and Python 61, with
+Tern and Rust equally correct on hidden tests, and the gap between them
+widened as the program grew: 19% over the first quarter of the tickets, 44%
+over the last. One run each. All of it is in
+[eval/RESULTS.md](eval/RESULTS.md).
 
 ## How it works
 
