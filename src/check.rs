@@ -190,6 +190,7 @@ struct Ck<'a> {
     ret: Ty,
     deps: BTreeSet<String>,
     loops: usize,
+    in_test: bool,
     errors: Vec<String>,
     /// Set when the statement being checked reads a binding whose own
     /// definition failed; errors in such a statement are consequences, not news.
@@ -223,7 +224,8 @@ impl Env {
                 self.structs.insert(name.clone(), (id, Vec::new()));
                 self.opaque.insert(name);
             }
-            ItemKind::Crate(_) => {}
+            // Nothing can call a test, so it has no entry.
+            ItemKind::Crate(_) | ItemKind::Test(_) => {}
             ItemKind::Context { ty, default } => {
                 self.contexts.insert(name, (id, ty.clone(), default.clone()));
             }
@@ -259,6 +261,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         ret: Ty::Unit,
         deps: BTreeSet::new(),
         loops: 0,
+        in_test: false,
         errors: Vec::new(),
         touched: std::cell::Cell::new(false),
     };
@@ -296,6 +299,19 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                     item.name, f.ret
                 ));
             }
+            if !ck.errors.is_empty() {
+                return Err(ck.errors.join("\n"));
+            }
+            f.nlocals = ck.n;
+        }
+        ItemKind::Test(f) => {
+            if upper {
+                return e(line, format!("test names start with a lowercase letter: `{}`", item.name));
+            }
+            ck.in_test = true;
+            ck.ret = Ty::Unit;
+            ck.scopes.push(Vec::new());
+            ck.stmts(&mut f.body)?;
             if !ck.errors.is_empty() {
                 return Err(ck.errors.join("\n"));
             }
@@ -547,6 +563,12 @@ impl<'a> Ck<'a> {
                 self.want(c, &Ty::Bool, "an `if` condition")?;
                 self.block(t)?;
                 self.block(f)?;
+            }
+            SK::Expect(c) => {
+                if !self.in_test {
+                    return e(line, "`expect` belongs in a test (`test name { ... }`); in a function, use `if` and `fault`".into());
+                }
+                self.want(c, &Ty::Bool, "what `expect` checks")?;
             }
             SK::With { name, id, value, body } => {
                 let Some((cid, ty, _)) = self.env.contexts.get(name.as_str()) else {

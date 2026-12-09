@@ -186,7 +186,7 @@ impl Db {
             let own = parts.next().ok_or_else(bad)?.to_string();
             let deps = parts.next().ok_or_else(bad)?.split_whitespace().map(|s| s.to_string()).collect();
             let sig = parts.next().ok_or_else(bad)?;
-            let src = if sig.starts_with("fn ") || sig.starts_with("rust fn ") { format!("{sig} {{}}") } else { sig.to_string() };
+            let src = if sig.starts_with("fn ") || sig.starts_with("rust fn ") || sig.starts_with("test ") { format!("{sig} {{}}") } else { sig.to_string() };
             let item = parse_items(&src).ok().and_then(|mut v| v.pop()).ok_or_else(bad)?;
             self.names.insert(item.name.clone(), id);
             self.defs.insert(id, Def { id, item, deps, own, loaded: false, resolved: false });
@@ -717,7 +717,7 @@ pub fn lookup(all: &std::collections::HashSet<String>, scope: &str, name: &str) 
 
 /// The parameters and variables of a function; nothing for other kinds.
 pub fn locals_of(item: &Item) -> Vec<String> {
-    let ItemKind::Fn(f) = &item.kind else { return Vec::new() };
+    let (ItemKind::Fn(f) | ItemKind::Test(f)) = &item.kind else { return Vec::new() };
     let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     local_names(&f.body, &mut locals);
     locals.into_iter().map(|s| s.to_string()).collect()
@@ -877,6 +877,7 @@ fn rename_block(body: &mut [Stmt], map: Map, values: bool) {
             }
             SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, map, values),
             SK::LetTuple { init, .. } => rename_expr(init, map, values),
+            SK::Expect(c) => rename_expr(c, map, values),
             SK::With { name, value, body, .. } => {
                 if let Some(to) = map(name) {
                     *name = to;
@@ -900,7 +901,7 @@ pub fn map_names(item: &mut Item, f: Map, own: bool, skip: Option<&str>) {
         }
     }
     match &mut item.kind {
-        ItemKind::Fn(func) => {
+        ItemKind::Fn(func) | ItemKind::Test(func) => {
             func.params.iter_mut().for_each(|p| rename_ty(&mut p.ty, f));
             rename_ty(&mut func.ret, f);
             let mut locals: Vec<&str> = func.params.iter().map(|p| p.name.as_str()).collect();

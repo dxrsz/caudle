@@ -217,6 +217,53 @@ printf 'context rounding: text = "x"\n' | ct put 2>&1 | grep -q 'error in fn `pe
 ct rm rounding 2>&1 | grep -q 'still used by'; reg $? "a context in use cannot be removed"
 ct find --reaches rounding | grep -q 'fn pricing::fee'; reg $? "find --reaches a context lists everything that depends on it"
 
+# Tests are definitions; a write reruns only those it could affect.
+XD="$W/tests.db"; xt() { "$T" --db "$XD" "$@"; }
+cat > "$W/tests.tn" <<'XEOF'
+struct Order { qty: int, price: int }
+context rounding: int = 0
+fn percent(total: int, p: int) -> int {
+  if rounding == 1 { return (total * p + 50) / 100 }
+  return total * p / 100
+}
+fn fee(total: int) -> int {
+  return 5 + percent(total, 3)
+}
+fn label(o: Order) -> text {
+  if o.qty > 100 { return "bulk " + str(o.qty) }
+  return "x" + str(o.qty)
+}
+fn total(o: Order) -> int {
+  return o.qty * o.price
+}
+fn main() {
+  print(fee(100))
+}
+test percent_rounds { expect percent(150, 3) == 4 }
+test fee_adds_five { expect fee(150) == 9 }
+test label_small {
+  let o = Order { qty: 3, price: 2 }
+  expect label(o) == "x3"
+  expect total(o) == 6
+}
+test off_the_end {
+  let xs = [1, 2]
+  expect xs[5] == 0
+}
+test wrong { expect label(Order { qty: 200, price: 1 }) == "bulk" }
+XEOF
+xt put "$W/tests.tn" > "$W/o"; grep -q 'tests: 0 unaffected, 5 rerun in .* ms: 3 pass, 2 FAIL' "$W/o" && grep -q 'FAIL off_the_end: list index 5 is out of range' "$W/o" && grep -q 'left:  "bulk 200"' "$W/o"; reg $? "a write runs new tests and reports failures with both sides of the comparison"
+printf 'fn total(o: Order) -> int {\n  return o.qty * o.price + 0\n}\n' | xt put | grep -q 'tests: 4 unaffected, 1 rerun in .* ms: 1 pass'; reg $? "a change reruns only the test that ran the changed function"
+printf 'fn label(o: Order) -> text {\n  if o.qty > 100 { return "bulk" }\n  return "x" + str(o.qty)\n}\n' | xt put > "$W/o"; grep -q 'tests: 3 unaffected, 2 rerun in .* ms: 2 pass' "$W/o" && grep -q 'still failing off_the_end' "$W/o"; reg $? "a fix turns a failing test green and names what still fails"
+printf 'fn main() {\n  print(fee(200))\n}\n' | xt put | grep -q 'tests: 5 unaffected$'; reg $? "a change nothing tests reruns nothing"
+printf 'context rounding: int = 1\n' | xt put | grep -q '2 rerun in .* ms: 0 pass, 2 FAIL'; reg $? "changing a context reruns the tests that read it"
+printf 'context rounding: int = 0\n' | xt put > /dev/null; xt mv percent pct | grep -q 'tests: 5 unaffected'; reg $? "a rename reruns nothing"
+xt test > "$W/o" 2>&1; [ $? = 1 ] && grep -q 'tests are failing' "$W/o"; reg $? "tern test exits non-zero while a test fails"
+xt test --all 2>&1 | grep -q '0 unaffected, 5 rerun'; reg $? "tern test --all reruns everything"
+printf 'fn f() -> int {\n  expect 1 == 1\n  return 1\n}\n' | xt put 2>&1 | grep -q 'belongs in a test'; reg $? "expect outside a test is refused"
+[ "$(xt run --no-warm)" = 11 ] && xt build -o "$W/tprog" > /dev/null && [ "$("$W/tprog")" = 11 ]; reg $? "tests are no part of the program that runs or is built"
+xt show --all | xt put | grep -q 'submitted are the same as stored'; reg $? "tests read back from their shown form"
+
 # Recursion that is too deep is a fault, with earlier output kept, and a
 # release build has the same room as `tern run`.
 printf 'fn deep(n: int) -> int {\n  if n == 0 { return 0 }\n  let below = deep(n - 1)\n  return below + 1\n}\nfn main() {\n  print("before")\n  print(deep(parse_int(input()[0])))\n}\n' | t put > /dev/null

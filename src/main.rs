@@ -1,4 +1,4 @@
-use tern::{cgen, check, db, interp, native, print, refactor, rust, syntax, wasm};
+use tern::{cgen, check, db, interp, native, print, refactor, rust, syntax, tests, wasm};
 
 use db::Db;
 use std::collections::HashMap;
@@ -64,6 +64,10 @@ run
                       rewritten after every put, rm and mv; an interpreted page
                       loads it and picks up changes (--remove FILE; no
                       arguments lists them)
+  test [NAME|SCOPE...] [--all]
+                      run the tests whose results could have changed since
+                      they last ran (every write does this too, for up to a
+                      few seconds); --all reruns every one
   status              how many functions have current compiled code
 
 help
@@ -280,6 +284,217 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
         );
     }
     Ok(())
+}
+
+extern "C" {
+    fn fork() -> i32;
+    fn pipe(fds: *mut i32) -> i32;
+    fn dup2(from: i32, to: i32) -> i32;
+    fn close(fd: i32) -> i32;
+    fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn _exit(code: i32) -> !;
+    fn alarm(seconds: u32) -> u32;
+}
+
+unsafe fn read_all(fd: i32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = read(fd, buf.as_mut_ptr(), buf.len());
+        if n <= 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+    }
+    close(fd);
+    out
+}
+
+/// How long one test may run.
+const TEST_SECONDS: u32 = 20;
+
+/// Runs tests, each in a process of its own so that a fault, a failed
+/// `expect` or a loop that never ends stops that test and nothing else. They
+/// are interpreted, which is what lets the definitions each one calls be
+/// recorded. `budget` stops starting new tests once that long has passed.
+/// Returns, per test run: whether it passed, the time, what it printed, and
+/// the definitions it called.
+fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) -> R<Vec<(usize, bool, u64, String, Vec<usize>)>> {
+    let start = Instant::now();
+    let rt_lib = native::open(&native::ensure_runtime(&db.dir.join("cache"))?, true)?;
+    let slots = db.defs.keys().next_back().map_or(0, |m| m + 1);
+    let mut native_fns: Vec<*mut c_void> = vec![std::ptr::null_mut(); slots];
+    if let Some(glue) = rust::generate(db)? {
+        rust::ensure(db, &glue)?;
+        let lib = native::open(&rust::shared_path(db, &glue), false)?;
+        for id in &glue.fns {
+            native_fns[*id] = native::sym(lib, &format!("tn_f{id}"))?;
+        }
+    }
+    let mut reach = std::collections::BTreeSet::new();
+    for t in which {
+        reach.extend(tests::closure(db, *t));
+    }
+    let code: Vec<usize> = reach.iter().copied().filter(|id| matches!(db.defs[id].item.kind, ItemKind::Fn(_) | ItemKind::Test(_))).collect();
+    db.resolve(&code)?;
+    let mut fns: Vec<Option<(&FnDef, u32)>> = vec![None; slots];
+    for id in &code {
+        if let ItemKind::Fn(f) | ItemKind::Test(f) = &db.defs[id].item.kind {
+            fns[*id] = Some((f, db.defs[id].item.line));
+        }
+    }
+    let mut names = vec![String::new(); slots];
+    for d in db.defs.values() {
+        names[d.id] = d.item.name.clone();
+    }
+    let place = (db.dir.clone(), names);
+    let mut rt = Vec::new();
+    for (name, _) in check::RT {
+        rt.push(native::sym(rt_lib, &format!("tr_{name}"))?);
+    }
+    let at = native::sym(rt_lib, "tr_at")? as *mut i64;
+    let marker = 0u8;
+    let stack_floor = if cfg!(target_os = "macos") { (&marker as *const u8 as usize).saturating_sub(480 << 20) } else { 0 };
+    let machine = interp::Machine {
+        fns,
+        native: native_fns,
+        rt,
+        at,
+        push: check::rt_id("push"),
+        list_len: check::rt_id("list_len"),
+        map_set: check::rt_id("map_set"),
+        sort_by: check::rt_id("sort_by"),
+        fault: check::rt_id("fault"),
+        free: check::rt_id("free"),
+        pin: check::rt_id("gc_pin"),
+        ctx: check::rt_id("ctx_push"),
+        literal: |_| {},
+        stack_floor,
+        max_depth: 0,
+        depth: std::cell::Cell::new(0),
+    };
+    let mut cover = vec![0u8; slots];
+    let mut out = Vec::new();
+    unsafe {
+        *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
+        *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
+        *(native::sym(rt_lib, "tr_where")? as *mut usize) = where_hook as *const () as usize;
+        PLACE = &place;
+        interp::MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
+        for t in which {
+            if budget.is_some_and(|b| start.elapsed() > b) {
+                break;
+            }
+            let began = Instant::now();
+            let (mut text, mut seen) = ([0i32; 2], [0i32; 2]);
+            if pipe(text.as_mut_ptr()) != 0 || pipe(seen.as_mut_ptr()) != 0 {
+                return Err("cannot run tests: no pipes".into());
+            }
+            native::flush_c_stdout();
+            let pid = fork();
+            if pid < 0 {
+                return Err("cannot run tests: fork failed".into());
+            }
+            if pid == 0 {
+                // The test. What it prints, and any fault, go to the parent.
+                close(text[0]);
+                close(seen[0]);
+                dup2(text[1], 1);
+                dup2(text[1], 2);
+                close(text[1]);
+                close(0);
+                // During a write, a test gets what is left of the few seconds
+                // the write allows; `tern test` gives each its full time.
+                let left = budget.map_or(TEST_SECONDS, |b| (b.saturating_sub(start.elapsed()).as_secs() as u32 + 1).min(TEST_SECONDS));
+                alarm(left);
+                interp::COVER = cover.as_mut_ptr();
+                interp::COVER_LEN = cover.len();
+                machine.call(*t, &[]);
+                native::flush_c_stdout();
+                close(1);
+                close(2);
+                write(seen[1], cover.as_ptr(), cover.len());
+                _exit(0);
+            }
+            close(text[1]);
+            close(seen[1]);
+            let printed = String::from_utf8_lossy(&read_all(text[0])).into_owned();
+            let called = read_all(seen[0]);
+            let mut status = 0i32;
+            waitpid(pid, &mut status, 0);
+            let pass = status == 0;
+            let mut msg = printed.trim_end().to_string();
+            if status & 0x7f == 14 {
+                if budget.is_some() {
+                    // Out of time for now, not failed: left pending.
+                    break;
+                }
+                msg = format!("{msg}\nran for more than {TEST_SECONDS} seconds and was stopped").trim().to_string();
+            } else if !pass && msg.is_empty() {
+                msg = "stopped without saying why".into();
+            }
+            let executed = if pass { called.iter().enumerate().filter(|(_, b)| **b != 0).map(|(i, _)| i).collect() } else { Vec::new() };
+            out.push((*t, pass, began.elapsed().as_millis() as u64, msg, executed));
+        }
+        interp::MACHINE = std::ptr::null();
+    }
+    Ok(out)
+}
+
+/// Brings test results up to date and reports. Reruns only tests whose
+/// result could have changed; with `all`, every one. Returns whether any
+/// test is failing.
+fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time::Duration>, quiet_if_none: bool) -> R<bool> {
+    let mut ids: Vec<usize> = db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Test(_))).map(|d| d.id).collect();
+    if !only.is_empty() {
+        let wanted = expand(db, only)?;
+        ids.retain(|id| wanted.contains(&db.defs[id].item.name));
+    }
+    if ids.is_empty() {
+        if !quiet_if_none {
+            println!("no tests{}; a test is written `test name {{ expect ... }}`", if only.is_empty() { "" } else { " there" });
+        }
+        return Ok(false);
+    }
+    let mut recs = tests::load(&db.dir);
+    recs.retain(|id, _| db.defs.get(id).is_some_and(|d| matches!(d.item.kind, ItemKind::Test(_))));
+    let stale: Vec<usize> = ids.iter().copied().filter(|id| all || !recs.get(id).is_some_and(|r| tests::current(db, *id, r))).collect();
+    let ran = if stale.is_empty() { Vec::new() } else { run_tests(db, &stale, budget)? };
+    for (id, pass, ms, msg, executed) in &ran {
+        let rec = tests::Rec { key: String::new(), pass: *pass, ms: *ms, executed: executed.clone(), msg: msg.clone() };
+        let key = tests::key(db, &tests::basis(db, *id, Some(&rec))).unwrap_or_default();
+        recs.insert(*id, tests::Rec { key, ..rec });
+    }
+    tests::save(&db.dir, &recs);
+    let ran_ids: Vec<usize> = ran.iter().map(|r| r.0).collect();
+    let pending = stale.len() - ran.len();
+    let passed = ran.iter().filter(|r| r.1).count();
+    let failing: Vec<usize> = ids.iter().copied().filter(|id| !stale.contains(id) || ran_ids.contains(id)).filter(|id| recs.get(id).is_some_and(|r| !r.pass)).collect();
+    let unaffected = ids.len() - stale.len();
+    let mut line = format!("tests: {unaffected} unaffected");
+    if !ran.is_empty() {
+        let ms: u64 = ran.iter().map(|r| r.2).sum();
+        line.push_str(&format!(", {} rerun in {ms} ms: {passed} pass", ran.len()));
+        if ran.len() > passed {
+            line.push_str(&format!(", {} FAIL", ran.len() - passed));
+        }
+    }
+    if pending > 0 {
+        line.push_str(&format!(", {pending} pending (run `tern test` to finish them)"));
+    }
+    println!("{line}");
+    for id in &failing {
+        let r = &recs[id];
+        let again = if ran_ids.contains(id) { "FAIL" } else { "still failing" };
+        let mut lines = r.msg.lines();
+        println!("  {again} {}: {}", db.defs[id].item.name, lines.next().unwrap_or("").trim_start_matches("fault: "));
+        for l in lines.take(6) {
+            println!("    {}", l.trim_end());
+        }
+    }
+    Ok(!failing.is_empty())
 }
 
 fn build(db: &mut Db, out: &Path) -> R<()> {
@@ -725,10 +940,16 @@ fn real_main() -> R<()> {
             return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats and --mix 0|1"));
         }
     }
-    let mut db = Db::open(&dir, matches!(cmd.as_str(), "put" | "rm" | "mv" | "reindex" | "bundle"))?;
+    let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "replace");
+    let mut db = Db::open(&dir, writes || matches!(cmd.as_str(), "reindex" | "bundle" | "test"))?;
     let mut result = command(&mut db, &cmd, rest);
-    if result.is_ok() && matches!(cmd.as_str(), "put" | "rm" | "mv") {
+    if result.is_ok() && writes && !rest.iter().any(|a| a == "--dry-run") {
         result = refresh_bundles(&mut db, false);
+        // Every write ends by saying where the tests now stand: those the
+        // change could affect are rerun, for a few seconds at most.
+        if result.is_ok() {
+            result = test_report(&mut db, &[], false, Some(std::time::Duration::from_secs(3)), true).map(|_| ());
+        }
     }
     log(&dir, &args, result.as_ref().err().map_or("ok", |e| e.as_str()));
     result
@@ -822,6 +1043,13 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "index" => index(db, rest)?,
+        "test" => {
+            let all = has("--all");
+            let names: Vec<String> = rest.iter().filter(|a| *a != "--all").cloned().collect();
+            if test_report(db, &names, all, None, false)? {
+                return Err("tests are failing".into());
+            }
+        }
         "add-param" => add_param(db, rest)?,
         "replace" => replace(db, rest)?,
         "find" => find(db, rest)?,

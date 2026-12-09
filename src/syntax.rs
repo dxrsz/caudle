@@ -151,6 +151,8 @@ pub enum SK {
     Break,
     Continue,
     Expr(Expr),
+    /// `expect condition`, in a test: the test fails here if it is false.
+    Expect(Expr),
     /// `with name = value { ... }`: the context has that value for
     /// everything the body does and calls, and its old value afterwards.
     With { name: String, id: usize, value: Expr, body: Vec<Stmt> },
@@ -193,6 +195,9 @@ pub enum ItemKind {
     RustType(String),
     /// A crates.io dependency: the right-hand side of its Cargo.toml line.
     Crate(String),
+    /// A test: a body with no parameters and no result, made of ordinary
+    /// statements and `expect`. Never part of a program that is run or built.
+    Test(FnDef),
     /// A value that code can read without being passed it, set for a stretch
     /// of the program by `with`. The expression is its default, a literal.
     Context { ty: Ty, default: Expr },
@@ -216,6 +221,7 @@ impl Item {
             ItemKind::RustType(_) => "rust type",
             ItemKind::Crate(_) => "crate",
             ItemKind::Context { .. } => "context",
+            ItemKind::Test(_) => "test",
         }
     }
 }
@@ -696,6 +702,14 @@ impl Parser {
             let spec = self.raw("a version, like `crate regex = \"1\"`")?;
             return Ok(Item { name, doc, kind: ItemKind::Crate(spec), line });
         }
+        // `test name { ... }`. `test` is not reserved: it starts a test only
+        // here, where a definition is expected.
+        if self.is_kw("test") && matches!(self.toks.get(self.p + 1), Some((Tok::Ident(_), _))) {
+            self.p += 1;
+            let name = self.def_name("a test name")?;
+            let body = self.block()?;
+            return Ok(Item { name, doc, kind: ItemKind::Test(FnDef { params: Vec::new(), ret: Ty::Unit, body, nlocals: 0 }), line });
+        }
         if self.is_kw("context") {
             self.p += 1;
             let name = self.def_name("a context name")?;
@@ -813,6 +827,11 @@ impl Parser {
                 SK::Let { name, mutable: kw == "var", ty, init, slot: 0 }
             }
             "if" => return self.if_stmt(),
+            // `expect condition`, unless it is an assignment to a variable of that name.
+            "expect" if !matches!(self.toks.get(self.p + 1), Some((Tok::Sym("="), _))) => {
+                self.p += 1;
+                SK::Expect(self.expr()?)
+            }
             // `with name = value { ... }`. `with` is not reserved: it is this
             // statement only when a name and `=` follow.
             "with" if matches!(self.toks.get(self.p + 1), Some((Tok::Ident(_), _))) && matches!(self.toks.get(self.p + 2), Some((Tok::Sym("="), _))) => {

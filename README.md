@@ -131,6 +131,31 @@ money::    (5 definitions)
     fn total(o: Order, r: Rate) -> int
 ```
 
+## Tests that run themselves
+
+A test is a definition in the database: `test name { expect f(2) == 4 }`.
+There is no command to run before knowing where the tests stand, because
+every write ends by reporting it:
+
+```
+$ tern put fix.tn
+ok  fn label(o: Order) -> text (replaced, interface unchanged)
+tests: 3 unaffected, 2 rerun in 0 ms: 2 pass
+```
+
+- When a test passes, the definitions it actually called are recorded. A
+  later write reruns it only if one of those has changed, or a type or
+  context they use. A change to a function a test never ran cannot change
+  its result, so it is not run. This is sound because a Tern program has no
+  state that a definition does not declare; the exception is Rust reached
+  through `rust fn`, for which `tern test --all` exists.
+- A test that failed stopped part-way, so it is rerun when anything it could
+  reach changes.
+- Results are keyed by a hash of what they depend on: undoing a change gives
+  the old results back without running anything.
+- Each test runs in its own process, interpreted, so a fault or an endless
+  loop stops that test only, and nothing is built first.
+
 ## Wide changes: contexts, add-param, replace
 
 Tern has no global variables, which makes a function's signature its whole

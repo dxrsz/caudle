@@ -48,6 +48,9 @@ pub struct Machine<'a> {
 pub static mut MACHINE: *const Machine<'static> = std::ptr::null();
 /// The function `sort_by` is currently ordering with.
 static mut SORT_FN: usize = 0;
+/// While a test runs: one byte per definition id, set when it is called.
+pub static mut COVER: *mut u8 = std::ptr::null_mut();
+pub static mut COVER_LEN: usize = 0;
 /// Locals of a function that fit in its native stack frame.
 #[cfg(not(target_arch = "wasm32"))]
 const SMALL_FRAME: usize = 16;
@@ -98,6 +101,11 @@ unsafe fn call_ptr(p: *mut c_void, a: &[i64]) -> i64 {
 
 impl<'a> Machine<'a> {
     pub fn call(&self, id: usize, args: &[i64]) -> i64 {
+        unsafe {
+            if id < COVER_LEN {
+                *COVER.add(id) = 1;
+            }
+        }
         let native = self.native[id];
         if !native.is_null() {
             return unsafe { call_ptr(native, args) };
@@ -166,6 +174,22 @@ impl<'a> Machine<'a> {
     }
 
     #[inline]
+    /// A value as text, for a failed `expect`: numbers, true/false and text.
+    fn render(&self, e: &Expr, f: &mut [i64]) -> Option<String> {
+        let v = self.eval(e, f);
+        Some(match &e.ty {
+            Ty::Int => v.to_string(),
+            Ty::Bool => (v != 0).to_string(),
+            Ty::Float => format!("{}", f64::from_bits(v as u64)),
+            Ty::Text => unsafe {
+                let len = *(v as *const i64) as usize;
+                let bytes = std::slice::from_raw_parts((v as *const u8).add(8), len);
+                format!("{:?}", String::from_utf8_lossy(bytes))
+            },
+            _ => return None,
+        })
+    }
+
     fn rt(&self, i: usize, args: &[i64]) -> i64 {
         unsafe { call_ptr(self.rt[i], args) }
     }
@@ -217,6 +241,28 @@ impl<'a> Machine<'a> {
                     match self.exec(branch, f, tag) {
                         Flow::Next => {}
                         other => return other,
+                    }
+                }
+                SK::Expect(c) => {
+                    if self.eval(c, f) == 0 {
+                        // Say what the two sides were, where that can be shown.
+                        let mut msg = format!("expect failed: {}", crate::print::short().expr(c, 1));
+                        let sides = match &c.kind {
+                            EK::Bin(_, l, r) => Some((&**l, &**r)),
+                            EK::Call(_, args, _) if args.len() == 2 => Some((&args[0], &args[1])),
+                            EK::Not(inner) => match &inner.kind {
+                                EK::Call(_, args, _) if args.len() == 2 => Some((&args[0], &args[1])),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some((l, r)) = sides {
+                            if let (Some(a), Some(b)) = (self.render(l, f), self.render(r, f)) {
+                                msg.push_str(&format!("\n  left:  {a}\n  right: {b}"));
+                            }
+                        }
+                        let text = self.rt(RT_TEXT_NEW, &[msg.as_ptr() as i64, msg.len() as i64]);
+                        self.rt(self.fault, &[text]);
                     }
                 }
                 SK::With { id, value, body, .. } => {

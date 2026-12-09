@@ -21,6 +21,7 @@ directory is `$TERN_DB`, or `./tern.db`.
 | `tern mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `tern mv OLD:: NEW::` moves a whole scope. |
 | `tern add-param 'NAME: TYPE' FN...` | Give functions a new last parameter and make every caller supply it, through as many levels of callers as it takes. See "Changing many definitions at once". |
 | `tern replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. |
+| `tern test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test. |
 | `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
 | `tern run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
 
@@ -80,6 +81,51 @@ fn main() {
   includes the stored names listed at the end, such as `sort_ints`; `tern ls`
   marks every definition that does this.
 - Comments inside a function body are accepted but not stored.
+
+### Tests
+
+A test is a definition, kept in the database beside the code it checks:
+
+```
+test money::percent_rounds_down {
+  expect percent(150, 3) == 4
+  let o = Basket { count: 3, unit: 2 }
+  expect total(o) == 6
+}
+```
+
+- The body is ordinary statements plus `expect CONDITION`. A test fails at
+  the first `expect` that is false, or if anything in it faults. A failed
+  comparison reports both sides.
+- **You do not run tests; writing does.** Every `put` (and `rm`, `mv`,
+  `add-param`, `replace`) ends with a line such as
+
+  ```
+  tests: 212 unaffected, 9 rerun in 14 ms: 8 pass, 1 FAIL
+    FAIL money::percent_rounds_down: expect failed: percent(150, 3) == 4
+        left:  5
+        right: 4
+  ```
+
+  Only tests the write could have affected are rerun: those that, last time
+  they passed, called a definition that has now changed, or used a type or
+  context that has. Everything else is known to be unaffected and is not
+  run. So after any write you know where every test stands.
+- A write is not refused because a test fails; it tells you. Fix it with
+  another write.
+- Tests that do not finish within a few seconds of a write are `pending`;
+  `tern test` finishes them. `tern test` exits with an error while any test
+  fails.
+- Write small tests of single functions. A test that drives the whole
+  program is rerun by almost every change; a test of one function is rerun
+  only when that function, or something it calls, changes.
+- A test should depend only on what it is given: it cannot read input, and
+  one that calls a `rust fn` which looks at the outside world may be skipped
+  when it should not be (`tern test --all` reruns everything).
+- Nothing can call a test, and tests are not part of the program that
+  `tern run` runs or `tern build` builds. `tern find --reaches NAME` lists
+  the tests that cover a definition.
+- `expect` is only for tests. In a function, use `if` and `fault`.
 
 ### Contexts
 

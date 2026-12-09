@@ -367,6 +367,7 @@ impl<'a> Pr<'a> {
                 }
                 out.push_str(&close);
             }
+            SK::Expect(c) => out.push_str(&format!("{pad}expect {}\n", self.expr(c, 1))),
             SK::With { name, value, body, .. } => {
                 out.push_str(&format!("{pad}with {} = {}{open}\n", (self.namer)(name), self.expr(value, 1)));
                 self.block(body, ind + 1, out);
@@ -476,6 +477,7 @@ impl<'a> Pr<'a> {
             ItemKind::Enum(variants) => format!("enum {name} {{ {} }}", self.variants(variants).join(", ")),
             ItemKind::RustType(path) => format!("rust type {name} = {path}"),
             ItemKind::Crate(spec) => format!("crate {name} = {spec}"),
+            ItemKind::Test(_) => format!("test {name}"),
             ItemKind::Context { ty, default } => format!("context {name}: {} = {}", self.ty(ty), self.expr(default, 1)),
         }
     }
@@ -491,6 +493,8 @@ impl<'a> Pr<'a> {
                 let p: Vec<String> = params.iter().map(|p| self.ty(&p.ty)).collect();
                 format!("fn({}) -> {}", p.join(", "), self.ty(ret))
             }
+            // Nothing depends on a test.
+            ItemKind::Test(_) => "test".to_string(),
             // A context's default is part of what its readers are compiled against.
             ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::RustType(_) | ItemKind::Crate(_) | ItemKind::Context { .. } => self.sig(item),
         }
@@ -505,6 +509,14 @@ impl<'a> Pr<'a> {
         }
         match &item.kind {
             ItemKind::Fn(f) => {
+                out.push_str(&self.sig(item));
+                out.push_str(if self.py { ":\n" } else { " {\n" });
+                self.block(&f.body, 1, &mut out);
+                if !self.py {
+                    out.push_str("}\n");
+                }
+            }
+            ItemKind::Test(f) => {
                 out.push_str(&self.sig(item));
                 out.push_str(if self.py { ":\n" } else { " {\n" });
                 self.block(&f.body, 1, &mut out);

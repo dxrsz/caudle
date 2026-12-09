@@ -107,6 +107,7 @@ fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                     each_expr(b, f);
                 }
             }
+            SK::Expect(c) => walk(c, f),
             SK::With { value, body, .. } => {
                 walk(value, f);
                 each_expr(body, f);
@@ -167,7 +168,8 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
         for id in users {
             let item = &db.defs[&id].item;
             let g = item.name.clone();
-            let ItemKind::Fn(f) = &item.kind else { continue };
+            let (ItemKind::Fn(f) | ItemKind::Test(f)) = &item.kind else { continue };
+            let is_test = matches!(item.kind, ItemKind::Test(_));
             let locals = locals_of(item);
             if locals.iter().any(|l| *l == t) {
                 continue; // a variable of that name hides the function here
@@ -195,9 +197,10 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
                 Supply::Param
             } else if let Some(p) = from.as_ref().and_then(|(ty, _)| f.params.iter().find(|p| p.ty == Ty::Struct(ty.clone()))) {
                 Supply::Field(p.name.clone(), from.as_ref().unwrap().1.clone())
-            } else if g == "main" {
+            } else if g == "main" || is_test {
                 if default_expr.is_none() {
-                    problems.push(format!("`main` calls `{t}` and has nothing to pass; give --default EXPR for what it should pass"));
+                    let what = if is_test { format!("test `{g}`") } else { "`main`".to_string() };
+                    problems.push(format!("{what} calls `{t}` and has nothing to pass; give --default EXPR for what it should pass"));
                 }
                 Supply::Default
             } else {
@@ -230,7 +233,7 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
     for name in &changed {
         let mut item = db.defs[&db.names[name]].item.clone();
         let locals = locals_of(&item);
-        let ItemKind::Fn(f) = &mut item.kind else { unreachable!() };
+        let (ItemKind::Fn(f) | ItemKind::Test(f)) = &mut item.kind else { unreachable!() };
         if let Some(how) = supply.get(name) {
             let value = match how {
                 Supply::Param => expr(EK::Local(param.name.clone(), 0)),
