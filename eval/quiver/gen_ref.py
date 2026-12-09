@@ -21,33 +21,31 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import base64, json, zlib
 tickets = json.loads(zlib.decompress(base64.b64decode(open(os.path.join(root, "queue", "tickets.bin")).read())))
 
-# Lines whose numbers are dates, rates, sizes or loop counts: left alone.
-KEEP = ("date", "period", "holiday", "calendar", "repeat", "while", "if", "let", "print", "config", "currency", "taxclass",
-        "customer set", "commission", "carrier", "product set", "debug", "job", "standing", "budget", "bin", "stock put",
-        "carton", "route", "road", "year", "price break", "promo", "discount add", "kit", "count", "statement", "report",
-        "audit", "find", "summarize", "help", "errors", "quote new", "transfer", "bill", "ledger", "echo", "search")
+SKIP_KEYS = ("days", "months", "years", "weeks")
 
 
 def variant(text):
+    """The same script with different numbers in the data: each whole number
+    written as a property value (`age: 30`) is raised by one. Lines that are
+    pure expressions, commands, or the data lines of a LOAD CSV are left."""
     out = []
-    block = 0
+    in_csv = False
     for line in text.splitlines():
         s = line.strip()
-        if s.startswith(("import csv", "template define")):
-            block = 1
-        elif block and s in (".", "end"):
-            block = 0
-        if block or s.startswith(KEEP) or s.startswith("#"):
+        if in_csv:
+            in_csv = s != "."
             out.append(line)
             continue
-        words = []
-        for w in line.split(" "):
-            if re.fullmatch(r"[1-9]\d{0,2}", w):
-                w = str(int(w) + 1)
-            elif re.fullmatch(r"\d+\.\d\d", w):
-                w = "%.2f" % (float(w) + 0.10)
-            words.append(w)
-        out.append(" ".join(words))
+        if s.upper().startswith("LOAD CSV"):
+            in_csv = True
+        if s.startswith((":", "//")) or s.upper().startswith(("RETURN", "HELP", "SHOW", "CALL", "PROFILE RETURN")):
+            out.append(line)
+            continue
+
+        def bump(m):
+            return m.group(0) if m.group(1) in SKIP_KEYS else "%s: %d%s" % (m.group(1), int(m.group(2)) + 1, m.group(3))
+
+        out.append(re.sub(r"\b(\w+): (\d+)([,}])", bump, line))
     return "\n".join(out) + "\n"
 
 
