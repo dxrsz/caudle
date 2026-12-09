@@ -283,14 +283,14 @@ quick WID-1 10
 quick GAD-7 9
 define echo x
 end
-define count n
+define countdown n
   if $n > 0
     echo $n
     let m = $n - 1
-    count $m
+    countdown $m
   end
 end
-count 3
+countdown 3
 define forever
   forever
 end
