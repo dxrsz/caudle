@@ -1177,6 +1177,14 @@ API int64_t tr_pad_right(int64_t tw, int64_t width, int64_t fw) {
   return (int64_t)o;
 }
 
+/* Bits. A shift by 64 or more, or by a negative amount, gives 0 (or -1 for
+ * a negative number shifted right): C leaves those undefined. */
+API int64_t tr_bit_and(int64_t a, int64_t b) { return a & b; }
+API int64_t tr_bit_or(int64_t a, int64_t b) { return a | b; }
+API int64_t tr_bit_xor(int64_t a, int64_t b) { return a ^ b; }
+API int64_t tr_shift_left(int64_t a, int64_t n) { return n < 0 || n > 63 ? 0 : (int64_t)((uint64_t)a << n); }
+API int64_t tr_shift_right(int64_t a, int64_t n) { return n < 0 || n > 63 ? (a < 0 ? -1 : 0) : a >> n; }
+
 /* Everything left on standard input, byte for byte. */
 API int64_t tr_read_all(void) {
   size_t cap = 4096, len = 0;

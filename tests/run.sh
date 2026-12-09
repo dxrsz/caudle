@@ -318,6 +318,14 @@ hb mv lex::a lex::b util:: | grep -q 'moved 2 definition(s) into `util`' && hb m
 hb test --help | grep -q 'every test: pass, FAIL or pending'; reg $? "a command explains itself with --help"
 ( mkdir "$W/nodb" && cd "$W/nodb" && "$T" --version > /dev/null 2>&1; [ -z "$(ls)" ] ); reg $? "an unknown command creates nothing"
 
+# From the second round.
+VD="$W/round2.db"; r2() { "$T" --db "$VD" "$@"; }
+printf 'fn f(xs: list[int]) -> int {\n  if len(xs) == 0 { return 0 }\n  return xs[5]\n}\n\ntest t {\n  expect f([1]) == 1\n}\n' | r2 put | grep -q 'line 5 of `tern show f`: return xs\[5\]'; reg $? "a test that faults during a write is reported at the right line"
+printf 'context a: int = 0\ncontext b: int = 0\nfn g() -> int {\n  with a = 3, b = bit_xor(6, 3) {\n    return a * 10 + b + shift_left(1, 4) + bit_and(12, 10) + shift_right(-8, 1) + bit_or(1, 2)\n  }\n}\nfn main() {\n  print(g())\n  print(a + b)\n}\n' | r2 put > /dev/null
+[ "$(r2 run --interp --no-warm | tr '\n' ' ')" = "58 0 " ] && r2 warm > /dev/null && [ "$(r2 run --no-warm | head -1)" = 58 ] && r2 show g | r2 put | grep -q 'same as stored'; reg $? "several contexts in one with; bit operations"
+printf 'test many {\n  expect q(1) == 1\n  expect q(2) == 1\n  expect q(3) == 1\n  expect q(4) == 1\n  expect q(5) == 1\n  expect q(6) == 1\n  expect q(7) == 1\n  expect q(8) == 1\n}\n' | r2 put > "$W/o" 2>&1; grep -q 'and 2 more error(s)' "$W/o" && grep -q 'put a stub of the function in the same write' "$W/o"; reg $? "errors left out are counted, and a test written first is told how"
+printf 'fn one() -> int {\n  return 1\n}\n' > "$W/fa.tn"; printf 'fn two() -> int {\n  return nope\n}\n' > "$W/fb.tn"; r2 put "$W/fa.tn" "$W/fb.tn" 2>&1 | grep -q 'fb.tn line 2: unknown variable'; reg $? "with several files an error names the file and its line"
+
 # Small things a developer trips on.
 UD="$W/ux.db"; ux() { "$T" --db "$UD" "$@"; }
 printf 'struct Doc { text: text, list: list[int] }\nfn first(d: Doc) -> int {\n  let map = {"a": 1}\n  let text = d.text\n  return d.list[0] + map["a"] + len(text)\n}\nfn main() {\n  print(first(Doc { text: "ab", list: [5] }))\n}\n' | ux put > /dev/null && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "text, list and map can be the names of variables and fields"

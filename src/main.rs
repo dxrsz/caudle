@@ -524,6 +524,7 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
             stale.push(*id);
         }
     }
+    db.forget();
     let ran = if stale.is_empty() { Vec::new() } else { run_tests(db, &stale, budget)? };
     for (id, pass, ms, msg, executed) in &ran {
         let rec = tests::Rec { key: String::new(), pass: *pass, ms: *ms, executed: executed.clone(), msg: msg.clone() };
@@ -703,7 +704,16 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
         }
     }
     // Types first, then functions, each by name.
-    here.sort_by_key(|n| (matches!(db.defs[&db.names[*n]].item.kind, ItemKind::Fn(_) | ItemKind::RustFn { .. }), n.to_string()));
+    // Types, then contexts, then functions, then tests; each by name.
+    here.sort_by_key(|n| {
+        let rank = match db.defs[&db.names[*n]].item.kind {
+            ItemKind::Fn(_) | ItemKind::RustFn { .. } => 2,
+            ItemKind::Test(_) => 3,
+            ItemKind::Context { .. } => 1,
+            _ => 0,
+        };
+        (rank, n.to_string())
+    });
     // In an outline, a scope that holds other scopes shows its own few
     // definitions: they are what the scopes inside it share.
     let top_of_outline = outline && (level == base || (!scopes.is_empty() && here.len() <= 12));
@@ -1185,6 +1195,40 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
     match cmd {
         "put" => {
             let text = PUT_TEXT.get().cloned().ok_or("no input")?;
+            // With several files, a line number counts across them all.
+            // Say which file, and which line of it.
+            let files: Vec<&String> = rest.iter().collect();
+            let located = |message: String| -> String {
+                if files.len() < 2 {
+                    return message;
+                }
+                let mut starts = Vec::new();
+                let mut at = 1usize;
+                for f in &files {
+                    let n = std::fs::read_to_string(f).map_or(0, |t| t.lines().count());
+                    starts.push((at, n, f.as_str()));
+                    at += n + 2; // the file, then the line that ends its scope
+                }
+                let mut out = String::new();
+                let mut rest = message.as_str();
+                while let Some(i) = rest.find("line ") {
+                    out.push_str(&rest[..i]);
+                    let digits: String = rest[i + 5..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                    let n: usize = digits.parse().unwrap_or(0);
+                    match starts.iter().rev().find(|(s, len, _)| !digits.is_empty() && n >= *s && n < s + len.max(&1)) {
+                        Some((s, _, f)) => out.push_str(&format!("{f} line {}", n - s + 1)),
+                        None => out.push_str(&format!("line {digits}")),
+                    }
+                    rest = &rest[i + 5 + digits.len()..];
+                }
+                out + rest
+            };
+            let outcome = db.put(&text).map_err(located);
+            for line in outcome? {
+                println!("{line}");
+            }
+            return Ok(());
+            #[allow(unreachable_code)]
             for line in db.put(&text)? {
                 println!("{line}");
             }

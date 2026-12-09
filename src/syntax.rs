@@ -446,7 +446,12 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                 i += 1;
             } else {
                 let ch = src[i..].chars().next().unwrap();
-                return Err(format!("line {line}: unexpected character `{ch}`"));
+                let hint = match ch {
+                    '^' | '~' => "; there are no bit operators: use bit_xor(a, b), bit_and, bit_or, shift_left(a, n), shift_right",
+                    '\'' => "; text is written in double quotes",
+                    _ => "",
+                };
+                return Err(format!("line {line}: unexpected character `{ch}`{hint}"));
             }
         }
     }
@@ -867,7 +872,21 @@ impl Parser {
                 let Tok::Ident(name) = self.peek().clone() else { unreachable!() };
                 self.p += 2;
                 let value = self.expr()?;
-                SK::With { name, id: 0, value, body: self.block()? }
+                // `with a = 1, b = 2 { ... }` sets several: it is the same
+                // as one `with` inside another, and is stored that way.
+                let mut more = Vec::new();
+                while self.eat(",") {
+                    let line = self.line();
+                    let Tok::Ident(n) = self.peek().clone() else { return self.err("a context's name") };
+                    self.p += 1;
+                    self.expect("=")?;
+                    more.push((n, self.expr()?, line));
+                }
+                let mut body = self.block()?;
+                for (n, v, line) in more.into_iter().rev() {
+                    body = vec![Stmt { kind: SK::With { name: n, id: 0, value: v, body }, line }];
+                }
+                SK::With { name, id: 0, value, body }
             }
             "match" => {
                 self.p += 1;

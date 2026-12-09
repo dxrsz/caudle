@@ -113,7 +113,9 @@ test money::percent_rounds_down {
   context that has. Everything else is known to be unaffected and is not
   run. So after any write you know where every test stands.
 - A write is not refused because a test fails; it tells you. Fix it with
-  another write.
+  another write. A test is still checked like any definition, so what it
+  calls must exist: to write a test first, put a stub of the function in
+  the same write and watch the test fail.
 - Tests that do not finish within a few seconds of a write are `pending`;
   `tern test` finishes them. `tern test` exits with an error while any test
   fails.
@@ -155,6 +157,8 @@ fn handle(req: Request) {
   runs, including in every function called from it, however deep. When the
   block is left (by reaching its end, `return`, `break`, `continue` or `?`)
   the context has the value it had before. `with` blocks nest.
+- `with a = 1, b = 2 { ... }` sets several at once (stored, and shown, as
+  one `with` inside another).
 - Outside every `with`, a context reads as its default. The default must be a
   literal: a number, `true`, `false` or a text.
 - A context cannot be assigned to. `with` is the only way to give it a value.
@@ -556,6 +560,7 @@ Text (positions count bytes, from 0):
 | `fields(t)` | The pieces of `t` separated by runs of spaces, tabs and line ends (`\r`, `\n`), with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
 | `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. A text of only separators gives an empty list. |
 | `words(t)` | The longest runs of ASCII letters: `words("Don't stop9now")` is `["Don", "t", "stop", "now"]`. |
+| `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)`, `shift_left(a, n)`, `shift_right(a, n)` | Bit operations on ints (there are no `&`, `^`, `<<` operators). `shift_right` keeps the sign. |
 | `pad_right(t, width, fill)` | The same, with the fill added on the right. |
 | `read_all()` | Everything on standard input as one text, byte for byte: nothing removed, nothing split. Use it instead of `input()` when line ends or a missing last line break matter. |
 | `pad_left(t, width, fill)` | `t` with the one-byte text `fill` added on the left until it is `width` bytes long: `pad_left(str(7), 3, "0")` is `"007"`. Longer text is returned unchanged. |

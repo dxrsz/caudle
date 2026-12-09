@@ -120,6 +120,11 @@ pub const RT: &[(&str, usize)] = &[
     ("is_ok", 1),
     ("pad_right", 3),
     ("read_all", 0),
+    ("bit_and", 2),
+    ("bit_or", 2),
+    ("bit_xor", 2),
+    ("shift_left", 2),
+    ("shift_right", 2),
     // For the interpreter and the Rust glue; no source spelling reaches them.
     ("free", 1),
     ("gc_pin", 1),
@@ -193,6 +198,8 @@ struct Ck<'a> {
     deps: BTreeSet<String>,
     loops: usize,
     in_test: bool,
+    /// Errors found beyond the ones listed.
+    dropped: usize,
     errors: Vec<String>,
     /// Set when the statement being checked reads a binding whose own
     /// definition failed; errors in such a statement are consequences, not news.
@@ -264,6 +271,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         deps: BTreeSet::new(),
         loops: 0,
         in_test: false,
+        dropped: 0,
         errors: Vec::new(),
         touched: std::cell::Cell::new(false),
     };
@@ -302,6 +310,14 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 ));
             }
             if !ck.errors.is_empty() {
+                if ck.dropped > 0 {
+                    let last = ck.errors.last().and_then(|e| e.split(':').next()).unwrap_or("line 1").to_string();
+                    ck.errors.push(format!("{last}: ... and {} more error(s) after this one, not listed", ck.dropped));
+                }
+                if ck.in_test && ck.errors.iter().any(|e| e.contains("unknown function")) {
+                    let last = ck.errors.last().and_then(|e| e.split(':').next()).unwrap_or("line 1").to_string();
+                    ck.errors.push(format!("{last}: a test is checked like any definition, so what it calls must exist: to write the test first, put a stub of the function in the same write"));
+                }
                 return Err(ck.errors.join("\n"));
             }
             f.nlocals = ck.n;
@@ -315,6 +331,14 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             ck.scopes.push(Vec::new());
             ck.stmts(&mut f.body)?;
             if !ck.errors.is_empty() {
+                if ck.dropped > 0 {
+                    let last = ck.errors.last().and_then(|e| e.split(':').next()).unwrap_or("line 1").to_string();
+                    ck.errors.push(format!("{last}: ... and {} more error(s) after this one, not listed", ck.dropped));
+                }
+                if ck.in_test && ck.errors.iter().any(|e| e.contains("unknown function")) {
+                    let last = ck.errors.last().and_then(|e| e.split(':').next()).unwrap_or("line 1").to_string();
+                    ck.errors.push(format!("{last}: a test is checked like any definition, so what it calls must exist: to write the test first, put a stub of the function in the same write"));
+                }
                 return Err(ck.errors.join("\n"));
             }
             f.nlocals = ck.n;
@@ -469,8 +493,12 @@ impl<'a> Ck<'a> {
                         self.scopes.last_mut().unwrap().push((name.clone(), 0, Ty::Error, true));
                     }
                 }
-                if !self.touched.get() && self.errors.len() < MAX_ERRORS {
-                    self.errors.push(err);
+                if !self.touched.get() {
+                    if self.errors.len() < MAX_ERRORS {
+                        self.errors.push(err);
+                    } else {
+                        self.dropped += 1;
+                    }
                 }
             }
         }
@@ -1226,6 +1254,11 @@ impl<'a> Ck<'a> {
             ("pad_left", [Text, Int, Text]) => ("pad_left", Text),
             ("pad_right", [Text, Int, Text]) => ("pad_right", Text),
             ("read_all", []) => ("read_all", Text),
+            ("bit_and", [Int, Int]) => ("bit_and", Int),
+            ("bit_or", [Int, Int]) => ("bit_or", Int),
+            ("bit_xor", [Int, Int]) => ("bit_xor", Int),
+            ("shift_left", [Int, Int]) => ("shift_left", Int),
+            ("shift_right", [Int, Int]) => ("shift_right", Int),
             ("words", [Text]) => ("words", List(Box::new(Text))),
             ("is_digits", [Text]) => ("is_digits", Bool),
             ("is_digit", [Int]) => ("is_digit", Bool),
@@ -1300,6 +1333,8 @@ fn usage(name: &str) -> &'static str {
         "pad_left" => "pad_left(text, width, fill text) -> text",
         "pad_right" => "pad_right(text, width, fill text) -> text",
         "read_all" => "read_all() -> text",
+        "bit_and" | "bit_or" | "bit_xor" => "(int, int) -> int",
+        "shift_left" | "shift_right" => "(int, number of bits) -> int",
         "words" => "words(text) -> list[text]",
         "is_digit" | "is_alpha" | "is_space" => "(int) -> bool, for one byte such as ord(t, i)",
         "join" => "join(list[text], separator text) -> text",

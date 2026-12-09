@@ -106,6 +106,9 @@ How values cross:
   UTF-8 check: `rust fn count(re: Regex, line_bytes: text) -> int`. Use this,
   with a byte-oriented API such as `regex::bytes::Regex`, for text that came
   from `input()` and may not be UTF-8; a plain `text` parameter would fault.
+  With the `regex` crate, start such a pattern with `(?-u)`: otherwise
+  classes like `\S` and `.` match only valid UTF-8 and the line will not
+  match.
 - Inside a Rust body, refer to a `rust type` by its Rust path
   (`regex::Regex`), not its Tern name. A `rust type` cannot be put inside a
   tuple or list that crosses. A crate needed only for its traits still needs

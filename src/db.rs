@@ -190,6 +190,17 @@ impl Db {
         Ok(db)
     }
 
+    /// Reads every definition afresh from what is stored the next time it is
+    /// needed. After a write, what is in memory is the text as submitted,
+    /// whose line numbers are the submission's; a fault is reported against
+    /// the stored form, as `tern show` prints it.
+    pub fn forget(&mut self) {
+        for d in self.defs.values_mut() {
+            d.loaded = false;
+            d.resolved = false;
+        }
+    }
+
     /// Lets writers in. Nothing more may be read from the database's files
     /// through this handle afterwards.
     pub fn unlock(&self) {
@@ -432,7 +443,8 @@ impl Db {
         let mut changed: Vec<String> = Vec::new();
         for item in items {
             if submitted.iter().any(|(id, _)| self.defs[id].item.name == item.name) {
-                return Err(format!("`{}` is defined twice in the input\nnothing was changed", item.name));
+                let first = self.defs.values().find(|d| d.item.name == item.name).map_or(0, |d| d.item.line);
+                return Err(format!("`{}` is defined twice in the input, at line {first} and at line {}\nnothing was changed", item.name, item.line));
             }
             let pr = stored();
             match self.names.get(&item.name).copied() {
