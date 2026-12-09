@@ -109,7 +109,7 @@ fn handle(req: Request) {
 - A context cannot be assigned to. `with` is the only way to give it a value.
 - A variable or parameter of the same name hides it, as with any definition.
 - Use one for a setting that belongs to a whole request, order or run and is
-  needed far down: a rounding mode, a locale, a verbosity. When a deeply
+  needed far down: a time zone, a locale, a verbosity. When a deeply
   called helper needs a new input, a context changes two or three
   definitions: the helper reads it, and whoever has the value sets it.
   Passing a parameter instead changes every function in between (`tern
