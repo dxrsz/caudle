@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-3";
+const VERSION: &str = "glue-4";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -430,6 +430,11 @@ pub mod tern {
     impl IntoTern<Text> for std::borrow::Cow<'_, str> {
         fn into_tern(self) -> i64 {
             text(self.as_bytes())
+        }
+    }
+    impl IntoTern<Text> for std::borrow::Cow<'_, [u8]> {
+        fn into_tern(self) -> i64 {
+            text(&self)
         }
     }
     impl IntoTern<Text> for Vec<u8> {

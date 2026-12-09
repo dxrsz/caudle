@@ -185,10 +185,12 @@ match distance("0,0", "3,4") {
 - `expr?` gives the value of an `Ok`, and for an `Err` returns that error from
   the enclosing function at once. The function must itself return a
   `result[...]` (of any type). `?` must be the last thing on the right-hand
-  side of a `let`, an assignment, or a statement on its own: write
-  `let v = f(x)?` and then use `v`; `g(f(x)?)` is not allowed.
+  side of a `let`, `var`, `let (a, b) =`, an assignment, or a call standing
+  alone as a statement. Anywhere else it is refused: not `g(f(x)?)` and not
+  `return f(x)?`. Write `let v = f(x)?` and then use `v`.
 - `match` on a result has the arms `Ok(value)` and `Err(message)`.
-  `is_ok(r)` tests without unpacking.
+  `is_ok(r)` tests without unpacking. An arm binds each field to one name; if
+  the value is a tuple, take it apart inside the arm: `Ok(p) { let (a, b) = p }`.
 
 ## Enums
 
@@ -261,7 +263,8 @@ continue
   items pushed during the loop are visited too.
 - There is no `++` and no `? :`. Write `x += 1`, and for a choice between two
   values `let size = if n > 9 { "big" } else { "small" }` (each branch is one
-  expression; `else if` chains are allowed).
+  expression; `else if` chains are allowed). Choosing between two lists this
+  way gives another name for the chosen list, not a copy.
 - `var side = book.bids` makes `side` another name for the same list:
   `side[0].qty = 1` changes the book.
 - Recursion thousands of calls deep is fine.
@@ -292,7 +295,7 @@ Output and input:
 
 | Call | Result |
 |---|---|
-| `print(x)` | Prints an int, bool or text, then a line break. |
+| `print(x)` | Prints an int, bool, text, float or big, then a line break. |
 | `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line (input of just one line break is one empty line); a last line without one is still returned; a `\r` directly before a line break is removed (any other `\r` is kept). Empty input gives an empty list. |
 | `fault(t)` | Stops the program with the message `t`. |
 
@@ -301,7 +304,7 @@ Text (positions count bytes, from 0):
 | Call | Result |
 |---|---|
 | `len(t)` | Number of bytes. |
-| `str(x)` | Text form of an int or bool. |
+| `str(x)` | Text form of an int, bool, float or big. |
 | `substr(t, from, to)` | Bytes `from` up to but not including `to`. Fault unless `0 <= from <= to <= len(t)`. |
 | `ord(t, i)` | The byte at position `i` as an int. Fault if out of range. |
 | `chr(n)` | A one-byte text, `n` from 0 to 255. |
@@ -409,6 +412,9 @@ fn main() {
 - `crate NAME = SPEC` adds a dependency. SPEC is what follows `NAME =` in a
   Cargo.toml: `"1"`, or `{ version = "1", features = ["derive"] }`, or
   `{ package = "name-with-dashes", version = "1" }`.
+- In the example, `compile` is declared to return `Regex` but its body
+  returns Rust's `Result<Regex, _>`. That is allowed for any `rust fn`: `Ok`
+  gives the value and `Err` stops the program with that error.
 - `rust fn` has a Tern signature and a Rust body. It is called from Tern like
   any function. The body is the body of a Rust closure: its last expression
   (or `return`) is the result. Tern code cannot be called from Rust.
@@ -424,15 +430,17 @@ How values cross:
 |---|---|---|
 | `int` | `i64` | any integer type |
 | `bool` | `bool` | `bool` |
-| `text` | `&str` (a fault if it is not UTF-8) | `String`, `&str`, `Cow<str>`, `char`, `Vec<u8>`, `&[u8]` |
+| `text` | `&str` (a fault if it is not UTF-8) | `String`, `&str`, `Cow<str>`, `char`, `Vec<u8>`, `&[u8]`, `Cow<[u8]>` |
 | `list[T]` | `Vec<...>` of the above (`Vec<&str>` for `list[text]`) | `Vec<...>` of the above |
 | `float` | `f64` | `f64`, `f32` |
 | `(A, B)` (up to four parts) | a Rust tuple of the above | a Rust tuple of the above |
 | a `rust type` | `&mut Type` | `Type` |
 | nothing | | `()` |
 
-- A `text` parameter whose name ends in `_bytes` arrives as `&[u8]` with no
-  UTF-8 check: `rust fn count(re: Regex, line_bytes: text) -> int`.
+- Any `text` parameter whose name ends in `_bytes` arrives as `&[u8]` with no
+  UTF-8 check: `rust fn count(re: Regex, line_bytes: text) -> int`. Use this,
+  with a byte-oriented API such as `regex::bytes::Regex`, for text that came
+  from `input()` and may not be UTF-8; a plain `text` parameter would fault.
 - Structs, enums, maps, `big` and `result` cannot cross; pass their parts. To
   return several things, return a tuple. A Rust `Result` returned from a body
   is not a Tern `result`: its `Err` is a fault.
@@ -446,7 +454,9 @@ How values cross:
   gives the value; `Err` is a fault with the error as its message. A panic is
   also a fault.
 - Rust is compiled when you `put` it. A Rust compile error refuses the write
-  like any other error, with lines numbered from the `rust fn` line. The
+  like any other error. Its line numbers count within that one definition, with
+  the `rust fn` line as line 1 (unlike Tern errors, which count within the
+  submitted text). The
   first `put` that adds a crate downloads and builds it, which takes longer.
 - Lists and text are copied across; a `rust type` value is shared.
 

@@ -1,0 +1,174 @@
+struct Book {
+  bids: list[Order],
+  asks: list[Order],
+  used: map[text, bool],
+  resting: map[text, Order],
+  trades: int,
+  volume: int,
+  notional: big,
+}
+
+struct Order {
+  id: text,
+  price: int,
+  qty: int,
+  buy: bool,
+}
+
+fn cancel(book: Book, id: text, out: list[text]) {
+  if !has(book.resting, id) {
+    push(out, "NOTFOUND " + id)
+    return
+  }
+  let o: Order = book.resting[id]
+  let side: list[Order] = (if o.buy { book.bids } else { book.asks })
+  for i in 0..len(side) {
+    if side[i].id == id {
+      remove_at(side, i)
+      break
+    }
+  }
+  remove(book.resting, id)
+  push(out, "CANCELLED " + id + " " + str(o.qty))
+}
+
+// Handles one non-empty line. Returns false when the line is rejected.
+fn handle(book: Book, f: list[text], out: list[text]) -> bool {
+  let cmd: text = f[0]
+  if cmd == "BUY" || cmd == "SELL" {
+    if len(f) != 4 {
+      return false
+    }
+    let price: int = parse_amount(f[2])
+    let qty: int = parse_amount(f[3])
+    if price < 0 || qty < 0 {
+      return false
+    }
+    if has(book.used, f[1]) {
+      return false
+    }
+    book.used[f[1]] = true
+    place(book, Order { id: f[1], price: price, qty: qty, buy: cmd == "BUY" }, out)
+    return true
+  }
+  if cmd == "CANCEL" {
+    if len(f) != 2 {
+      return false
+    }
+    cancel(book, f[1], out)
+    return true
+  }
+  if cmd == "BOOK" {
+    if len(f) != 1 {
+      return false
+    }
+    push(out, "BIDS")
+    print_levels(book.bids, out)
+    push(out, "ASKS")
+    print_levels(book.asks, out)
+    return true
+  }
+  if cmd == "TOP" {
+    if len(f) != 1 {
+      return false
+    }
+    let bid: text = (if len(book.bids) > 0 { str(book.bids[0].price) } else { "-" })
+    let ask: text = (if len(book.asks) > 0 { str(book.asks[0].price) } else { "-" })
+    push(out, "TOP " + bid + " " + ask)
+    return true
+  }
+  return false
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let book: Book = Book { bids: [], asks: [], used: {}, resting: {}, trades: 0, volume: 0, notional: big(0) }
+  let out: list[text] = []
+  for n in 0..len(lines) {
+    let f: list[text] = fields(lines[n], " ")
+    if len(f) == 0 {
+      continue
+    }
+    if !handle(book, f, out) {
+      push(out, "REJECT " + str(n + 1))
+    }
+  }
+  push(out, "SUMMARY trades=" + str(book.trades) + " volume=" + str(book.volume) + " notional=" + str(book.notional) + " resting=" + str(len(book.resting)))
+  for line in out {
+    print(line)
+  }
+}
+
+// A price or qty: 1 to 9 digits, not zero. Returns -1 when invalid.
+fn parse_amount(t: text) -> int {
+  if len(t) < 1 || len(t) > 9 || !is_digits(t) {
+    return -1
+  }
+  let v: int = parse_int(t)
+  if v == 0 {
+    return -1
+  }
+  return v
+}
+
+fn place(book: Book, o: Order, out: list[text]) {
+  let other: list[Order] = (if o.buy { book.asks } else { book.bids })
+  while o.qty > 0 && len(other) > 0 {
+    let r: Order = other[0]
+    if o.buy && r.price > o.price {
+      break
+    }
+    if !o.buy && r.price < o.price {
+      break
+    }
+    let q: int = min(o.qty, r.qty)
+    let buyer: text = (if o.buy { o.id } else { r.id })
+    let seller: text = (if o.buy { r.id } else { o.id })
+    push(out, "TRADE " + buyer + " " + seller + " " + str(r.price) + " " + str(q))
+    book.trades = book.trades + 1
+    book.volume = book.volume + q
+    book.notional = book.notional + big(r.price) * big(q)
+    o.qty = o.qty - q
+    r.qty = r.qty - q
+    if r.qty == 0 {
+      remove_at(other, 0)
+      remove(book.resting, r.id)
+    }
+  }
+  if o.qty > 0 {
+    rest(book, o)
+  }
+}
+
+fn print_levels(side: list[Order], out: list[text]) {
+  var i: int = 0
+  while i < len(side) {
+    let p: int = side[i].price
+    var total: int = 0
+    var count: int = 0
+    while i < len(side) && side[i].price == p {
+      total = total + side[i].qty
+      count = count + 1
+      i = i + 1
+    }
+    push(out, str(p) + " " + str(total) + " " + str(count))
+  }
+}
+
+// Insert an order into its side, after every order of equal or better price.
+fn rest(book: Book, o: Order) {
+  let side: list[Order] = (if o.buy { book.bids } else { book.asks })
+  var i: int = 0
+  while i < len(side) {
+    let p: int = side[i].price
+    if o.buy && p < o.price {
+      break
+    }
+    if !o.buy && p > o.price {
+      break
+    }
+    i = i + 1
+  }
+  insert(side, i, o)
+  book.resting[o.id] = o
+}

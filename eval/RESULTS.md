@@ -153,3 +153,19 @@ The gaps still open in the round 4 table were then closed:
 | No floating point | `float` |
 
 Floats and tuples also cross to Rust and back.
+
+One agent per affected task then checked the result (round 5):
+
+| Task | Hidden tests | `put` (rejected) | Lines | Lines in round 4 (A / B) | Used |
+|---|---|---|---|---|---|
+| orderbook | 8/8 | 1 (0) | 174 | 182 / 169 | `big` for the notional total |
+| route | 8/8 | 1 (0) | 147 | 128 / 119 | none of the new types |
+| calc | 6/6 | 1 (0) | 227 | 239 / 271 | `result` and `?` throughout |
+| bignum | 6/6 | 1 (0) | 115 | 209 / 240 | `big`, `result`, `?` |
+| redact (Rust) | 6/6 | 1 (0) | 34 | 36 | a tuple returned from Rust |
+
+What they reported was mostly places where the spec had not caught up: the
+`print` and `str` tables still listed only int, bool and text; where `?` may
+appear; that a `rust fn` body may return a Rust `Result`. Those are fixed.
+Still wanted: a sorted container or a priority queue of structs (orderbook),
+and top-level constants (route).

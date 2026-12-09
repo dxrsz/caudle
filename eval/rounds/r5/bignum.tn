@@ -1,0 +1,115 @@
+fn digit_sum(t: text) -> int {
+  var s: int = 0
+  for i in 0..len(t) {
+    s = s + (ord(t, i) - '0')
+  }
+  return s
+}
+
+// The output for one non-blank line, or an error.
+fn eval(f: list[text]) -> result[text] {
+  let cmd: text = f[0]
+  let nargs: int = len(f) - 1
+  for i in 1..len(f) {
+    if !valid_num(f[i]) {
+      return err("bad number")
+    }
+  }
+  if cmd == "ADD" || cmd == "SUB" || cmd == "MUL" || cmd == "CMP" || cmd == "POW" {
+    if nargs != 2 {
+      return err("arity")
+    }
+  } else if cmd == "FACT" || cmd == "DIGITS" {
+    if nargs != 1 {
+      return err("arity")
+    }
+  } else {
+    return err("unknown")
+  }
+  if cmd == "DIGITS" {
+    return ok(str(digit_sum(f[1])))
+  }
+  if cmd == "FACT" {
+    let n: int = small_value(f[1], 400)
+    if n < 0 {
+      return err("limit")
+    }
+    return ok(str(fact(n)))
+  }
+  let a: big = parse_big(f[1])
+  if cmd == "POW" {
+    if len(f[1]) > 20 {
+      return err("a too long")
+    }
+    let n: int = small_value(f[2], 200)
+    if n < 0 {
+      return err("limit")
+    }
+    return ok(str(big_pow(a, n)))
+  }
+  let b: big = parse_big(f[2])
+  if cmd == "ADD" {
+    return ok(str(a + b))
+  }
+  if cmd == "SUB" {
+    return ok(str(a - b))
+  }
+  if cmd == "MUL" {
+    return ok(str(a * b))
+  }
+  if a < b {
+    return ok("LT")
+  }
+  if a == b {
+    return ok("EQ")
+  }
+  return ok("GT")
+}
+
+fn fact(n: int) -> big {
+  var r: big = big(1)
+  for i in 2..n + 1 {
+    r = r * big(i)
+  }
+  return r
+}
+
+fn main() {
+  let lines: list[text] = input()
+  for k in 0..len(lines) {
+    let f: list[text] = fields(lines[k], " ")
+    if len(f) == 0 {
+      continue
+    }
+    match eval(f) {
+      Ok(v) {
+        print(v)
+      }
+      Err(_) {
+        print("ERROR " + str(k + 1))
+      }
+    }
+  }
+}
+
+// The value of a digit text when it is at most `limit`, otherwise -1.
+fn small_value(t: text, limit: int) -> int {
+  var i: int = 0
+  while i < len(t) - 1 && ord(t, i) == '0' {
+    i = i + 1
+  }
+  let s: text = substr(t, i, len(t))
+  if len(s) > 4 {
+    return -1
+  }
+  let v: int = parse_int(s)
+  if v > limit {
+    return -1
+  }
+  return v
+}
+
+// Whether t is a valid number field: 1 to 300 decimal digits.
+fn valid_num(t: text) -> bool {
+  return is_digits(t) && len(t) <= 300
+}

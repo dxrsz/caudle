@@ -1,0 +1,67 @@
+1796777679	put prog.tern	ok
+1796777679	run	ok
+1796777685	run	ok
+1796777695	run	ok
+1796777695	run	ok
+1796777707	run	ok
+1796777707	run	ok
+1796777707	run	ok
+1796777707	run	ok
+1796777707	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777708	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777709	run	ok
+1796777738	check	ok
+1796777738	warm	ok
+1796777738	build -o /var/folders/3z/1q3kjvtn4lb2bs7x97d1sd540000gn/T/tmp.wt1G9BT8tb/prog	ok
+1796777738	run --interp --no-warm	ok
+1796777738	run --no-warm	ok
+1796777738	run --interp --no-warm	ok
+1796777738	run --no-warm	ok
+1796777738	run --interp --no-warm	ok
+1796777738	run --no-warm	ok
+1796777738	run --interp --no-warm	ok
+1796777738	run --no-warm	ok
+1796777738	run --interp --no-warm	ok
+1796777738	run --no-warm	ok
+1796777738	run --interp --no-warm	ok
+1796777738	run --no-warm	ok
+1796777738	run --interp --no-warm	ok
+1796777738	run --no-warm	ok
+1796777738	run --interp --no-warm	ok
+1796777738	run --no-warm	ok
+1796777738	show --all	ok
+1796777738	show --all	ok
