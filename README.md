@@ -548,10 +548,17 @@ out again, which is most of why the cost is that low.
 - Memory is freed by a simple collector that stops the program while it
   works (see "Memory" below). It has no generations and does not move
   values, so a program that allocates heavily runs slower than it did when
-  nothing was freed: 1.3 times slower on the worst case measured.
+  nothing was freed: 1.3 times slower on the worst case measured. A program
+  holding a lot of live data pays for each collection in proportion to it:
+  the finished Depot program runs its 20,000-order script in 1.06 s, where
+  the Rust version of the same product takes 0.35 s.
 - `rust type` values are never freed, nor is any Tern value handed to Rust as
   `tern::Any`.
-- There are no closures, user generics, modules or concurrency.
+- There are no closures, user generics or concurrency. `match` is a
+  statement, not an expression.
+- Tests are interpreted and each runs in its own process: quick to start,
+  slower than compiled code for heavy computation. A test that reaches the
+  outside world through Rust can be skipped when it should not be.
 - Floats and big integers are stored as calls into the runtime. In release
   builds the C compiler inlines them; in development builds each operation is
   a call.
