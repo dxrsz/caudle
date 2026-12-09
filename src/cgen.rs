@@ -16,7 +16,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-7";
+pub const VERSION: &str = "cgen-8";
 
 struct Gen<'a> {
     db: &'a Db,
@@ -27,6 +27,10 @@ struct Gen<'a> {
     callees: BTreeSet<usize>,
     tmp: usize,
     lit: usize,
+    /// How many `with` blocks enclose the statement being written, and for
+    /// each enclosing loop, how many enclosed it.
+    withs: usize,
+    loops: Vec<usize>,
     ind: usize,
     /// `id << 24 | -line of fn`, so adding a line gives the runtime's
     /// location word for a statement.
@@ -99,7 +103,16 @@ impl<'a> Gen<'a> {
             EK::Try(inner) => {
                 let r = self.expr(inner);
                 let r = self.temp(&r);
-                self.line(&format!("if (((int64_t *){r})[0]) return {r};"));
+                if self.withs > 0 {
+                    self.line(&format!("if (((int64_t *){r})[0]) {{"));
+                    self.ind += 1;
+                    self.leave(0);
+                    self.line(&format!("return {r};"));
+                    self.ind -= 1;
+                    self.line("}");
+                } else {
+                    self.line(&format!("if (((int64_t *){r})[0]) return {r};"));
+                }
                 self.temp(&format!("((int64_t *){r})[1]"))
             }
             // A function as a value is its definition id.
@@ -118,6 +131,10 @@ impl<'a> Gen<'a> {
                 format!("(int64_t)&{name}")
             }
             EK::Local(_, slot) => format!("v{slot}"),
+            EK::Context(_, id, default) => {
+                let d = self.expr(default);
+                self.temp(&format!("tr_ctx_get(INT64_C({id}), {d})"))
+            }
             // `sort_by` hands the runtime the address of the comparing function.
             EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "sort_by" => {
                 let list = self.expr(&args[0]);
@@ -241,7 +258,26 @@ impl<'a> Gen<'a> {
         self.ind -= 1;
     }
 
+    /// Before leaving by `return`, `break` or `continue`: gives back the old
+    /// value of every context set by a `with` being left, down to `keep`.
+    fn leave(&mut self, keep: usize) {
+        for _ in keep..self.withs {
+            self.line("tr_ctx_pop();");
+        }
+    }
+
     fn stmt(&mut self, s: &Stmt) {
+        let is_loop = matches!(s.kind, SK::While(..) | SK::For { .. } | SK::ForEach { .. });
+        if is_loop {
+            self.loops.push(self.withs);
+        }
+        self.stmt_inner(s);
+        if is_loop {
+            self.loops.pop();
+        }
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) {
         if !self.release {
             self.at = self.tag + s.line as i64;
             self.line(&format!("tr_at = INT64_C({});", self.at));
@@ -362,11 +398,32 @@ impl<'a> Gen<'a> {
             }
             SK::Return(Some(v)) => {
                 let v = self.expr(v);
+                let v = if self.withs > 0 { self.temp(&v) } else { v };
+                self.leave(0);
                 self.line(&format!("return {v};"));
             }
-            SK::Return(None) => self.line("return 0;"),
-            SK::Break => self.line("break;"),
-            SK::Continue => self.line("continue;"),
+            SK::Return(None) => {
+                self.leave(0);
+                self.line("return 0;");
+            }
+            SK::Break => {
+                self.leave(*self.loops.last().unwrap_or(&0));
+                self.line("break;");
+            }
+            SK::Continue => {
+                self.leave(*self.loops.last().unwrap_or(&0));
+                self.line("continue;");
+            }
+            SK::With { id, value, body, .. } => {
+                let v = self.expr(value);
+                self.line(&format!("tr_ctx_push(INT64_C({id}), {v});"));
+                self.line("{");
+                self.withs += 1;
+                self.block(body);
+                self.withs -= 1;
+                self.line("}");
+                self.line("tr_ctx_pop();");
+            }
             SK::Expr(x) => {
                 self.expr(x);
             }
@@ -410,7 +467,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, ind: 0, tag, at: 0 };
+    let mut g = Gen { db, release: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0 };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
@@ -448,7 +505,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, ind: 0, tag: 0, at: 0 };
+        let mut g = Gen { db, release: true, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0 };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}", db.defs[id].item.name, g.out));

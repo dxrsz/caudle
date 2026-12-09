@@ -324,7 +324,7 @@ impl Db {
     fn reference(&self, name: &str) -> Option<String> {
         let id = self.names.get(name)?;
         let kind = match self.defs[id].item.kind {
-            ItemKind::Fn(_) | ItemKind::RustFn { .. } => 'f',
+            ItemKind::Fn(_) | ItemKind::RustFn { .. } | ItemKind::Context { .. } => 'f',
             _ => 'T',
         };
         Some(format!("#{kind}{id}"))
@@ -828,6 +828,11 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
         }
         EK::Tuple(parts) => parts.iter_mut().for_each(|a| rename_expr(a, map, values)),
         EK::Try(v) => rename_expr(v, map, values),
+        EK::Context(n, _, _) => {
+            if let (true, Some(to)) = (values, map(n)) {
+                *n = to;
+            }
+        }
         EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) => {}
     }
 }
@@ -872,6 +877,13 @@ fn rename_block(body: &mut [Stmt], map: Map, values: bool) {
             }
             SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, map, values),
             SK::LetTuple { init, .. } => rename_expr(init, map, values),
+            SK::With { name, value, body, .. } => {
+                if let Some(to) = map(name) {
+                    *name = to;
+                }
+                rename_expr(value, map, values);
+                rename_block(body, map, values);
+            }
             SK::Return(None) | SK::Break | SK::Continue => {}
         }
     }
@@ -904,6 +916,7 @@ pub fn map_names(item: &mut Item, f: Map, own: bool, skip: Option<&str>) {
         ItemKind::Enum(variants) => {
             variants.iter_mut().flat_map(|v| v.1.iter_mut()).for_each(|p| rename_ty(&mut p.ty, f));
         }
+        ItemKind::Context { ty, .. } => rename_ty(ty, f),
         ItemKind::RustType(_) | ItemKind::Crate(_) => {}
     }
 }
@@ -918,7 +931,7 @@ fn local_names<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
                 local_names(t, out);
                 local_names(f, out);
             }
-            SK::While(_, b) => local_names(b, out),
+            SK::While(_, b) | SK::With { body: b, .. } => local_names(b, out),
             SK::For { var, body, .. } | SK::ForEach { var, body, .. } => {
                 out.push(var);
                 local_names(body, out);

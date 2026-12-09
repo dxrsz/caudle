@@ -21,7 +21,7 @@ rather than for a person to organise in files.
   `rust fn` whose body is Rust; `crate regex = "1"` adds a dependency. The
   glue is generated and `rustc` checks it when the definition is written.
 
-[SPEC.md](SPEC.md) is the full reference, written to be handed to a model.
+[SPEC.md](SPEC.md) is the full reference, written to be handed to a model. Rust interop and the browser build are kept out of it, in `tern help rust` and `tern help browser` ([docs/](docs/)), since most programs need neither.
 [eval/](eval/README.md) tests whether a model that has never seen Tern can
 write it from that file alone.
 

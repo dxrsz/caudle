@@ -31,6 +31,8 @@ pub struct Machine<'a> {
     /// Runtime ids of `free` and `gc_pin`.
     pub free: usize,
     pub pin: usize,
+    /// Runtime id of `ctx_push`; `ctx_get` is one before it, `ctx_pop` one after.
+    pub ctx: usize,
     /// The lowest address the stack may reach before a call is refused with a
     /// fault, or 0 for no check. Without it, recursion that is too deep ends
     /// the process with no explanation.
@@ -217,6 +219,17 @@ impl<'a> Machine<'a> {
                         other => return other,
                     }
                 }
+                SK::With { id, value, body, .. } => {
+                    let v = self.eval(value, f);
+                    self.rt(self.ctx, &[*id as i64, v]);
+                    // Whatever way the body is left, the old value comes back.
+                    let flow = self.exec(body, f, tag);
+                    self.rt(self.ctx + 1, &[]);
+                    match flow {
+                        Flow::Next => {}
+                        other => return other,
+                    }
+                }
                 SK::While(c, body) => {
                     while self.eval(c, f) != 0 {
                         match self.exec(body, f, tag) {
@@ -322,6 +335,10 @@ impl<'a> Machine<'a> {
                 v
             }
             EK::Local(_, slot) => f[*slot],
+            EK::Context(_, id, default) => {
+                let d = self.eval(default, f);
+                self.rt(self.ctx - 1, &[*id as i64, d])
+            }
             EK::Call(_, args, Callee::Rt(i)) if *i == self.sort_by => {
                 let EK::FnRef(_, id) = &args[1].kind else { unreachable!() };
                 let list = self.eval(&args[0], f);

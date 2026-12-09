@@ -68,6 +68,10 @@ load scopes
 { cat tests/scopes.out; echo "exit 0"; } > "$W/want"
 check scopes /dev/null "$W/want" "scopes: nearest name wins, :: for the top, built-ins taken over in one scope"
 
+load context
+{ cat tests/context.out; echo "exit 0"; } > "$W/want"
+check context /dev/null "$W/want" "contexts: with sets, every way out restores, defaults outside"
+
 load enums
 { cat tests/enums.out; echo "exit 0"; } > "$W/want"
 check enums /dev/null "$W/want" "enums, match, sort_by, value-if, heap"
@@ -203,6 +207,15 @@ tt add-param 'mode: int' percent --from Order.rounding --default 0 > "$W/o" && g
 tt add-param 'mode: text' fee 2>&1 | grep -q 'already has a parameter called'; reg $? "add-param refuses a name already taken"
 tt replace 'total * p / 100' '(total * p + mode) / 100' --dry-run | grep -q 'dry run' && tt replace 'total * p / 100' '(total * p + mode * 50) / 100' | grep -q '1 line(s) in 1 definition' && [ "$(tt run --interp --no-warm | head -1)" = 732 ]; reg $? "replace edits text in place and the result is checked"
 tt replace 'mode * 50' 'nope * 50' 2>&1 | grep -q 'nothing was changed' && [ "$(tt run --no-warm | head -1)" = 732 ]; reg $? "a replace that does not check changes nothing"
+
+# Contexts refused where they make no sense.
+CD="$W/context.db"; ct() { "$T" --db "$CD" "$@"; }
+printf 'fn f() -> int {\n  with nothere = 1 {\n    return 1\n  }\n}\n' | ct put 2>&1 | grep -q 'there is no context named `nothere`'; reg $? "with on something that is not a context is refused"
+printf 'context c: int = len("ab")\n' | ct put 2>&1 | grep -q 'must be a literal'; reg $? "a context default must be a literal"
+printf 'fn f() -> int {\n  with rounding = "x" {\n    return 1\n  }\n}\n' | ct put 2>&1 | grep -q 'the value for `rounding` must be int'; reg $? "with checks the type of the value"
+printf 'context rounding: text = "x"\n' | ct put 2>&1 | grep -q 'error in fn `percent` (stored'; reg $? "changing a context type rechecks its readers"
+ct rm rounding 2>&1 | grep -q 'still used by'; reg $? "a context in use cannot be removed"
+ct find --reaches rounding | grep -q 'fn pricing::fee'; reg $? "find --reaches a context lists everything that depends on it"
 
 # Recursion that is too deep is a fault, with earlier output kept, and a
 # release build has the same room as `tern run`.

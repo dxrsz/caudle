@@ -114,6 +114,7 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         fault: rt_id("fault"),
         free: rt_id("free"),
         pin: rt_id("gc_pin"),
+        ctx: rt_id("ctx_push"),
         // The stack here starts just above address zero and grows down. A
         // call this close to the bottom is refused with a fault, which names
         // the function; running off the end would name nothing.
@@ -173,6 +174,11 @@ pub fn mark() -> usize {
 /// # Safety
 /// Nothing allocated since `mark` may be used afterwards.
 pub unsafe fn reset(mark: usize) {
+    extern "C" {
+        fn tr_ctx_reset() -> i64;
+    }
+    // The tables that hold what each `with` set are in the arena too.
+    tr_ctx_reset();
     // A literal being made when a fault struck would leave this set.
     KEEP.with(|k| k.set(false));
     ARENA.with(|a| {

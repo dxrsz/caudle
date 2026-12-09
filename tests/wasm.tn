@@ -43,7 +43,16 @@ fn say(t: text) {
   print(parse_float("2.5") * 2)
 }
 
+// Through a scope and a context, to try both in a page: the answer is `n`.
+context util::bonus: int = 0
+
+fn util::deeper(n: int) -> int {
+  if n == 0 { return bonus }
+  return 1 + deeper(n - 1)
+}
+
 fn depth(n: int) -> int {
-  if n == 0 { return 0 }
-  return 1 + depth(n - 1)
+  with util::bonus = 7 {
+    return util::deeper(n) - 7
+  }
 }

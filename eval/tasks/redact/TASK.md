@@ -4,7 +4,7 @@ Write a Tern program that reads lines from standard input and prints each one
 redacted, then a summary, exactly as described here.
 
 Tern has no regular expressions of its own. **Use the `regex` crate from
-crates.io through Tern's Rust interop** (see "Using Rust" in SPEC.md). Keep the
+crates.io through Tern's Rust interop** (see `tern help rust`). Keep the
 program's control flow, counting and output in Tern; use Rust only for the
 matching and replacing.
 

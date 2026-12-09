@@ -145,6 +145,7 @@ static size_t tr_nroots, tr_cap_roots;
 static size_t tr_stress, tr_tick, tr_collections, tr_peak;
 static int tr_gc_ready, tr_gc_stats, tr_sorted;
 static void tr_collect(void);
+static void tr_mark_contexts(void);
 
 static void tr_gc_report(void) {
   fprintf(stderr, "[gc] %zu collections, %zu blocks live at exit (%zu KB), peak %zu KB\n", tr_collections, tr_nblocks,
@@ -312,6 +313,7 @@ __attribute__((noinline)) static void tr_collect(void) {
   tr_sort_blocks();
   tr_mark_stack();
   for (size_t i = 0; i < tr_nroots; i++) tr_mark((uintptr_t)tr_roots[i]);
+  tr_mark_contexts();
   for (size_t i = 0; i < tr_npins; i++) {
     tr_block *b = tr_block_of((uintptr_t)tr_pins[i]);
     if (b) b->pinned = 1;
@@ -380,6 +382,75 @@ API int64_t tr_gc_collect(void) {
   return 0;
 }
 #endif
+
+/* ---- contexts ----
+ *
+ * A context is a value that code reads without being passed it. `with`
+ * gives it a value for as long as its block runs: tr_ctx_push on the way in,
+ * tr_ctx_pop on every way out. Outside any `with` a context has no value and
+ * reads as its default, which the reader supplies.
+ */
+typedef struct { int64_t set, v; } tr_ctx;
+typedef struct { int64_t id, set, v; } tr_saved;
+static tr_ctx *tr_ctxs;
+static size_t tr_nctxs;
+static tr_saved *tr_ctx_stack;
+static size_t tr_nsaved, tr_cap_saved;
+
+API int64_t tr_ctx_get(int64_t id, int64_t fallback) {
+  return (size_t)id < tr_nctxs && tr_ctxs[id].set ? tr_ctxs[id].v : fallback;
+}
+
+API int64_t tr_ctx_push(int64_t id, int64_t v) {
+  if ((size_t)id >= tr_nctxs) {
+    size_t n = (size_t)id + 16;
+    tr_ctx *grown = malloc(n * sizeof *grown);
+    if (!grown) tr_die("out of memory");
+    memset(grown, 0, n * sizeof *grown);
+    if (tr_nctxs) memcpy(grown, tr_ctxs, tr_nctxs * sizeof *grown);
+    tr_ctxs = grown; /* the old table is small and is left to the arena or the OS */
+    tr_nctxs = n;
+  }
+  if (tr_nsaved == tr_cap_saved) {
+    size_t n = tr_cap_saved ? tr_cap_saved * 2 : 64;
+    tr_saved *grown = malloc(n * sizeof *grown);
+    if (!grown) tr_die("out of memory");
+    if (tr_nsaved) memcpy(grown, tr_ctx_stack, tr_nsaved * sizeof *grown);
+    tr_ctx_stack = grown;
+    tr_cap_saved = n;
+  }
+  tr_saved *s = &tr_ctx_stack[tr_nsaved++];
+  s->id = id;
+  s->set = tr_ctxs[id].set;
+  s->v = tr_ctxs[id].v;
+  tr_ctxs[id].set = 1;
+  tr_ctxs[id].v = v;
+  return 0;
+}
+
+API int64_t tr_ctx_pop(void) {
+  tr_saved *s = &tr_ctx_stack[--tr_nsaved];
+  tr_ctxs[s->id].set = s->set;
+  tr_ctxs[s->id].v = s->v;
+  return 0;
+}
+
+#ifndef __wasm__
+/* The values contexts hold, and held before each `with`, are in use. */
+static void tr_mark_contexts(void) {
+  for (size_t i = 0; i < tr_nctxs; i++) tr_mark((uintptr_t)tr_ctxs[i].v);
+  for (size_t i = 0; i < tr_nsaved; i++) tr_mark((uintptr_t)tr_ctx_stack[i].v);
+}
+#endif
+
+/* Forgets every `with`. In a page, a call that faulted never ran its pops,
+ * and the memory these tables were in has been taken back. */
+API int64_t tr_ctx_reset(void) {
+  tr_ctxs = 0;
+  tr_ctx_stack = 0;
+  tr_nctxs = tr_nsaved = tr_cap_saved = 0;
+  return 0;
+}
 
 /* For the interpreter: a block it allocated and knows is finished with. */
 API int64_t tr_free(int64_t p) {

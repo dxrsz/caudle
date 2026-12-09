@@ -125,10 +125,14 @@ pub const RT: &[(&str, usize)] = &[
     ("gc_root_push", 1),
     ("gc_root_reset", 1),
     ("gc_collect", 0),
+    ("ctx_get", 2),
+    ("ctx_push", 2),
+    ("ctx_pop", 0),
+    ("ctx_reset", 0),
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 6;
+pub const HIDDEN: usize = 10;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -163,6 +167,8 @@ pub struct Env {
     pub opaque: std::collections::HashSet<String>,
     /// Enums: their variants, each with its fields, in declaration order.
     pub enums: HashMap<String, (usize, Vec<(String, Vec<(String, Ty)>)>)>,
+    /// Contexts: id, type and default.
+    pub contexts: HashMap<String, (usize, Ty, Expr)>,
 }
 
 /// Whether a value of this type is converted when it crosses to Rust (an
@@ -218,6 +224,9 @@ impl Env {
                 self.opaque.insert(name);
             }
             ItemKind::Crate(_) => {}
+            ItemKind::Context { ty, default } => {
+                self.contexts.insert(name, (id, ty.clone(), default.clone()));
+            }
         }
     }
 }
@@ -232,6 +241,7 @@ fn returns(body: &[Stmt]) -> bool {
         Some(SK::If(_, t, f)) => returns(t) && returns(f),
         // A `match` without `else` covers every variant (the checker insists).
         Some(SK::Match { arms, els, .. }) => arms.iter().all(|a| returns(&a.body)) && els.as_ref().map_or(true, |e| returns(e)),
+        Some(SK::With { body, .. }) => returns(body),
         Some(SK::Expr(Expr { kind: EK::Call(n, _, _), .. })) => n == "@fault",
         _ => false,
     }
@@ -342,6 +352,25 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             }
         }
         ItemKind::Crate(_) => {}
+        ItemKind::Context { ty, default } => {
+            if upper {
+                return e(line, format!("context names start with a lowercase letter: `{}`", item.name));
+            }
+            ck.ty(ty, line)?;
+            let literal = match &default.kind {
+                EK::Int(_) | EK::Bool(_) | EK::Float(_) | EK::Str(..) | EK::Char(_) => true,
+                EK::Neg(v) => matches!(v.kind, EK::Int(_) | EK::Float(_)),
+                _ => false,
+            };
+            if !literal {
+                return e(line, "a context's default must be a literal: a number, `true`, `false` or a text".into());
+            }
+            let ty = ty.clone();
+            ck.expr(default, Some(&ty))?;
+            if default.ty != ty {
+                return e(line, format!("the default must be {ty}, found {}", default.ty));
+            }
+        }
     }
     ck.deps.remove(&item.name);
     Ok(ck.deps)
@@ -518,6 +547,16 @@ impl<'a> Ck<'a> {
                 self.want(c, &Ty::Bool, "an `if` condition")?;
                 self.block(t)?;
                 self.block(f)?;
+            }
+            SK::With { name, id, value, body } => {
+                let Some((cid, ty, _)) = self.env.contexts.get(name.as_str()) else {
+                    return e(line, format!("`with` sets a context, and there is no context named `{name}`; declare one: `context {name}: type = default`"));
+                };
+                let ty = ty.clone();
+                *id = *cid;
+                self.deps.insert(name.clone());
+                self.want(value, &ty, &format!("the value for `{name}`"))?;
+                self.block(body)?;
             }
             SK::While(c, body) => {
                 self.want(c, &Ty::Bool, "a `while` condition")?;
@@ -814,7 +853,26 @@ impl<'a> Ck<'a> {
                     *slot = v.1;
                     v.2.clone()
                 }
-                None => return e(line, format!("unknown variable `{name}`")),
+                None => match self.env.contexts.get(name.as_str()) {
+                    // Not a variable: the current value of a context.
+                    Some((id, ty, default)) => {
+                        let (id, ty, default, name) = (*id, ty.clone(), default.clone(), name.clone());
+                        self.deps.insert(name.clone());
+                        x.kind = EK::Context(name, id, Box::new(default));
+                        x.ty = ty;
+                        return Ok(());
+                    }
+                    None => return e(line, format!("unknown variable `{name}`")),
+                },
+            },
+            EK::Context(name, id, default) => match self.env.contexts.get(name.as_str()) {
+                Some((now, ty, d)) => {
+                    *id = *now;
+                    **default = d.clone();
+                    self.deps.insert(name.clone());
+                    ty.clone()
+                }
+                None => return e(line, format!("unknown context `{name}`")),
             },
             EK::Call(name, args, callee) => self.call(name, args, callee, line)?,
             EK::Field(obj, fname, idx) => {

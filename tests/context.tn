@@ -1,0 +1,75 @@
+// Contexts: a value read without being passed, set for a stretch by `with`.
+context rounding: int = 0
+context label: text = "none"
+
+fn percent(total: int, p: int) -> int {
+  if rounding == 1 { return (total * p + 50) / 100 }
+  if rounding == 2 { return (total * p + 99) / 100 }
+  return total * p / 100
+}
+
+scope pricing
+
+context depth: int = 0
+
+fn fee(total: int) -> int {
+  return 5 + percent(total, 3)
+}
+
+fn nested(n: int) -> int {
+  if n == 0 { return depth }
+  with depth = depth + 1 {
+    return nested(n - 1)
+  }
+}
+
+fn first_over(xs: list[int], limit: int) -> int {
+  for x in xs {
+    with rounding = 2 {
+      if percent(x, 50) > limit { break }
+      if x == 0 { continue }
+    }
+  }
+  return rounding
+}
+
+fn checked(n: int) -> result[int] {
+  if n < 0 { return err("negative") }
+  return ok(n)
+}
+
+fn tried(n: int) -> result[int] {
+  with label = "inside" {
+    let v = checked(n)?
+    return ok(v + len(label))
+  }
+}
+
+scope
+
+fn show(tag: text) {
+  print(tag + " " + label + " " + str(rounding))
+}
+
+fn main() {
+  print(pricing::fee(150))
+  with rounding = 1 { print(pricing::fee(150)) }
+  with rounding = 2 {
+    print(pricing::fee(150))
+    with rounding = 0 { print(pricing::fee(150)) }
+    print(pricing::fee(150))
+  }
+  print(pricing::fee(150))
+  print(pricing::nested(5))
+  print(pricing::depth)
+  print(pricing::first_over([1, 0, 9, 3], 3))
+  print(is_ok(pricing::tried(-1)))
+  show("after an early return through ?")
+  with label = "made " + str(7) {
+    show("text")
+    var keep: list[list[int]] = []
+    for i in 0..2000 { push(keep, [i, i + 1]) }
+    show("still")
+  }
+  show("end")
+}

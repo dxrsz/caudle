@@ -124,6 +124,9 @@ pub enum EK {
     /// `expr?`: the value of a `result`, or return its error from the
     /// function. Only valid as the whole right-hand side of a statement.
     Try(Box<Expr>),
+    /// The current value of a `context`: its name, id, and its default,
+    /// which is what it reads as outside every `with`.
+    Context(String, usize, Box<Expr>),
 }
 
 #[derive(Clone)]
@@ -148,6 +151,9 @@ pub enum SK {
     Break,
     Continue,
     Expr(Expr),
+    /// `with name = value { ... }`: the context has that value for
+    /// everything the body does and calls, and its old value afterwards.
+    With { name: String, id: usize, value: Expr, body: Vec<Stmt> },
 }
 
 /// One `Variant(a, b) { ... }` of a `match`. A name of `_` binds nothing.
@@ -187,6 +193,9 @@ pub enum ItemKind {
     RustType(String),
     /// A crates.io dependency: the right-hand side of its Cargo.toml line.
     Crate(String),
+    /// A value that code can read without being passed it, set for a stretch
+    /// of the program by `with`. The expression is its default, a literal.
+    Context { ty: Ty, default: Expr },
 }
 
 #[derive(Clone)]
@@ -206,6 +215,7 @@ impl Item {
             ItemKind::RustFn { .. } => "rust fn",
             ItemKind::RustType(_) => "rust type",
             ItemKind::Crate(_) => "crate",
+            ItemKind::Context { .. } => "context",
         }
     }
 }
@@ -686,6 +696,15 @@ impl Parser {
             let spec = self.raw("a version, like `crate regex = \"1\"`")?;
             return Ok(Item { name, doc, kind: ItemKind::Crate(spec), line });
         }
+        if self.is_kw("context") {
+            self.p += 1;
+            let name = self.def_name("a context name")?;
+            self.expect(":")?;
+            let ty = self.ty()?;
+            self.expect("=")?;
+            let default = self.expr()?;
+            return Ok(Item { name, doc, kind: ItemKind::Context { ty, default }, line });
+        }
         if self.is_kw("rust") {
             self.p += 1;
             if self.is_kw("type") {
@@ -794,6 +813,15 @@ impl Parser {
                 SK::Let { name, mutable: kw == "var", ty, init, slot: 0 }
             }
             "if" => return self.if_stmt(),
+            // `with name = value { ... }`. `with` is not reserved: it is this
+            // statement only when a name and `=` follow.
+            "with" if matches!(self.toks.get(self.p + 1), Some((Tok::Ident(_), _))) && matches!(self.toks.get(self.p + 2), Some((Tok::Sym("="), _))) => {
+                self.p += 1;
+                let Tok::Ident(name) = self.peek().clone() else { unreachable!() };
+                self.p += 2;
+                let value = self.expr()?;
+                SK::With { name, id: 0, value, body: self.block()? }
+            }
             "match" => {
                 self.p += 1;
                 let subject = self.expr()?;

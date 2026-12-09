@@ -73,38 +73,76 @@ fn main() {
 - Definitions may refer to each other in any order and may be recursive.
 - There are no global variables. Pass state as arguments; a struct or list
   passed to a function is shared, not copied, so the function can change it.
+  For a setting that many functions need but few should have to pass along,
+  use a context (see "Contexts").
 - A definition may have the same name as a built-in function and then takes
   its place in calls. Write `@name(...)` to call the built-in regardless. This
   includes the stored names listed at the end, such as `sort_ints`; `tern ls`
   marks every definition that does this.
 - Comments inside a function body are accepted but not stored.
 
+### Contexts
+
+A **context** is a value that code can read without being passed it. Declare
+it at the top level or in a scope, with its type and a default:
+
+```
+context zone: text = "UTC"
+
+fn stamp(t: int) -> text {
+  return str(t) + " " + zone          // reads the context like a variable
+}
+
+fn handle(req: Request) {
+  with zone = req.zone {              // for everything this block does and calls
+    print(stamp(req.time))
+  }
+}
+```
+
+- `with NAME = VALUE { ... }` gives the context that value while the block
+  runs, including in every function called from it, however deep. When the
+  block is left (by reaching its end, `return`, `break`, `continue` or `?`)
+  the context has the value it had before. `with` blocks nest.
+- Outside every `with`, a context reads as its default. The default must be a
+  literal: a number, `true`, `false` or a text.
+- A context cannot be assigned to. `with` is the only way to give it a value.
+- A variable or parameter of the same name hides it, as with any definition.
+- Use one for a setting that belongs to a whole request, order or run and is
+  needed far down: a rounding mode, a locale, a verbosity. When a deeply
+  called helper needs a new input, a context changes two or three
+  definitions: the helper reads it, and whoever has the value sets it.
+  Passing a parameter instead changes every function in between (`tern
+  add-param` does that for you). A parameter is visible in each signature; a
+  context is not, though `tern find --reaches NAME` lists everything that
+  depends on it. Prefer a parameter when few functions are in between.
+
 ### Changing many definitions at once
 
-There are no global variables, so a value needed deep in a program has to be
-passed down to it. When a function needs a new argument, do not edit its
+A value needed deep in a program is either a context (above) or is passed
+down to it. When a function needs a new argument, do not edit its
 callers one by one or rewrite a dump of the program with a script. Say what
 you want:
 
 ```
-tern add-param 'mode: int' percent --from Order.rounding
+tern add-param 'zone: text' format_time --from Request.zone
 ```
 
-This gives `percent` a new last parameter `mode: int`, then visits every
+This gives `format_time` a new last parameter `zone: text`, then visits every
 function that calls it:
 
-- one that is given an `Order` passes that order's `rounding`
-  (`percent(x, 5, o.rounding)`) and is finished;
-- one that already has a parameter `mode: int` passes it on;
-- any other gains `mode: int` itself and passes it, and then **its** callers
+- one that is given a `Request` passes that request's `zone`
+  (`format_time(t, req.zone)`) and is finished;
+- one that already has a parameter `zone: text` passes it on;
+- any other gains `zone: text` itself and passes it, and then **its** callers
   are visited the same way.
 
 So the parameter is threaded up every chain of calls until it reaches a
 function that has the value. It is one write: checked whole, applied whole,
 or refused with nothing changed and the reasons listed.
 
-- Several functions can be named at once: `tern add-param 'mode: int' percent
-  tax::rate --from Order.rounding`.
+- Several functions can be named at once: `tern add-param 'zone: text' format_time
+  log::stamp --from Request.zone`.
 - `--from TYPE.field` is optional. Without it the parameter goes all the way
   up. `main` cannot take parameters, so if a chain reaches it, give
   `--default EXPR` for what `main` should pass.
@@ -120,7 +158,7 @@ For the same small edit in many places, `tern replace OLD NEW` changes the
 text in every definition that has it, as `tern show` prints them:
 
 ```
-tern replace 'total * pct / 100' 'percent(total, pct, mode)' --in rules --dry-run
+tern replace 'to_text(t, "UTC")' 'to_text(t, zone)' --in report --dry-run
 ```
 
 It prints the lines it changes. The result is checked like any `put`, so an
@@ -134,7 +172,7 @@ definition's name may be a path, `money::convert::to_cents`, and `money` and
 something is in it.
 
 ```
-struct Order { qty: int, price: int }
+struct Basket { count: int, unit: int }
 
 scope money::convert          // the definitions below go in this scope
 
@@ -142,14 +180,14 @@ fn to_cents(units: int) -> int {
   return units * 100
 }
 
-fn total(o: Order) -> int {    // this is money::convert::total
-  return to_cents(o.qty * o.price)
+fn total(b: Basket) -> int {    // this is money::convert::total
+  return to_cents(b.count * b.unit)
 }
 
 scope                          // back to the top level
 
 fn main() {
-  print(money::convert::total(Order { qty: 2, price: 3 }))
+  print(money::convert::total(Basket { count: 2, unit: 3 }))
 }
 ```
 
@@ -158,7 +196,7 @@ fn main() {
   second form, so every definition it prints can be put back on its own.
 - **A name means the nearest definition of that name**: one in the same
   scope, else in the scope around it, and so on out to the top level. So
-  inside `money::convert`, `to_cents` is found in the same scope and `Order`
+  inside `money::convert`, `to_cents` is found in the same scope and `Basket`
   at the top level, and neither needs a path.
 - To name something elsewhere, write a path. It is looked up the same way:
   from inside `money::rules`, `convert::to_cents` finds
@@ -533,164 +571,16 @@ Costs, roughly: `push`, `pop`, indexing and map operations are constant time;
 `+` on text copies both sides; `print` is buffered and cheap, and output
 printed before a fault is still written.
 
-## Using Rust
+## Rust and the browser
 
-A definition can be written in Rust, and can use crates from crates.io.
+Two things are documented separately, since most programs need neither:
 
-```
-crate regex = "1"
-
-rust type Regex = regex::Regex
-
-rust fn compile(pattern: text) -> Regex {
-    regex::Regex::new(pattern)
-}
-
-rust fn find_all(re: Regex, s: text) -> list[text] {
-    re.find_iter(s).map(|m| m.as_str()).collect::<Vec<_>>()
-}
-
-rust fn replace_all(re: Regex, s: text, with: text) -> text = regex::Regex::replace_all
-
-fn main() {
-  let re = compile("[0-9]+")
-  print(join(find_all(re, "a1 b22"), ","))
-}
-```
-
-- `crate NAME = SPEC` adds a dependency. SPEC is what follows `NAME =` in a
-  Cargo.toml: `"1"`, or `{ version = "1", features = ["derive"] }`, or
-  `{ package = "name-with-dashes", version = "1" }`.
-- In the example, `compile` is declared to return `Regex` but its body
-  returns Rust's `Result<Regex, _>`. That is allowed for any `rust fn`: `Ok`
-  gives the value and `Err` stops the program with that error.
-- `rust fn` has a Tern signature and a Rust body. It is called from Tern like
-  any function. The body is the body of a Rust closure: its last expression
-  (or `return`) is the result.
-- `rust fn name(...) -> T = some::rust::path` calls that Rust function with
-  the parameters, in order.
-- `rust type Name = rust::path::Type` makes a Rust type usable in Tern as an
-  opaque value. It has no fields and cannot be built in Tern; it comes from a
-  `rust fn` and is passed back to others.
-
-### Rust calling Tern
-
-A `rust fn` may take a function as a parameter and call it, any number of
-times, before it returns. This is how Rust code that owns a loop (a server,
-an event loop, a parser) drives a Tern program.
-
-```
-// Rust reads the file; Tern decides what to do with each line.
-rust fn each_line(path: text, state: Totals, visit: fn(Totals, text)) {
-    if let Ok(contents) = std::fs::read_to_string(path) {
-        for line in contents.lines() {
-            visit(state, line);
-        }
-    }
-}
-
-struct Totals { lines: int, bytes: int }
-
-fn count(t: Totals, line: text) {
-  t.lines += 1
-  t.bytes += len(line)
-}
-
-fn main() {
-  let t = Totals { lines: 0, bytes: 0 }
-  each_line("notes.txt", t, count)
-  print(t.lines)
-}
-```
-
-- In the Rust body a function parameter is a closure. Its arguments and
-  result convert by the table below, in the other direction: a `text`
-  argument is passed as `&str` and a `text` result comes back as `&str`.
-- A value of any other Tern type (a struct, enum, map, `big`, `result`, a
-  list of structs) crosses as `tern::Any`: Rust cannot look inside it, but can
-  keep it, copy it, pass it to a callback, and return it. That is how state
-  reaches a callback: `state` above is a `tern::Any` in Rust and a `Totals`
-  again in `count`.
-- While a `rust fn` is running with a `rust type` value, that value is lent
-  to it. Using the same value again before it returns (passing it twice, or
-  a callback calling a `rust fn` with it) is a fault. Give the callback what
-  it needs some other way, or keep the value out of the outer call.
-- Callbacks must happen on the thread the program runs on. Calling one from
-  another thread is a fault.
-
-How values cross:
-
-| Tern type | The Rust body receives | The Rust body may return |
-|---|---|---|
-| `int` | `i64` | any integer type |
-| `bool` | `bool` | `bool` |
-| `text` | `&str` (a fault if it is not UTF-8) | `String`, `&str`, `Cow<str>`, `char`, `Vec<u8>`, `&[u8]`, `Cow<[u8]>` |
-| `list[T]` | `Vec<...>` of the above (`Vec<&str>` for `list[text]`) | `Vec<...>` of the above |
-| `float` | `f64` | `f64`, `f32` |
-| `(A, B)` (up to four parts) | a Rust tuple of the above | a Rust tuple of the above |
-| a `rust type` | `&mut Type` | `Type` |
-| `fn(A) -> R` | a closure `Fn(A) -> R` | (cannot be returned) |
-| any other type | `tern::Any` | `tern::Any` |
-| nothing | | `()` |
-
-- Any `text` parameter whose name ends in `_bytes` arrives as `&[u8]` with no
-  UTF-8 check: `rust fn count(re: Regex, line_bytes: text) -> int`. Use this,
-  with a byte-oriented API such as `regex::bytes::Regex`, for text that came
-  from `input()` and may not be UTF-8; a plain `text` parameter would fault.
-- Inside a Rust body, refer to a `rust type` by its Rust path
-  (`regex::Regex`), not its Tern name. A `rust type` cannot be put inside a
-  tuple or list that crosses. A crate needed only for its traits still needs
-  its own `crate` line.
-- Structs, enums, maps, `big` and `result` cross only as `tern::Any`; to let
-  Rust read their contents, pass the parts. To return several things, return
-  a tuple. A Rust `Result` returned from a body
-  is not a Tern `result`: its `Err` is a fault.
-- Inside a body you may write `use` lines and call `&self` or `&mut self`
-  methods on a `rust type` parameter.
-- The `= path` form passes the parameters exactly as received. It suits
-  simple functions; write a body when you need a conversion or an option
-  (for example `regex`'s `replace_all` treats `$` in the replacement
-  specially, and a body can wrap it in `regex::NoExpand`).
-- A body may return `Result<T, E>` for any `E` that implements `Display`. `Ok`
-  gives the value; `Err` is a fault with the error as its message. A panic is
-  also a fault.
-- Rust is compiled when you `put` it. A Rust compile error refuses the write
-  like any other error. Its line numbers count within that one definition, with
-  the `rust fn` line as line 1 (unlike Tern errors, which count within the
-  submitted text). The
-  first `put` that adds a crate downloads and builds it, which takes longer.
-- Lists and text are copied across; a `rust type` value is shared.
-
-## Running in a browser
-
-`tern build --wasm DIR NAME...` makes the named functions callable from a Rust
-program compiled to WebAssembly (for example a Leptos or Yew front-end). It
-writes `DIR/tern_app.o` to link and `DIR/tern_app.rs` to include; each
-function appears in Rust under its own name.
-
-- Only data crosses: parameters and results must be `int`, `bool`, `float`,
-  `text`, or lists and tuples of those. A `result[T]` return becomes Rust's
-  `Result<T, String>`. Inside, the functions may use anything (structs, maps,
-  enums, `big`).
-- The functions, and everything they call, must be Tern. One that reaches a
-  `rust fn` is refused.
-- Nothing is kept between calls, so write these as plain functions of their
-  arguments. `print` goes to a hook the Rust side sets; `input()` is empty.
-- Text comes back to Rust as a `String`; bytes that are not UTF-8 are
-  replaced, so keep such text as numbers if the page needs it exactly.
-- A fault ends the call. By default it is a Rust panic; a page should give
-  `tern_host::set_fault` a function that throws a JavaScript exception
-  instead. Either way treat a fault in a page as a bug to fix, not something
-  to recover from repeatedly: each one leaves a little stack unreclaimed.
-- Link the page with a larger stack than WebAssembly's default 1 MB, for
-  example `cargo:rustc-link-arg=-zstack-size=16777216` in its `build.rs`.
-- The same command also writes `tern_rt.o` and `tern_hot.rs`: the same
-  functions, interpreted by a page that links the `tern` library and loads
-  their definitions as text. `tern bundle -o FILE NAME...` keeps that text in
-  FILE, rewritten after every `put`, `rm` and `mv`, so an open page can load
-  each change. A change to the signature of a function the page calls is
-  refused by the page until it is rebuilt; changes to bodies, and to anything
-  those functions use, are picked up.
+- **Rust.** A definition can be a `rust fn` whose body is Rust, crates from
+  crates.io can be used (`crate regex = "1"`), Rust types can be held as
+  values, and Rust can call Tern functions back. Read `tern help rust`
+  before using any of it.
+- **A browser.** Functions can be built into a WebAssembly page, compiled or
+  interpreted with live reload. Read `tern help browser`.
 
 ## Faults
 

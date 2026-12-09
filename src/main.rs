@@ -65,6 +65,10 @@ run
                       loads it and picks up changes (--remove FILE; no
                       arguments lists them)
   status              how many functions have current compiled code
+
+help
+  help rust           using Rust: rust fn, crates, Rust types, callbacks
+  help browser        building for a WebAssembly page
 ";
 
 fn read_inputs(files: &[String]) -> R<String> {
@@ -254,7 +258,7 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let stack_floor = if cfg!(target_os = "macos") { (&marker as *const u8 as usize).saturating_sub(480 << 20) } else { 0 };
     let fault = check::rt_id("fault");
     let machine =
-        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, free: check::rt_id("free"), pin: check::rt_id("gc_pin"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0) };
+        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, free: check::rt_id("free"), pin: check::rt_id("gc_pin"), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0) };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
@@ -695,6 +699,16 @@ fn real_main() -> R<()> {
         return Ok(());
     };
     let rest = &args[1..];
+    // `tern help rust`, `tern help browser`: the parts of the reference
+    // that most programs do not need.
+    if cmd == "help" && args.len() > 1 {
+        match args[1].as_str() {
+            "rust" => print!("{}", include_str!("../docs/rust.md")),
+            "browser" => print!("{}", include_str!("../docs/browser.md")),
+            other => return Err(format!("no help on `{other}`; topics are: rust, browser")),
+        }
+        return Ok(());
+    }
     if matches!(cmd.as_str(), "help" | "--help" | "-h") {
         print!("{USAGE}");
         return Ok(());

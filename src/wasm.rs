@@ -82,7 +82,7 @@ pub fn closure(db: &Db, names: &[String]) -> R<(Vec<usize>, BTreeSet<usize>, BTr
             ItemKind::Fn(_) => {
                 fns.insert(id);
             }
-            ItemKind::Struct(_) | ItemKind::Enum(_) => {}
+            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Context { .. } => {}
             _ => {
                 return Err(format!(
                     "`{via}` uses the {} `{}`, which is Rust and is not part of a browser build",
@@ -251,6 +251,11 @@ pub mod tern_host {
 
     /// Frees everything allocated since `mark`.
     pub unsafe fn reset(mark: usize) {
+        extern "C" {
+            fn tr_ctx_reset() -> i64;
+        }
+        // The tables that hold what each `with` set are in the arena too.
+        tr_ctx_reset();
         ARENA.with(|a| {
             for (p, size) in a.borrow_mut().drain(mark..) {
                 dealloc(p, Layout::from_size_align_unchecked(size, 16));
