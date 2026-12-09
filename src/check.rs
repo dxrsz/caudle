@@ -303,6 +303,11 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             if upper {
                 return e(line, format!("function names start with a lowercase letter: `{}`", item.name));
             }
+            // The program's entry point: nothing can pass it anything or
+            // take anything from it.
+            if item.name == "main" && (!f.params.is_empty() || f.ret != Ty::Unit) {
+                return e(line, "`main` is where the program starts: it takes no parameters and returns nothing".into());
+            }
             if f.params.len() > MAX_PARAMS {
                 return e(line, format!("a function takes at most {MAX_PARAMS} parameters; group them in a struct"));
             }

@@ -78,7 +78,9 @@ pub fn shared(src: &Path, out: &Path) -> R<()> {
 
 pub fn executable(src: &Path, out: &Path, extra: &[String]) -> R<()> {
     let mut cmd = Command::new(cc());
-    cmd.args(["-O2", "-w", "-o"]).arg(out).arg(src).args(extra).arg("-lm");
+    // `pow(x, 0.5)` must be the same `pow` the interpreter calls, not a
+    // square root the compiler prefers; and generated code nests deeply.
+    cmd.args(["-O2", "-w", "-fno-builtin-pow"]).args(deep()).arg("-o").arg(out).arg(src).args(extra).arg("-lm");
     // The same stack `tern run` has, so a program that runs there does not
     // overflow once built. (The most arm64 macOS allows.)
     if cfg!(target_os = "macos") {
@@ -101,6 +103,15 @@ pub fn ensure_runtime(cache: &Path) -> R<PathBuf> {
 
 /// Compiles `<key>.c` to `<key>.o` in `dir` for every key, several files
 /// per compiler process and several processes at once.
+/// Clang stops at 256 nested brackets unless told otherwise.
+fn deep() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &["-fbracket-depth=100000"]
+    } else {
+        &[]
+    }
+}
+
 pub fn objects(dir: &Path, keys: &[String]) -> R<()> {
     if keys.is_empty() {
         return Ok(());
@@ -116,7 +127,7 @@ pub fn objects(dir: &Path, keys: &[String]) -> R<()> {
             s.spawn(|| loop {
                 let Some(chunk) = queue.lock().unwrap().pop() else { break };
                 let mut cmd = Command::new(cc());
-                cmd.current_dir(&tmp).args(["-O2", "-w", "-fPIC", "-c"]);
+                cmd.current_dir(&tmp).args(["-O2", "-w", "-fPIC", "-fno-builtin-pow", "-c"]).args(deep());
                 cmd.args(chunk.iter().map(|k| format!("../{k}.c")));
                 let done = run(&mut cmd).and_then(|()| {
                     for k in chunk {

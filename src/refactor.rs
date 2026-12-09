@@ -285,8 +285,17 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
             supply.insert(g, how);
         }
     }
+    // A default that calls a function gaining the parameter would need the
+    // parameter itself.
+    if let Some(d) = &default_expr {
+        if let Some(n) = names_in(d).into_iter().find(|n| gain.contains(n)) {
+            problems.push(format!("the default calls `{n}`, which is gaining the parameter; give a default that does not"));
+        }
+    }
     // A parameter hides a context or function of the same name. If a
     // function gaining it uses one, its meaning would change unasked.
+    let gaining: Vec<usize> = gain.iter().map(|g| db.names[g]).collect();
+    db.load(&gaining)?;
     for g in &gain {
         let item = &db.defs[&db.names[g]].item;
         if let Some(hidden) = uses_definition_named(db, item, &param.name) {
@@ -370,6 +379,18 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
 /// and how many literals were changed.
 pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>) -> R<(String, usize, usize)> {
     let default_expr = default.map(parse_expr).transpose()?;
+    if let Some(d) = &default_expr {
+        let mut holder = vec![Stmt { kind: SK::Expr(d.clone()), line: 0 }];
+        let mut makes_one = false;
+        each_expr(&mut holder, &mut |e| {
+            if matches!(&e.kind, EK::StructLit(n, _) if leaf(n) == leaf(target)) {
+                makes_one = true;
+            }
+        });
+        if makes_one {
+            return Err(format!("the default makes a `{target}`, which would itself need the new field; give a default that does not\nnothing was changed"));
+        }
+    }
     let id = db.get(target)?.id;
     db.load(&[id])?;
     let mut item = db.defs[&id].item.clone();

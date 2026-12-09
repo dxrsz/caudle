@@ -351,6 +351,20 @@ r3 test --uncovered | grep -q 'of 4 function(s) are not called by any passing te
 r3 find --text walk | grep -q '5 | return 1 + walk(n - 1)' && ! r3 find --text walk | grep -q '1 | fn walk'; reg $? "find --text searches bodies, not first lines"
 [ "$(r3 index f leaf 2> /dev/null | wc -l | tr -d ' ')" != 0 ] || r3 index nosuch 2>&1 | grep -q 'no scope'; reg $? "index takes several scopes"
 
+# Found by the third round's tester.
+YD="$W/adv3"; mkdir "$YD"; a3() { db=$1; shift; "$T" --db "$YD/$db.db" "$@"; }
+printf 'context kx: int = 3\nfn g(x: int) -> int {\n  return x + kx\n}\nfn main() {\n  print(g(1))\n}\n' | a3 1 put > /dev/null
+a3 1 add-param 'kx: int' g --default 0 2>&1 | grep -q 'would hide there' && [ "$(a3 1 run --interp --no-warm)" = 4 ]; reg $? "add-param refuses a name that hides a context in the function named"
+printf 'struct P { a: int }\nfn mk() -> P { return P { a: 1 } }\nfn leaf(x: int) -> int {\n  return x\n}\nfn main() {\n  print(leaf(2))\n}\n' | a3 2 put > /dev/null
+a3 2 add-param 'q: int' leaf --default 'leaf(1)' 2>&1 | grep -q 'is gaining the parameter' && a3 2 add-field P 'c: list[P]' --default '[P{a:2}]' 2>&1 | grep -q 'would itself need the new field'; reg $? "a default that needs what is being added is refused, not a crash"
+printf 'fn forever() -> int {\n  var i = 0\n  while true { i += 1 }\n  return i\n}\ntest inf { expect forever() == 1 }\ntest fast { expect 1 == 1 }\n' | a3 3 put | grep -q 'tests: 0 unaffected, 1 rerun in .* ms: 1 pass, 1 pending'; reg $? "a test that loops is pending, and a quick test in the same write still runs"
+printf 'fn main(q: int) {\n  print(q)\n}\n' | a3 4 put 2>&1 | grep -q 'takes no parameters'; reg $? "a main that could not be run is refused when written"
+printf 'fn main() {\n  for l in input() { print(pow(parse_float(l), 0.5)) }\n}\n' | a3 5 put > /dev/null; a3 5 build -o "$YD/p5" > /dev/null
+[ "$(echo 5e-301 | a3 5 run --interp --no-warm)" = "$(echo 5e-301 | "$YD/p5")" ]; reg $? "pow gives the same answer built as interpreted"
+printf 'fn f() -> int {\n  return 1\n}\ntest t { expect f() == 1 }\n' | a3 7 put > /dev/null; printf 'fn f() -> int {\n  return 2\n}\n' | a3 7 put > /dev/null
+printf 'fn f() -> int {\n  return 1\n}\n' | a3 7 put | grep -q 't is passing again' && cp -R "$YD/7.db" "$YD/8.db" && a3 8 test --list | grep -q '^pass    t'; reg $? "a result restored by putting code back is announced; a copied database keeps its results"
+a3 7 mv f f 2>&1 | grep -q 'already called that' && a3 7 replace x x 2>&1 | grep -q 'nothing to replace'; reg $? "no-op renames and replacements are refused"
+
 # Small things a developer trips on.
 UD="$W/ux.db"; ux() { "$T" --db "$UD" "$@"; }
 printf 'struct Doc { text: text, list: list[int] }\nfn first(d: Doc) -> int {\n  let map = {"a": 1}\n  let text = d.text\n  return d.list[0] + map["a"] + len(text)\n}\nfn main() {\n  print(first(Doc { text: "ab", list: [5] }))\n}\n' | ux put > /dev/null && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "text, list and map can be the names of variables and fields"

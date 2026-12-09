@@ -293,9 +293,23 @@ impl Db {
         }
     }
 
+    /// Identifies a definition's stored content: its text as stored, read
+    /// back, without its comment and under a fixed name, so that neither a
+    /// rename nor how the definition was arrived at (just checked, or read
+    /// from its file) changes it.
     fn own_hash(&self, id: usize) -> String {
-        let namer = self.id_namer();
-        hash(&Pr { namer: &namer, py: false, doc: false, sugar: false, user: &|_| false }.item(&self.defs[&id].item))
+        let text = self.def_text(id);
+        let body = text.split_once('\n').map_or("", |p| p.1);
+        match parse_items(body).ok().filter(|v| v.len() == 1).and_then(|mut v| v.pop()) {
+            Some(mut item) => {
+                item.name = "self".into();
+                hash(&Pr { namer: &|n: &str| n.to_string(), py: false, doc: false, sugar: false, user: &|_| false }.item(&item))
+            }
+            None => {
+                let namer = self.id_namer();
+                hash(&Pr { namer: &namer, py: false, doc: false, sugar: false, user: &|_| false }.item(&self.defs[&id].item))
+            }
+        }
     }
 
     /// Reads the full stored text of the given definitions.

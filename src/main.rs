@@ -448,7 +448,9 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
                 close(0);
                 // During a write, a test gets what is left of the few seconds
                 // the write allows; `tern test` gives each its full time.
-                let left = budget.map_or(TEST_SECONDS, |b| (b.saturating_sub(start.elapsed()).as_secs() as u32 + 1).min(TEST_SECONDS));
+                // During a write no single test may take more than a second:
+                // one that loops must not use up the time the rest need.
+                let left = if budget.is_some() { 1 } else { TEST_SECONDS };
                 alarm(left);
                 interp::COVER = cover.as_mut_ptr();
                 interp::COVER_LEN = cover.len();
@@ -481,7 +483,7 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
                     // marked so that later writes do not spend their time
                     // on it again.
                     out.push((*t, false, began.elapsed().as_millis() as u64, tests::SLOW.to_string(), Vec::new()));
-                    break;
+                    continue;
                 }
                 msg = format!("{msg}\nran for more than {TEST_SECONDS} seconds and was stopped").trim().to_string();
             } else if !pass && msg.is_empty() {
@@ -532,8 +534,18 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
     // Tests that ran out of time during an earlier write and have not been
     // changed since: left for `tern test`, not tried again on every write.
     let mut slow = Vec::new();
+    // Tests whose result changed without running: the code went back to
+    // something they had already been run against.
+    let mut restored = Vec::new();
     for id in &ids {
+        let before = recs.get(id).and_then(|rs| rs.first()).map(|r| (r.key.clone(), r.pass));
         let known = recs.get_mut(id).is_some_and(|rs| tests::settle(db, *id, rs));
+        if known && !all {
+            let now = &recs[id][0];
+            if before.as_ref().is_some_and(|(k, pass)| *k != now.key && *pass != now.pass) && now.msg != tests::SLOW {
+                restored.push((*id, now.pass));
+            }
+        }
         let is_slow = known && recs[id][0].msg == tests::SLOW;
         if is_slow && budget.is_some() && !all {
             slow.push(*id);
@@ -556,10 +568,12 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
     let ran: Vec<_> = ran.into_iter().filter(|r| r.3 != tests::SLOW).collect();
     let ran_ids: Vec<usize> = ran.iter().map(|r| r.0).collect();
     let pending = stale.len() - ran.len() + slow.len();
+    let before = stale.len();
     let stale: Vec<usize> = stale.into_iter().filter(|id| !recs.get(id).is_some_and(|r| r[0].msg == tests::SLOW)).collect();
+    let newly_slow = before - stale.len();
     let passed = ran.iter().filter(|r| r.1).count();
     let failing: Vec<usize> = ids.iter().copied().filter(|id| !stale.contains(id) || ran_ids.contains(id)).filter(|id| recs.get(id).is_some_and(|r| !r[0].pass && r[0].msg != tests::SLOW)).collect();
-    let unaffected = ids.len() - stale.len() - slow.len();
+    let unaffected = ids.len() - stale.len() - slow.len() - newly_slow;
     let old_failures = failing.iter().filter(|id| !ran_ids.contains(id)).count();
     let mut line = format!("tests: {unaffected} unaffected");
     if old_failures > 0 {
@@ -576,6 +590,9 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
         line.push_str(&format!(", {pending} pending (run `tern test` to finish them)"));
     }
     println!("{line}");
+    for (id, pass) in &restored {
+        println!("  {} is {} again: the code is back to what it was last run against", db.defs[id].item.name, if *pass { "passing" } else { "failing" });
+    }
     // Which were rerun, so that the selection can be seen to be right.
     if !ran.is_empty() {
         let mut names: Vec<&str> = ran_ids.iter().map(|id| db.defs[id].item.name.as_str()).collect();
@@ -893,6 +910,9 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
     if old.is_empty() {
         return Err(USAGE.into());
     }
+    if old == new {
+        return Err("OLD and NEW are the same: there is nothing to replace".into());
+    }
     let mut names = db.in_scope(&scope);
     if let Some(pattern) = &name {
         names.retain(|n| glob(pattern, n) || glob(pattern, syntax::leaf(n)));
@@ -916,7 +936,13 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         let (a, b): (Vec<&str>, Vec<&str>) = (shown.lines().collect(), after.lines().collect());
         let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
         let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
-        let (gone, come) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+        let (mut gone, mut come): (Vec<&str>, Vec<&str>) = (a[head..a.len() - tail].to_vec(), b[head..b.len() - tail].to_vec());
+        // Same number of lines: show only those that differ.
+        if gone.len() == come.len() {
+            let keep: Vec<bool> = gone.iter().zip(&come).map(|(x, y)| x != y).collect();
+            gone = gone.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(l, _)| l).collect();
+            come = come.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(l, _)| l).collect();
+        }
         lines += gone.len().max(come.len());
         if sample.len() < 5 {
             let mut s = format!("  {}:", item.name);
@@ -1186,7 +1212,7 @@ fn real_main() -> R<()> {
     if cmd == "put" {
         let _ = PUT_TEXT.set(read_inputs(rest)?);
     }
-    let mut db = Db::open(&dir, writes || matches!(cmd.as_str(), "reindex" | "bundle" | "test"))?;
+    let mut db = Db::open(&dir, writes || matches!(cmd.as_str(), "reindex" | "bundle"))?;
     let mut result = command(&mut db, &cmd, rest);
     if result.is_ok() && writes && !rest.iter().any(|a| a == "--dry-run") {
         result = refresh_bundles(&mut db, false);
@@ -1493,6 +1519,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
             println!("dry run: nothing was changed");
         }
+        "mv" if rest.len() == 2 && rest[0] == rest[1] => return Err(format!("`{}` is already called that", rest[0])),
         "mv" => {
             let [old, new] = rest else { return Err("usage: tern mv OLD NEW   |   tern mv OLDSCOPE:: NEWSCOPE::".into()) };
             let n = db.mv(old, new)?;

@@ -1,0 +1,546 @@
+=== 21 Indexes
+- `CREATE INDEX ON :Label(prop)` indexes that property for nodes with that
+  label; `DROP INDEX ON :Label(prop)` removes it. Creating one that exists,
+  or dropping one that does not, is an error.
+- `SHOW INDEXES` is a table: LABEL, PROPERTY, ENTRIES (how many nodes are in
+  the index), in label then property order.
+- An index never changes what a query returns or the order of its rows, only
+  how fast it is found. It is kept up to date by every `CREATE`, `SET`,
+  `REMOVE`, `DELETE` and `MERGE`.
+- A node whose indexed property is missing is not in the index.
+--- example
+CREATE (:P {name: "Ann", age: 30}), (:P {name: "Bob", age: 25}), (:P {name: "Cy"}), (:Q {name: "Ann"})
+CREATE INDEX ON :P(name)
+CREATE INDEX ON :P(age)
+CREATE INDEX ON :P(name)
+SHOW INDEXES
+MATCH (p:P {name: "Ann"}) RETURN p
+MATCH (p:P) WHERE p.age = 25 RETURN p.name
+MATCH (p:P {name: "Bob"}) SET p.name = "Rob", p.age = null
+MATCH (p:P {name: "Bob"}) RETURN p
+MATCH (p:P {name: "Rob"}) RETURN p
+CREATE (:P {name: "Ann", age: 31})
+MATCH (p:P {name: "Ann"}) RETURN p.age ORDER BY p.age
+MATCH (p:P {name: "Cy"}) DELETE p
+SHOW INDEXES
+DROP INDEX ON :P(age)
+DROP INDEX ON :P(age)
+SHOW INDEXES
+
+=== 22 Constraints
+- `CREATE CONSTRAINT ON (p:Person) ASSERT p.email IS UNIQUE`: no two nodes
+  with that label may have the same value for the property (nodes without
+  it are unconstrained).
+- `CREATE CONSTRAINT ON (p:Person) ASSERT exists(p.name)`: every node with
+  that label must have the property.
+- Creating a constraint the data already breaks is an error naming a node
+  that breaks it. `DROP CONSTRAINT ON ...` with the same wording removes one.
+- A statement that would break a constraint fails and changes nothing, with
+  `error: constraint violated: ` and which constraint and which node.
+- `SHOW CONSTRAINTS` is a table: LABEL, PROPERTY, KIND (`unique` or
+  `exists`).
+- A unique constraint also serves as an index, and shows in `SHOW INDEXES`.
+--- example
+CREATE (:P {name: "Ann", email: "ann@x.io"}), (:P {name: "Bob", email: "bob@x.io"}), (:P {name: "Cy"})
+CREATE CONSTRAINT ON (p:P) ASSERT p.email IS UNIQUE
+CREATE CONSTRAINT ON (p:P) ASSERT exists(p.name)
+SHOW CONSTRAINTS
+CREATE (:P {name: "Di", email: "ann@x.io"})
+CREATE (:P {email: "new@x.io"})
+CREATE (:P {name: "Ed", email: "ed@x.io"}), (:P {name: "Flo", email: "ed@x.io"})
+MATCH (p:P) RETURN count(*)
+MATCH (p:P {name: "Bob"}) SET p.email = "ann@x.io"
+MATCH (p:P {name: "Bob"}) REMOVE p.name
+MATCH (p:P) SET p.email = "same@x.io"
+MATCH (p:P) RETURN p.name, p.email ORDER BY p.name
+CREATE (:Q {email: "ann@x.io"})
+MATCH (q:Q) SET q:P
+CREATE CONSTRAINT ON (q:Q) ASSERT exists(q.name)
+DROP CONSTRAINT ON (p:P) ASSERT p.email IS UNIQUE
+CREATE (:P {name: "Di", email: "ann@x.io"})
+SHOW CONSTRAINTS
+SHOW INDEXES
+
+=== 23 Transactions
+- `BEGIN` starts a transaction, `COMMIT` keeps what was done in it,
+  `ROLLBACK` undoes all of it, including the numbers given to nodes and
+  relationships, indexes and constraints.
+- Inside a transaction statements run and print as usual, and can see what
+  earlier ones in it did. A statement that fails is undone by itself as
+  always; the transaction carries on.
+- Transactions do not nest. `COMMIT` or `ROLLBACK` with none open is an
+  error. A script that ends inside one is rolled back, printing
+  `error: transaction left open; rolled back`.
+- `BEGIN`, `COMMIT` and `ROLLBACK` print `begun`, `committed`, `rolled back`.
+--- example
+CREATE (:P {name: "Ann"})
+BEGIN
+CREATE (:P {name: "Bob"})-[:KNOWS]->(:P {name: "Cy"})
+MATCH (p:P) RETURN count(*)
+MATCH (p:P {name: "Ann"}) SET p.age = 30
+ROLLBACK
+MATCH (p:P) RETURN p
+BEGIN
+CREATE (:P {name: "Di"})
+BEGIN
+CREATE INDEX ON :P(name)
+MATCH (p:P {name: "Di"}) DELETE p
+CREATE (:P {name: "Eve"})
+COMMIT
+COMMIT
+MATCH (p:P) RETURN p
+SHOW INDEXES
+ROLLBACK
+BEGIN
+CREATE (:P {name: "Flo"})
+
+=== 24 Parameters
+- `:param name => expression` sets a parameter; `:params` lists them as a
+  table (NAME, VALUE) in name order; `:param name => null` removes one, and
+  `:params clear` removes all.
+- `$name` in a query is the parameter's value. It can stand anywhere a
+  value can, including as the whole property map of a node pattern
+  (`CREATE (:P $props)`), in `SKIP` and `LIMIT`, and in `UNWIND $rows`.
+- Using a parameter that is not set is an error.
+- Parameters are not part of the graph: `ROLLBACK` does not touch them.
+--- example
+:param name => "Ann"
+:param minAge => 20 + 5
+:param rows => [{name: "Ann", age: 30}, {name: "Bob", age: 22}, {name: "Cy", age: 41}]
+:params
+UNWIND $rows AS row CREATE (:P {name: row.name, age: row.age})
+MATCH (p:P {name: $name}) RETURN p
+MATCH (p:P) WHERE p.age > $minAge RETURN p.name ORDER BY p.name
+:param props => {name: "Di", age: 19}
+CREATE (p:P $props) RETURN p
+:param n => 2
+MATCH (p:P) RETURN p.name ORDER BY p.name SKIP 1 LIMIT $n
+MATCH (p:P) RETURN $missing
+:param name => null
+:params
+RETURN $name
+:params clear
+:params
+
+=== 25 UNION
+`query UNION query` joins the rows of two or more queries, removing
+duplicates; `UNION ALL` keeps them. Every part must return the same column
+names in the same order, or it is an error. Rows keep the order of the parts.
+`UNION` and `UNION ALL` cannot be mixed in one statement.
+--- example
+CREATE (:P {name: "Ann", city: "Leeds"}), (:P {name: "Bob", city: "York"}), (:Co {name: "Acme", city: "Leeds"})
+MATCH (p:P) RETURN p.name AS name UNION MATCH (c:Co) RETURN c.name AS name
+MATCH (p:P) RETURN p.city AS city UNION MATCH (c:Co) RETURN c.city AS city
+MATCH (p:P) RETURN p.city AS city UNION ALL MATCH (c:Co) RETURN c.city AS city
+RETURN 1 AS x UNION RETURN 2 AS x UNION RETURN 1 AS x
+RETURN 1 AS x UNION RETURN 2 AS y
+RETURN 1 AS x UNION RETURN 2 AS x UNION ALL RETURN 3 AS x
+MATCH (p:P) RETURN p.name AS n, "person" AS kind UNION ALL MATCH (c:Co) RETURN c.name AS n, "company" AS kind
+
+=== 26 Patterns as conditions
+- A pattern may be used as a condition in `WHERE`: `WHERE (a)-[:KNOWS]->(b)`
+  is true if the pattern can be matched with the variables already bound.
+  New variables may not be introduced there. `NOT (a)-->()` is the usual way
+  to find nodes with no outgoing relationships.
+- `exists((a)-[:KNOWS]->())` is the same, usable anywhere an expression is.
+- A pattern comprehension builds a list: `[(a)-[:KNOWS]->(f) | f.name]`,
+  optionally with `WHERE`; new variables there are local to it.
+- `size(pattern comprehension)` is the usual way to count neighbours.
+--- example
+CREATE (:P {name: "Ann"}), (:P {name: "Bob"}), (:P {name: "Cy"}), (:P {name: "Di"})
+MATCH (a {name: "Ann"}), (b {name: "Bob"}), (c {name: "Cy"}) CREATE (a)-[:KNOWS]->(b), (a)-[:KNOWS]->(c), (b)-[:KNOWS]->(c), (c)-[:LIKES]->(a)
+MATCH (p:P) WHERE (p)-[:KNOWS]->() RETURN p.name
+MATCH (p:P) WHERE NOT (p)--() RETURN p.name
+MATCH (a:P), (b:P) WHERE (a)-[:KNOWS]->(b) AND NOT (b)-[:KNOWS]->(a) RETURN a.name, b.name
+MATCH (p:P) RETURN p.name, exists((p)<-[:KNOWS]-()) AS known
+MATCH (p:P) RETURN p.name, [(p)-[:KNOWS]->(f) | f.name] AS friends
+MATCH (p:P) RETURN p.name, size([(p)--(x) | x]) AS degree ORDER BY degree DESC, p.name
+MATCH (p:P) RETURN p.name, [(p)-[:KNOWS]->(f) WHERE f.name > "B" | toUpper(f.name)] AS late
+MATCH (p:P) WHERE (p)-[:KNOWS]->(q) RETURN p.name
+MATCH (p:P) WHERE (p)-[:KNOWS*2]->() RETURN p.name
+
+=== 27 What is in the graph
+- `SHOW LABELS`: a table of LABEL and NODES (how many), in label order.
+- `SHOW TYPES`: TYPE and RELATIONSHIPS, in type order.
+- `SHOW KEYS`: every property name in use, with how many nodes and how many
+  relationships have it: KEY, NODES, RELATIONSHIPS.
+- `SHOW SCHEMA`: for each pair of labels joined by a relationship type, a row
+  FROM, TYPE, TO, COUNT, sorted; a node with several labels counts under
+  each, and one with none under `-`.
+- `SHOW STATS`: one row: NODES, RELATIONSHIPS, LABELS, TYPES, INDEXES,
+  CONSTRAINTS.
+--- example
+SHOW STATS
+SHOW LABELS
+CREATE (:P:Admin {name: "Ann", age: 30}), (:P {name: "Bob"}), (:Co {name: "Acme", size: 9}), ()
+MATCH (a {name: "Ann"}), (b {name: "Bob"}), (k:Co) CREATE (a)-[:KNOWS {since: 2020}]->(b), (a)-[:WORKS_AT]->(k), (b)-[:WORKS_AT {since: 2021}]->(k)
+MATCH (b {name: "Bob"}), (n) WHERE size(labels(n)) = 0 CREATE (b)-[:OWNS]->(n)
+CREATE INDEX ON :P(name)
+SHOW LABELS
+SHOW TYPES
+SHOW KEYS
+SHOW SCHEMA
+SHOW STATS
+
+=== 28 Loading data
+`LOAD CSV` reads the lines that follow the statement, up to a line that is
+just a full stop, as comma-separated values, and runs the rest of the
+statement once for each line:
+
+    LOAD CSV WITH HEADERS AS row CREATE (:P {name: row.name, age: toInteger(row.age)})
+    name,age
+    Ann,30
+    .
+
+- With `WITH HEADERS` the first line names the columns and `row` is a map;
+  without it `row` is a list.
+- Values are text; an empty value is `null`. A value in double quotes may
+  contain commas, and `""` for a double quote.
+- A line with the wrong number of values is `error: line N: ` and the whole
+  load changes nothing.
+- The closing line reports the total for the whole load.
+--- example
+LOAD CSV WITH HEADERS AS row CREATE (:P {name: row.name, age: toInteger(row.age), city: row.city})
+name,age,city
+Ann,30,Leeds
+"Bob, Jr",25,
+Cy,,"York ""the"" city"
+.
+MATCH (p:P) RETURN p ORDER BY p.name
+LOAD CSV AS line MATCH (a:P {name: line[0]}), (b:P {name: line[1]}) CREATE (a)-[:KNOWS {since: toInteger(line[2])}]->(b)
+Ann,Cy,2020
+Cy,Ann,2021
+Ann,Nobody,2022
+.
+MATCH (a)-[r]->(b) RETURN a.name, r.since, b.name
+LOAD CSV WITH HEADERS AS row CREATE (:Q {a: row.a})
+a,b
+1,2
+3
+.
+MATCH (q:Q) RETURN count(*)
+LOAD CSV WITH HEADERS AS row MERGE (c:City {name: coalesce(row.city, "unknown")}) RETURN count(*)
+city
+Leeds
+Leeds
+
+York
+.
+MATCH (c:City) RETURN c.name ORDER BY c.name
+
+=== 29 Dumping the graph
+`DUMP` prints statements that would rebuild the graph in an empty database:
+indexes and constraints first, then one `CREATE` per node in order, then one
+statement per relationship. Because rebuilt nodes are numbered from 1 again,
+each node is given a temporary property `_id` holding its old number, the
+relationships are created by matching on it, and a last statement removes
+it. Running a dump's output in a fresh database, and dumping again, must
+give exactly the same text.
+--- example
+DUMP
+CREATE (:P:Admin {name: "Ann", tags: ["a", "b"], ok: true})-[:KNOWS {since: 2020}]->(:P {name: "Bob \"B\"", score: 1.5})
+CREATE (), (:City {name: "Leeds"})
+MATCH (n) WHERE size(labels(n)) = 0 DELETE n
+MATCH (b:P {score: 1.5}), (c:City) CREATE (b)-[:LIVES_IN]->(c)
+CREATE INDEX ON :P(name)
+CREATE CONSTRAINT ON (c:City) ASSERT c.name IS UNIQUE
+DUMP
+
+=== 30 Degree and components
+Graph algorithms are called as procedures: `CALL name(arguments) YIELD
+columns`, after which the query carries on as usual (`WHERE`, `RETURN`, and
+so on). With no `YIELD`, a `CALL` standing alone prints all its columns.
+
+- `CALL algo.degree()` yields `node`, `in`, `out`, `total` for every node.
+  An optional argument limits it to one relationship type.
+- `CALL algo.components()` yields `node` and `component`: nodes joined by
+  relationships in either direction are in the same component. Components
+  are numbered from 1 in the order of their earliest node.
+- An unknown procedure, or a `YIELD` of a column it does not have, is an
+  error.
+--- example
+UNWIND ["A", "B", "C", "D", "E", "F"] AS x CREATE (:S {name: x})
+UNWIND [["A", "B"], ["B", "C"], ["A", "C"], ["D", "E"]] AS pr MATCH (a:S {name: pr[0]}), (b:S {name: pr[1]}) CREATE (a)-[:LINE]->(b)
+MATCH (a:S {name: "C"}), (b:S {name: "A"}) CREATE (a)-[:BACK]->(b)
+CALL algo.degree()
+CALL algo.degree("LINE") YIELD node, out WHERE out > 0 RETURN node.name, out ORDER BY out DESC, node.name
+CALL algo.components() YIELD node, component RETURN component, collect(node.name) AS members ORDER BY component
+CALL algo.components() YIELD node, component WITH component, count(*) AS size RETURN max(size) AS largest, count(*) AS components
+CALL algo.nosuch()
+CALL algo.degree() YIELD node, sideways RETURN node
+
+=== 31 Weighted shortest paths
+`CALL algo.dijkstra(from, to, "prop")` finds the cheapest path between two
+nodes, following relationships in their direction, where each costs its
+value for that property (a number that is not negative; a relationship
+without it, or with something else, is not followed). It yields `path` and
+`cost`. Between paths of equal cost, the one with fewer relationships wins,
+then the one found first. No path: no row. A fourth argument, `"both"`,
+follows relationships in either direction.
+
+`CALL algo.distances(from, "prop")` yields `node` and `cost` for every node
+that can be reached, cheapest first, then in node order.
+--- example
+UNWIND ["A", "B", "C", "D", "E"] AS x CREATE (:S {name: x})
+UNWIND [["A", "B", 4], ["A", "C", 1], ["C", "B", 2], ["B", "D", 5], ["C", "D", 8], ["D", "E", 3]] AS t MATCH (a:S {name: t[0]}), (b:S {name: t[1]}) CREATE (a)-[:ROAD {km: t[2]}]->(b)
+MATCH (a:S {name: "A"}), (b:S {name: "D"}) CALL algo.dijkstra(a, b, "km") YIELD path, cost RETURN [n IN nodes(path) | n.name] AS route, cost
+MATCH (a:S {name: "A"}), (b:S {name: "E"}) CALL algo.dijkstra(a, b, "km") YIELD path, cost RETURN length(path), cost
+MATCH (a:S {name: "E"}), (b:S {name: "A"}) CALL algo.dijkstra(a, b, "km") YIELD path, cost RETURN cost
+MATCH (a:S {name: "E"}), (b:S {name: "A"}) CALL algo.dijkstra(a, b, "km", "both") YIELD path, cost RETURN [n IN nodes(path) | n.name] AS route, cost
+MATCH (a:S {name: "A"}) CALL algo.distances(a, "km") YIELD node, cost RETURN node.name, cost
+MATCH (a:S {name: "A"}), (b:S {name: "B"}) CREATE (a)-[:ROAD {km: 1.5}]->(b), (a)-[:ROAD]->(b)
+MATCH (a:S {name: "A"}), (b:S {name: "B"}) CALL algo.dijkstra(a, b, "km") YIELD path, cost RETURN path, cost
+MATCH (a:S {name: "A"}), (b:S {name: "A"}) CALL algo.dijkstra(a, b, "km") YIELD path, cost RETURN path, cost
+
+=== 32 Ranking nodes
+`CALL algo.pagerank(iterations, damping)` yields `node` and `score`. Every
+node starts at 1 divided by the number of nodes. On each iteration a node's
+new score is (1 − damping) divided by the number of nodes, plus damping
+times the sum, over the relationships pointing at it, of the source's score
+divided by the source's number of outgoing relationships. A node with no
+outgoing relationships shares its score equally among all nodes. Scores are
+decimal numbers; rows come highest first, then in node order.
+
+`CALL algo.triangles()` yields `node` and `triangles`: how many triangles
+the node is part of, treating relationships as undirected and ignoring
+duplicates and loops. `CALL algo.triangles() YIELD node, triangles RETURN
+sum(triangles) / 3` is the number of triangles in the graph.
+--- example
+UNWIND ["A", "B", "C", "D"] AS x CREATE (:S {name: x})
+UNWIND [["A", "B"], ["B", "C"], ["C", "A"], ["D", "A"], ["A", "C"]] AS pr MATCH (a:S {name: pr[0]}), (b:S {name: pr[1]}) CREATE (a)-[:LINK]->(b)
+CALL algo.pagerank(1, 0.85) YIELD node, score RETURN node.name, score
+CALL algo.pagerank(20, 0.85) YIELD node, score RETURN node.name, score
+CALL algo.pagerank(0, 0.85) YIELD node, score RETURN sum(score)
+CALL algo.triangles() YIELD node, triangles RETURN node.name, triangles ORDER BY node.name
+CALL algo.triangles() YIELD node, triangles RETURN sum(triangles) / 3 AS total
+CREATE (:S {name: "E"})
+CALL algo.pagerank(10, 0.5) YIELD node, score RETURN node.name, score
+CALL algo.pagerank(-1, 0.85)
+CALL algo.pagerank(10, 1.5)
+
+=== 33 Ordering a graph
+- `CALL algo.toposort(type)` yields `node` and `position` (from 1): an order
+  in which every relationship of that type goes from an earlier node to a
+  later one. Among nodes that could come next, the earliest created comes
+  first. If the relationships form a cycle it is an error that names the
+  nodes of one cycle in order.
+- `CALL algo.cycles(type)` yields `cycle`, a path, for each simple cycle
+  following relationships of that type in their direction; each cycle once,
+  starting at its earliest node; shortest first, then in the usual order.
+- `CALL algo.layers(type)` yields `node` and `layer`: 1 for nodes with
+  nothing pointing at them, otherwise one more than the highest layer of
+  what points at them. A cycle is an error.
+--- example
+UNWIND ["shirt", "tie", "jacket", "belt", "trousers", "shoes", "socks"] AS x CREATE (:T {name: x})
+UNWIND [["shirt", "tie"], ["tie", "jacket"], ["shirt", "belt"], ["trousers", "belt"], ["belt", "jacket"], ["trousers", "shoes"], ["socks", "shoes"]] AS pr MATCH (a:T {name: pr[0]}), (b:T {name: pr[1]}) CREATE (a)-[:BEFORE]->(b)
+CALL algo.toposort("BEFORE") YIELD node, position RETURN position, node.name
+CALL algo.layers("BEFORE") YIELD node, layer RETURN layer, collect(node.name) AS items ORDER BY layer
+CALL algo.cycles("BEFORE") YIELD cycle RETURN cycle
+MATCH (a:T {name: "jacket"}), (b:T {name: "shirt"}) CREATE (a)-[:BEFORE]->(b)
+CALL algo.toposort("BEFORE")
+CALL algo.cycles("BEFORE") YIELD cycle RETURN [n IN nodes(cycle) | n.name] AS around, length(cycle)
+CALL algo.layers("BEFORE")
+CALL algo.toposort("NOPE") YIELD node, position RETURN count(*)
+
+=== 34 Dates
+- `date("2025-01-31")` is a date value; `date()` is today, which is fixed at
+  2025-01-01 unless set with `:today 2025-06-30`. A date prints as
+  `2025-01-31`, can be stored as a property, and compares and sorts by time.
+- `d.year`, `d.month`, `d.day`, `d.weekday` (1 for Monday to 7), `d.week`
+  (ISO week number), `d.dayOfYear`.
+- `d + duration({days: 3, months: 1, years: 1, weeks: 2})` and `d - ...`.
+  Months and years are added first; a day that does not exist in the
+  resulting month becomes its last day.
+- `duration.between(d1, d2)` is a map `{years, months, days}`;
+  `duration.inDays(d1, d2)` is a whole number.
+- A bad date is an error.
+--- example
+RETURN date("2025-01-31") AS d, date() AS today
+:today 2025-06-30
+RETURN date(), date().year, date().month, date().day, date().weekday, date().week, date().dayOfYear
+RETURN date("2024-02-29") + duration({years: 1}), date("2025-01-31") + duration({months: 1}), date("2025-03-31") - duration({months: 1, days: 1})
+RETURN date("2025-01-01") + duration({weeks: 2, days: 3}), date("2025-12-30") + duration({days: 5})
+RETURN duration.between(date("2024-01-15"), date("2025-03-20")), duration.inDays(date("2025-01-01"), date("2025-12-31"))
+RETURN date("2025-01-01") < date("2025-01-02"), date("2025-01-01") = date("2025-01-01")
+CREATE (:E {name: "launch", on: date("2025-09-01")}), (:E {name: "review", on: date("2025-03-15")}), (:E {name: "party", on: date("2025-12-20")})
+MATCH (e:E) WHERE e.on > date() RETURN e.name, e.on, duration.inDays(date(), e.on) AS in ORDER BY e.on
+MATCH (e:E) RETURN e.on.month AS m, collect(e.name) ORDER BY m
+MATCH (e:E) RETURN e ORDER BY e.on DESC LIMIT 1
+RETURN date("2025-02-30")
+RETURN date("yesterday")
+RETURN date("2024-12-30").week, date("2021-01-03").week, date("2025-06-30") - duration({years: 1, months: 4})
+
+=== 35 Stored queries
+- `DEFINE name(param, ...) AS query` stores a query under a name. The query
+  may use its parameters as `$param`.
+- `RUN name(args)` runs it. The wrong number of arguments is an error.
+- `SHOW QUERIES` is a table: NAME, PARAMETERS, QUERY. `DROP QUERY name`.
+- A stored query may be used as a procedure inside another query:
+  `CALL name(args) YIELD columns`, the columns being those it returns.
+- Defining a name again replaces it. A stored query cannot call itself,
+  directly or through others.
+- Stored queries are part of the database: they roll back with a
+  transaction, and appear in `DUMP` after the constraints.
+--- example
+CREATE (:P {name: "Ann", age: 30}), (:P {name: "Bob", age: 25}), (:P {name: "Cy", age: 41})
+MATCH (a:P {name: "Ann"}), (b:P {name: "Bob"}), (c:P {name: "Cy"}) CREATE (a)-[:KNOWS]->(b), (b)-[:KNOWS]->(c)
+DEFINE older(min) AS MATCH (p:P) WHERE p.age > $min RETURN p.name AS name, p.age AS age ORDER BY age
+DEFINE friends(who) AS MATCH (p:P {name: $who})-[:KNOWS]-(f) RETURN f.name AS friend ORDER BY friend
+RUN older(26)
+RUN friends("Bob")
+RUN older()
+RUN nosuch(1)
+SHOW QUERIES
+CALL older(20) YIELD name, age WHERE age < 40 RETURN name
+MATCH (p:P) CALL friends(p.name) YIELD friend RETURN p.name, collect(friend) AS fs ORDER BY p.name
+DEFINE loop(x) AS CALL loop($x) YIELD y RETURN y
+DEFINE birthday(who) AS MATCH (p:P {name: $who}) SET p.age = p.age + 1 RETURN p.age AS now
+RUN birthday("Ann")
+BEGIN
+DROP QUERY older
+ROLLBACK
+SHOW QUERIES
+DUMP
+
+=== 36 Triggers
+- `CREATE TRIGGER name ON CREATE (n:Label) DO clauses`, and likewise
+  `ON DELETE` and `ON SET (n:Label).prop`. The clauses are `SET`, `CREATE`,
+  `MERGE` and the like, and may use `n` (and, for `ON SET`, `$old` and
+  `$new`).
+- Triggers run after the statement that fired them has otherwise finished,
+  once per node, in the order the triggers were created, and their changes
+  count in the statement's closing line. If a trigger fails, the whole
+  statement fails.
+- What a trigger does can fire other triggers, up to 10 deep; deeper is an
+  error.
+- `SHOW TRIGGERS`, `DROP TRIGGER name`. Triggers roll back with a
+  transaction and appear in `DUMP`.
+--- example
+CREATE (:Counter {name: "people", n: 0})
+CREATE TRIGGER count_people ON CREATE (p:P) DO MATCH (c:Counter {name: "people"}) SET c.n = c.n + 1
+CREATE TRIGGER stamp ON CREATE (p:P) DO SET p.created = date()
+CREATE TRIGGER audit_age ON SET (p:P).age DO CREATE (:Change {who: p.name, was: $old, now: $new})
+CREATE TRIGGER gone ON DELETE (p:P) DO MATCH (c:Counter {name: "people"}) SET c.n = c.n - 1
+SHOW TRIGGERS
+CREATE (:P {name: "Ann", age: 30}), (:P {name: "Bob"})
+MATCH (c:Counter) RETURN c.n
+MATCH (p:P) RETURN p ORDER BY p.name
+MATCH (p:P {name: "Ann"}) SET p.age = 31
+MATCH (p:P {name: "Bob"}) SET p.age = 20
+MATCH (c:Change) RETURN c.who, c.was, c.now
+MATCH (p:P {name: "Bob"}) DELETE p
+MATCH (c:Counter) RETURN c.n
+CREATE TRIGGER forever ON CREATE (x:X) DO CREATE (:X)
+CREATE (:X)
+MATCH (x:X) RETURN count(*)
+DROP TRIGGER forever
+DROP TRIGGER forever
+CREATE TRIGGER bad ON CREATE (y:Y) DO SET y.v = 1 / 0
+CREATE (:Y)
+MATCH (y:Y) RETURN count(*)
+
+=== 37 Long statements
+Statements are getting long. From now on a statement may run over several
+lines: a line is continued by the next when it ends with a backslash, or
+when it ends inside brackets of any kind or inside a quoted text. A statement
+may also be ended explicitly with `;`, and several statements may then share
+a line. A `//` comment may follow a statement on its line. None of this
+changes any earlier script.
+--- example
+CREATE (:P {name: "Ann", age: 30}); CREATE (:P {name: "Bob", age: 25})
+MATCH (p:P) \
+  WHERE p.age > 26 \
+  RETURN p.name   // only Ann
+CREATE (:P {
+  name: "Cy",
+  age: 41,
+  tags: ["x",
+         "y"]
+})
+MATCH (p:P) RETURN p.name, [x IN [1, 2, 3]
+  WHERE x > 1 | x * p.age] AS scaled ORDER BY p.name;
+RETURN "a // not a comment" AS t, "semi;colon" AS s;  RETURN 2 AS two
+RETURN "text over
+two lines" AS t
+MATCH (p:P) RETURN count(*) ; ;
+RETURN 1 +
+RETURN (1 +
+  2) * 3 AS nine
+
+=== 38 Where it went wrong
+Errors in a statement should say where. From now on, when a statement cannot
+be parsed, the error line is followed by the statement's line as typed and,
+under it, a caret at the place:
+
+    error: expected an expression at column 12
+      RETURN 1 + * 2
+                 ^
+
+For a statement over several lines, the line shown is the one with the
+problem and the message says `at line L, column C` (lines counted within the
+statement, from 1). Errors found while running a statement (an unknown
+function, a type error, a constraint) name the place the same way when it
+belongs to one, pointing at the function name or operator. Errors that
+belong to no place, such as `COMMIT` with no transaction, stay as they are.
+--- example
+RETURN 1 + * 2
+RETURN (1 + 2
+MATCH (p:P RETURN p
+MATCH (p:P) RETURN p.name ORDER p.name
+RETURN nosuch(1) + 2
+RETURN 1 + toUpper(3)
+RETURN 10 / (5 - 5)
+MATCH (p:P) \
+  WHERE p.age >> 3 \
+  RETURN p
+CREATE (:P {name: "Ann"}), (:P {name: })
+RETURN "unterminated
+COMMIT
+RETURN [1, 2, 3][1..
+RETURN CASE WHEN true THEN 1
+
+=== 39 More list tools
+- `all(x IN list WHERE cond)`, `any(...)`, `none(...)`, `single(...)`.
+- `reduce(acc = start, x IN list | expression)`.
+- `FOREACH (x IN list | clauses)` runs updating clauses for each item; it
+  returns nothing and passes its incoming rows on unchanged.
+- Map projection: `n {.name, .age, extra: 1, .*}` builds a map from a node,
+  relationship or map.
+- `sum`, `min`, `max`, `avg` do not apply to lists; use `reduce`.
+--- example
+RETURN all(x IN [1, 2, 3] WHERE x > 0), any(x IN [1, 2, 3] WHERE x > 2), none(x IN [1, 2] WHERE x > 5), single(x IN [1, 2, 2] WHERE x = 2)
+RETURN all(x IN [] WHERE x > 0), any(x IN [] WHERE x > 0), any(x IN [null, 1] WHERE x > 5)
+RETURN reduce(total = 0, x IN [1, 2, 3, 4] | total + x) AS sum, reduce(s = "", w IN ["a", "b"] | s + w + ".") AS joined
+CREATE (:P {name: "Ann", age: 30, city: "Leeds"})-[:KNOWS {since: 2020}]->(:P {name: "Bob", age: 25})
+MATCH p = (a:P {name: "Ann"})-[*]->(b) RETURN all(n IN nodes(p) WHERE n.age > 20) AS adults, reduce(t = 0, n IN nodes(p) | t + n.age) AS years
+MATCH (p:P) RETURN p {.name, .age} AS who, p {.name, senior: p.age > 28} AS flagged ORDER BY p.name
+MATCH (p:P {name: "Ann"})-[r]->(q) RETURN p {.*, friend: q.name}, r {.since}
+MATCH (p:P) FOREACH (t IN ["x", "y"] | CREATE (p)-[:HAS]->(:Tag {name: t, owner: p.name}))
+MATCH (t:Tag) RETURN t.owner, collect(t.name) ORDER BY t.owner
+MATCH (p:P) WITH collect(p) AS ps FOREACH (q IN ps | SET q.seen = true) RETURN size(ps)
+MATCH (p:P) RETURN p.name, p.seen ORDER BY p.name
+RETURN reduce(a = 0, x IN 5 | a + x)
+
+=== 40 Subqueries
+`CALL { query }` runs a query for each incoming row and joins its results on.
+
+- A subquery that returns rows multiplies the incoming row by them (and
+  drops it if there are none). One that only changes things passes the row
+  on.
+- Variables from outside are brought in by starting it with `WITH a, b`.
+  Nothing else from outside is visible inside, and only what it returns is
+  visible afterwards.
+- It may contain `UNION`, aggregation, `ORDER BY` and `LIMIT`, which then
+  apply per incoming row: the way to take "the top two for each".
+- A returned name that clashes with one outside is an error.
+--- example
+CREATE (:P {name: "Ann"}), (:P {name: "Bob"}), (:P {name: "Cy"})
+UNWIND [["Ann", "book", 12], ["Ann", "pen", 2], ["Ann", "lamp", 30], ["Bob", "desk", 90], ["Bob", "pen", 3]] AS t MATCH (p:P {name: t[0]}) CREATE (p)-[:BOUGHT {price: t[2]}]->(:Item {name: t[1]})
+MATCH (p:P) CALL { WITH p MATCH (p)-[b:BOUGHT]->(i) RETURN i.name AS item, b.price AS price ORDER BY price DESC LIMIT 2 } RETURN p.name, item, price
+MATCH (p:P) CALL { WITH p MATCH (p)-[b:BOUGHT]->() RETURN count(*) AS n, sum(b.price) AS spent } RETURN p.name, n, spent
+MATCH (p:P) CALL { WITH p RETURN p.name AS label UNION WITH p RETURN toUpper(p.name) AS label } RETURN label
+MATCH (p:P) CALL { WITH p SET p.checked = true } RETURN count(*)
+CALL { MATCH (i:Item) RETURN i.name AS cheap ORDER BY cheap LIMIT 1 } RETURN cheap
+MATCH (p:P) CALL { MATCH (q:P) RETURN count(q) AS others } RETURN p.name, others
+MATCH (p:P) CALL { RETURN p.name AS x } RETURN x
+MATCH (p:P) CALL { WITH p RETURN 1 AS p } RETURN p

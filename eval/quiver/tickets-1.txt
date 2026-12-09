@@ -1,0 +1,473 @@
+=== 01 Expressions
+Get the program running: it reads statements and answers them. The first
+statement is `RETURN`, with no graph yet.
+
+- `RETURN expr [AS name], ...` prints one row.
+- Literals: whole numbers, decimal numbers, text in double or single quotes
+  (with `\"`, `\'`, `\\`, `\n`, `\t`), `true`, `false`, `null`.
+- Arithmetic `+ - * / %` and unary minus, with the usual precedence and
+  brackets. Two whole numbers divide to a whole number, rounding toward
+  zero; anything with a decimal number gives a decimal number. Dividing a
+  whole number by zero is an error. `+` joins two texts.
+- Comparisons `= <> < <= > >=` and `AND`, `OR`, `NOT`, `XOR`.
+- Anything arithmetic with `null` is `null`.
+- An unknown statement is `error: unknown statement` followed by its first
+  word; a statement that cannot be parsed is `error: ` and a short reason.
+--- example
+// first script
+RETURN 1
+RETURN 1 + 2 * 3, (1 + 2) * 3 AS grouped
+RETURN 7 / 2, -7 / 2, 7 % 3, 7.0 / 2, 1 / 3.0
+RETURN "Ann" + ' ' + "Lee" AS name, 'it''s' AS broken
+RETURN 'say "hi"', "tab\there"
+RETURN 1 < 2, 2 <= 2, "a" < "b", 1 = 1.0, 1 <> 2
+RETURN true AND NOT false, true XOR true, false OR false
+RETURN 1 + null, null = null, 5 / 0
+RETURN 2 * (3 + 4) AS x, 10 - 4 - 3 AS y, 2.50 AS z, 1000000 * 1000000
+FROBNICATE 1
+RETURN 1 +
+return 1 as lower
+
+=== 02 Nodes
+- `CREATE (:Label {key: value, ...})` creates a node. It may have no label,
+  one, or several (`:Person:Admin`), and no properties. Several nodes can be
+  created at once, separated by commas. A variable may be given
+  (`(a:Person)`) and is ignored for now.
+- A property set to `null` is not stored.
+- `MATCH (n) RETURN n` returns every node, in the order they were created.
+  The variable can be any name.
+- `RETURN n.name` gives a property, or `null` if the node has none of that
+  name.
+--- example
+MATCH (n) RETURN n
+CREATE (:Person {name: "Ann", age: 30})
+CREATE (:Person:Admin {name: "Bob", age: 25, active: true}), (:City {name: "Leeds"})
+CREATE ()
+CREATE (x:Thing {size: 2.5, note: null, tags: "a b"})
+MATCH (n) RETURN n
+MATCH (thing) RETURN thing.name, thing.age, thing.size
+MATCH (n) RETURN n.name AS who, n.age + 1 AS next
+CREATE (:Bad {name: })
+CREATE (:1abc)
+
+=== 03 Finding nodes
+- `MATCH (p:Person)` matches only nodes with that label; with several labels,
+  nodes that have all of them.
+- `MATCH (p {name: "Ann"})` matches only nodes whose properties equal those
+  given. Both may be combined.
+- `MATCH (a:Person), (b:City)` gives every combination, the first pattern
+  varying slowest.
+- `RETURN *` returns every variable, in alphabetical order of name.
+--- example
+CREATE (:Person {name: "Ann", age: 30}), (:Person:Admin {name: "Bob", age: 25})
+CREATE (:City {name: "Leeds"}), (:City {name: "York"}), (:Person {name: "Cy", age: 30})
+MATCH (p:Person) RETURN p.name, p.age
+MATCH (p:Admin:Person) RETURN p
+MATCH (p {age: 30}) RETURN p.name
+MATCH (p:Person {age: 30, name: "Cy"}) RETURN p
+MATCH (c:Country) RETURN c
+MATCH (a:Admin), (c:City) RETURN a.name, c.name
+MATCH (c:City), (a:Admin) RETURN *
+MATCH (p:Person {age: "30"}) RETURN p.name
+
+=== 04 WHERE
+- `MATCH ... WHERE condition` keeps only the rows for which the condition is
+  true. A condition that comes out `null` is not true.
+- `AND`, `OR`, `NOT` and `XOR` follow three-valued logic: `null AND false`
+  is false, `null OR true` is true, otherwise anything with `null` is `null`.
+- `x IS NULL`, `x IS NOT NULL`.
+- For text: `STARTS WITH`, `ENDS WITH`, `CONTAINS`.
+- `x IN [a, b, c]`: true if equal to one; `null` if none is equal and `x` or
+  one of the items is `null`.
+- Comparing values of different kinds with `<` and the like gives `null`;
+  `=` between different kinds is false, except that whole and decimal
+  numbers compare by value.
+--- example
+CREATE (:Person {name: "Ann", age: 30, city: "Leeds"}), (:Person {name: "Bob", age: 25})
+CREATE (:Person {name: "Cy", age: 41, city: "York"}), (:Person {name: "Di", city: "Leeds"})
+MATCH (p:Person) WHERE p.age > 26 RETURN p.name
+MATCH (p:Person) WHERE p.age > 26 AND p.city = "Leeds" RETURN p.name
+MATCH (p:Person) WHERE p.city IS NULL RETURN p.name
+MATCH (p:Person) WHERE NOT p.age > 26 RETURN p.name
+MATCH (p:Person) WHERE p.age > 26 OR p.city = "Leeds" RETURN p.name
+MATCH (p:Person) WHERE p.name STARTS WITH "A" OR p.name ENDS WITH "y" RETURN p.name
+MATCH (p:Person) WHERE p.city CONTAINS "or" RETURN p.name
+MATCH (p:Person) WHERE p.age IN [25, 41, 99] RETURN p.name
+MATCH (p:Person) WHERE p.name > 5 RETURN p.name
+RETURN null AND false, null OR true, null AND true, NOT null, null XOR true
+RETURN 3 IN [1, 2, 3], 4 IN [1, null], 4 IN [1, 2], null IN [1], 1 = "1", 1 < "2"
+MATCH (p:Person) WHERE p.age RETURN p.name
+
+=== 05 Relationships
+- In `CREATE`, `(a)-[:KNOWS {since: 2020}]->(b)` creates a relationship from
+  one node to another. A relationship has exactly one type and a direction.
+  The nodes may be new ones written in place, or variables matched earlier
+  in the same statement: `MATCH (a:Person {name: "Ann"}), (b:Person {name:
+  "Bob"}) CREATE (a)-[:KNOWS]->(b)`. A chain creates several at once.
+- `MATCH (a)-[r:KNOWS]->(b)` matches along relationships: `->` and `<-` in
+  that direction, `-[r]-` in either. The type may be left out, or be several
+  (`[:KNOWS|LIKES]`); the variable may be left out; `-->`, `<--` and `--`
+  are the forms with no brackets. Property filters work as for nodes.
+- `RETURN r` prints the relationship; `r.since` its property.
+- Rows come out in order of the first node's creation, then of the
+  relationship's.
+--- example
+CREATE (:Person {name: "Ann"}), (:Person {name: "Bob"}), (:Person {name: "Cy"})
+MATCH (a:Person {name: "Ann"}), (b:Person {name: "Bob"}) CREATE (a)-[:KNOWS {since: 2020}]->(b)
+MATCH (a:Person {name: "Bob"}), (b:Person {name: "Cy"}) CREATE (a)-[:KNOWS {since: 2023}]->(b), (b)-[:LIKES]->(a)
+CREATE (:Person {name: "Di"})-[:WORKS_AT {role: "dev"}]->(:Company {name: "Acme"})
+MATCH (a)-[r:KNOWS]->(b) RETURN a.name, r.since, b.name
+MATCH (a)<-[r:KNOWS]-(b) RETURN a.name, b.name
+MATCH (a {name: "Bob"})-[r]-(b) RETURN r, b.name
+MATCH (a)-[:KNOWS|LIKES]->(b) RETURN a.name, b.name
+MATCH (a)-->(b:Company) RETURN a.name, b.name
+MATCH (a)-[r {since: 2023}]->(b) RETURN a.name, b.name
+MATCH (a)-[r:NOPE]->(b) RETURN a
+MATCH (a {name: "Ann"}) CREATE (a)-[:KNOWS]-(a)
+MATCH (a {name: "Ann"}) CREATE (a)-[r]->(a)
+
+=== 06 Longer patterns
+- A pattern may be a chain of any length:
+  `(a)-[:KNOWS]->(b)-[:WORKS_AT]->(c)`.
+- Within one `MATCH`, the same relationship is never used twice, in one
+  pattern or across the comma-separated patterns. The same node may be.
+- A variable used twice means the same node both times:
+  `(a)-[:KNOWS]->(b)-[:KNOWS]->(a)`.
+- Several `MATCH` clauses may follow one another; later ones can use the
+  variables of earlier ones, and may reuse relationships an earlier `MATCH`
+  used.
+--- example
+CREATE (:Person {name: "Ann"}), (:Person {name: "Bob"}), (:Person {name: "Cy"}), (:Company {name: "Acme"})
+MATCH (a {name: "Ann"}), (b {name: "Bob"}), (c {name: "Cy"}), (k:Company) CREATE (a)-[:KNOWS]->(b), (b)-[:KNOWS]->(c), (c)-[:KNOWS]->(a), (b)-[:WORKS_AT]->(k), (c)-[:WORKS_AT]->(k)
+MATCH (a)-[:KNOWS]->(b)-[:WORKS_AT]->(c) RETURN a.name, b.name, c.name
+MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN a.name, b.name, c.name
+MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(a) RETURN a.name
+MATCH (a)-[:KNOWS]-(b)-[:KNOWS]-(c) WHERE a.name = "Ann" RETURN b.name, c.name
+MATCH (a)-[:WORKS_AT]->(k)<-[:WORKS_AT]-(b) RETURN a.name, b.name
+MATCH (a)-[r:KNOWS]->(b), (c)-[s:KNOWS]->(d) WHERE a.name = "Ann" RETURN b.name, c.name, d.name
+MATCH (a)-[:KNOWS]->(b) MATCH (b)-[:WORKS_AT]->(k) RETURN a.name, k.name
+MATCH (a {name: "Ann"})-[r]->(b) MATCH (x)-[r]->(y) RETURN x.name, y.name
+
+=== 07 Ordering and limits
+- `RETURN DISTINCT ...` removes duplicate rows.
+- `ORDER BY expr [ASC|DESC], ...` sorts. It may use the names of returned
+  columns, or expressions over the matched variables.
+- Order between kinds of value, ascending: maps, nodes, relationships,
+  lists, text, false, true, numbers, and `null` last. Whole and decimal
+  numbers sort together by value. Sorting is stable.
+- `SKIP n` and `LIMIT n`, in that order, after sorting. They must be whole
+  numbers that are not negative.
+--- example
+CREATE (:P {name: "Ann", age: 30, city: "Leeds"}), (:P {name: "Bob", age: 25, city: "York"})
+CREATE (:P {name: "Cy", age: 41, city: "Leeds"}), (:P {name: "Di", city: "Hull"}), (:P {name: "Ed", age: 25.5, city: "York"})
+MATCH (p:P) RETURN p.name ORDER BY p.age
+MATCH (p:P) RETURN p.name, p.age ORDER BY p.age DESC, p.name
+MATCH (p:P) RETURN DISTINCT p.city ORDER BY p.city
+MATCH (p:P) RETURN p.city AS c, p.name AS n ORDER BY c DESC, n DESC
+MATCH (p:P) RETURN p.name ORDER BY p.name SKIP 1 LIMIT 2
+MATCH (p:P) RETURN p.name LIMIT 0
+MATCH (p:P) RETURN p.name SKIP 10
+MATCH (p:P) RETURN p.name LIMIT -1
+MATCH (p:P) RETURN DISTINCT p.age > 26 AS older ORDER BY older
+MATCH (p:P) RETURN p.age % 2 AS odd, p.name ORDER BY odd, p.name DESC
+
+=== 08 Aggregation
+- `count(*)`, `count(expr)`, `sum(expr)`, `avg(expr)`, `min(expr)`,
+  `max(expr)` and `collect(expr)`, each of which may take `DISTINCT`
+  (`count(DISTINCT p.city)`).
+- Rows are grouped by the returned expressions that are not aggregates; with
+  none, there is one group, even over no rows.
+- Aggregates skip `null`. `count` of nothing is 0; `sum` of nothing is 0;
+  `avg`, `min` and `max` of nothing are `null`; `collect` of nothing is `[]`.
+- `sum` of whole numbers is a whole number; `avg` is always a decimal number.
+- Groups come out in the order their first row appeared, unless sorted.
+- An aggregate inside `WHERE` is an error.
+--- example
+CREATE (:P {name: "Ann", age: 30, city: "Leeds"}), (:P {name: "Bob", age: 25, city: "York"})
+CREATE (:P {name: "Cy", age: 41, city: "Leeds"}), (:P {name: "Di", city: "Hull"}), (:P {name: "Ed", age: 26, city: "York"})
+MATCH (p:P) RETURN count(*), count(p.age), sum(p.age), avg(p.age), min(p.age), max(p.name)
+MATCH (p:P) RETURN p.city, count(*) AS n, avg(p.age) AS mean ORDER BY n DESC, p.city
+MATCH (p:P) RETURN p.city, collect(p.name) AS names
+MATCH (p:P) RETURN count(DISTINCT p.city), collect(DISTINCT p.city)
+MATCH (p:Nobody) RETURN count(*), sum(p.age), avg(p.age), min(p.age), collect(p.name)
+MATCH (p:Nobody) RETURN p.city, count(*)
+MATCH (p:P) RETURN p.age > 26 AS older, count(*) ORDER BY older
+MATCH (p:P) WHERE count(*) > 1 RETURN p
+MATCH (p:P) RETURN count(*) + 1 AS more, max(p.age) - min(p.age) AS spread
+
+=== 09 Changing things
+- `SET n.prop = expr` sets a property (to `null`: removes it); several
+  assignments are separated by commas. `SET n:Label` adds a label.
+  `SET n += {a: 1, b: null}` sets each key of the map and removes those that
+  are `null`; `SET n = {…}` replaces all the properties.
+- `REMOVE n.prop` and `REMOVE n:Label`.
+- Both work on relationships too (except labels).
+- They follow a `MATCH` and apply to every row. Each assignment sees the
+  values as they were before the statement began.
+- A statement may end with `RETURN`, which sees the new values.
+- The closing line counts each property actually given a value, even an
+  unchanged one, and each property, label actually added or removed.
+--- example
+CREATE (:P {name: "Ann", age: 30}), (:P {name: "Bob", age: 25}), (:P {name: "Cy"})
+MATCH (a {name: "Ann"}), (b {name: "Bob"}) CREATE (a)-[:KNOWS {since: 2020}]->(b)
+MATCH (p:P) SET p.age = p.age + 1
+MATCH (p:P) RETURN p.name, p.age
+MATCH (p:P {name: "Ann"}) SET p.city = "Leeds", p:Admin RETURN p
+MATCH (p:P {name: "Ann"}) SET p:Admin
+MATCH (p:P {name: "Bob"}) SET p += {age: null, nick: "bobby"} RETURN p
+MATCH (p:P {name: "Cy"}) SET p = {name: "Cyrus", vip: true} RETURN p
+MATCH (p:P) REMOVE p.nick, p:Admin
+MATCH (a)-[r:KNOWS]->(b) SET r.since = r.since - 1, r.close = true RETURN r
+MATCH (a {name: "Ann"}), (b {name: "Bob"}) SET a.age = b.age, b.age = a.age
+MATCH (p:P) RETURN p.name, p.age ORDER BY p.name
+MATCH (p:Nobody) SET p.x = 1
+SET q.x = 1
+
+=== 10 Deleting
+- `DELETE n` deletes matched nodes or relationships. A node that still has
+  relationships cannot be deleted: the statement fails and nothing changes.
+- `DETACH DELETE n` deletes a node and its relationships.
+- Deleting the same thing twice in one statement counts once.
+- Numbers are not reused: the next node made after `n3` is deleted is still
+  `n4`.
+--- example
+CREATE (:P {name: "Ann"}), (:P {name: "Bob"}), (:P {name: "Cy"}), (:P {name: "Di"})
+MATCH (a {name: "Ann"}), (b {name: "Bob"}), (c {name: "Cy"}) CREATE (a)-[:KNOWS]->(b), (b)-[:KNOWS]->(c), (a)-[:KNOWS]->(c)
+MATCH (p {name: "Di"}) DELETE p
+MATCH (p {name: "Ann"}) DELETE p
+MATCH (a {name: "Ann"})-[r]->(b {name: "Bob"}) DELETE r
+MATCH (a)-[r]->(b) RETURN a.name, r, b.name
+MATCH (p {name: "Cy"}) DETACH DELETE p
+MATCH (n) RETURN n
+CREATE (:P {name: "Eve"})
+MATCH (a)-[r]-(b) DELETE r
+MATCH (n) DELETE n
+MATCH (n) RETURN count(*)
+CREATE (:P)
+MATCH (n) RETURN n
+
+=== 11 WITH
+`WITH` passes rows from one part of a query to the next. It takes the same
+things as `RETURN` (expressions with `AS`, `DISTINCT`, aggregates, `ORDER BY`,
+`SKIP`, `LIMIT`, `*`), and only what it names is visible afterwards. It may
+be followed by `WHERE`, which filters on its results, including aggregates.
+An expression that is not a plain variable must be given a name with `AS`.
+A query may have any number of `WITH` clauses, with `MATCH`, `CREATE`, `SET`
+and the rest between them.
+--- example
+CREATE (:P {name: "Ann", city: "Leeds"}), (:P {name: "Bob", city: "York"}), (:P {name: "Cy", city: "Leeds"}), (:P {name: "Di", city: "Hull"})
+MATCH (a {name: "Ann"}), (b {name: "Bob"}), (c {name: "Cy"}), (d {name: "Di"}) CREATE (a)-[:KNOWS]->(b), (a)-[:KNOWS]->(c), (b)-[:KNOWS]->(c), (d)-[:KNOWS]->(a)
+MATCH (p:P) WITH p.city AS city, count(*) AS n WHERE n > 1 RETURN city, n
+MATCH (a)-[:KNOWS]->(b) WITH a, count(b) AS friends RETURN a.name, friends ORDER BY friends DESC, a.name
+MATCH (a)-[:KNOWS]->(b) WITH a, count(b) AS friends WHERE friends > 1 MATCH (a)<-[:KNOWS]-(c) RETURN a.name, c.name
+MATCH (p:P) WITH p ORDER BY p.name DESC LIMIT 2 RETURN p.name
+MATCH (p:P) WITH p.name + "!" AS loud RETURN loud ORDER BY loud
+MATCH (p:P) WITH p.name + "!" RETURN 1
+MATCH (p:P) WITH p.city AS city RETURN p.name
+MATCH (p:P) WITH DISTINCT p.city AS city WITH count(city) AS cities RETURN cities
+WITH 1 AS one, 2 AS two RETURN one + two
+MATCH (p:P) WITH * WHERE p.city = "Leeds" SET p.north = true RETURN p.name
+
+=== 12 OPTIONAL MATCH
+`OPTIONAL MATCH` works like `MATCH`, but where it finds nothing for a row it
+keeps the row with its new variables `null`. A `WHERE` straight after it is
+part of the matching: it decides what counts as found, and never removes a
+row. Properties of `null` are `null`; `SET` and `DELETE` on `null` do
+nothing.
+--- example
+CREATE (:P {name: "Ann"}), (:P {name: "Bob"}), (:P {name: "Cy"}), (:Co {name: "Acme"})
+MATCH (a {name: "Ann"}), (b {name: "Bob"}), (k:Co) CREATE (a)-[:KNOWS]->(b), (a)-[:WORKS_AT {since: 2019}]->(k)
+MATCH (p:P) OPTIONAL MATCH (p)-[w:WORKS_AT]->(k) RETURN p.name, k.name, w.since
+MATCH (p:P) OPTIONAL MATCH (p)-[:KNOWS]->(f) RETURN p.name, count(f)
+MATCH (p:P) OPTIONAL MATCH (p)-[:KNOWS]->(f) WHERE f.name = "Zed" RETURN p.name, f
+MATCH (p:P) OPTIONAL MATCH (p)-[:KNOWS]->(f) WITH p, f WHERE f IS NULL RETURN p.name
+OPTIONAL MATCH (x:Nothing) RETURN x, x.name
+MATCH (p:P) OPTIONAL MATCH (p)-[:WORKS_AT]->(k) SET k.staffed = true
+MATCH (k:Co) RETURN k
+MATCH (p:P) OPTIONAL MATCH (p)-[r:KNOWS]->(f) DELETE r
+MATCH (a)-[r]->(b) RETURN r
+
+=== 13 MERGE
+- `MERGE (n:Label {key: value})` finds the nodes matching the pattern, or if
+  there are none creates one.
+- `MERGE (a)-[r:TYPE]->(b)`, with `a` and `b` already matched, does the same
+  for a relationship; with no direction it matches either way and creates
+  left to right.
+- A longer pattern is matched whole or created whole, apart from the parts
+  that are already variables.
+- `ON CREATE SET ...` and `ON MATCH SET ...` apply in the one case or the
+  other.
+- `MERGE` runs once for each incoming row, and each sees what the ones before
+  created.
+--- example
+MERGE (c:City {name: "Leeds"})
+MERGE (c:City {name: "Leeds"}) RETURN c
+MERGE (c:City {name: "York"}) ON CREATE SET c.new = true ON MATCH SET c.seen = 1 RETURN c
+MERGE (c:City {name: "York"}) ON CREATE SET c.new = true ON MATCH SET c.seen = 1 RETURN c
+CREATE (:P {name: "Ann", city: "Leeds"}), (:P {name: "Bob", city: "Hull"}), (:P {name: "Cy", city: "Hull"})
+MATCH (p:P) MERGE (c:City {name: p.city}) MERGE (p)-[:LIVES_IN]->(c)
+MATCH (p:P) MERGE (c:City {name: p.city}) MERGE (p)-[:LIVES_IN]->(c)
+MATCH (p)-[r:LIVES_IN]->(c) RETURN p.name, r, c.name
+MATCH (a:P {name: "Ann"}), (b:P {name: "Bob"}) MERGE (a)-[r:KNOWS]-(b) ON CREATE SET r.since = 2024 RETURN r
+MATCH (a:P {name: "Ann"}), (b:P {name: "Bob"}) MERGE (b)-[r:KNOWS]-(a) ON MATCH SET r.checked = true RETURN r
+MERGE (a:P {name: "Di"})-[:LIVES_IN]->(c:City {name: "Leeds"}) RETURN a, c
+MATCH (c:City) RETURN c.name, count(*) ORDER BY c.name
+MERGE (n)
+
+=== 14 Lists and maps
+- List literals `[1, 2, 3]` and map literals `{a: 1, b: [2]}` are values,
+  and may be nested. A property may hold a list of numbers, texts or
+  booleans, but not a map or a list of lists.
+- `list[i]` (from 0; negative counts from the end; out of range is `null`),
+  `list[a..b]`, `list[..b]`, `list[a..]`; `map.key` and `map["key"]`.
+- `+` joins lists, or adds an item to one. `IN` works on any list.
+- `size(list)`, `head`, `last`, `tail`, `reverse`, `range(a, b)` and
+  `range(a, b, step)` (both ends included), `keys(map)`.
+- List comprehension: `[x IN list WHERE cond | expr]`, where either the
+  `WHERE` part or the `| expr` part may be left out.
+- Lists are equal when they are the same length with equal items; maps when
+  they have the same keys with equal values.
+--- example
+RETURN [1, 2, 3] AS l, {b: 1, a: [true, null]} AS m, []
+RETURN [1, 2, 3][0], [1, 2, 3][-1], [1, 2, 3][5], [1, 2, 3, 4][1..3], [1, 2, 3][..1], [1, 2, 3][1..]
+RETURN {a: 1}.a, {a: {b: 2}}.a.b, {a: 1}["a"], {a: 1}.zzz
+RETURN [1] + [2, 3], [1] + 2, 0 + [1], size([1, 2]), size("abc")
+RETURN head([1, 2]), last([1, 2]), tail([1, 2, 3]), reverse([1, 2, 3]), head([])
+RETURN range(1, 5), range(0, 10, 5), range(3, 1), range(5, 1, -2)
+RETURN [x IN range(1, 6) WHERE x % 2 = 0 | x * x] AS evens, [x IN [1, 2] | x + 1], [x IN [1, 2, 3] WHERE x > 1]
+RETURN [1, 2] = [1, 2], [1, 2] = [2, 1], {a: 1} = {a: 1}, [1, [2]] = [1, [2]], keys({b: 1, a: 2})
+CREATE (:P {name: "Ann", tags: ["a", "b"], scores: [1, 2, 3]})
+MATCH (p:P) RETURN p, p.tags[0], size(p.scores), "b" IN p.tags
+MATCH (p:P) SET p.tags = p.tags + "c" RETURN p.tags
+CREATE (:P {bad: {a: 1}})
+CREATE (:P {bad: [[1]]})
+RETURN range(1, 3, 0)
+
+=== 15 UNWIND
+`UNWIND list AS x` turns each item of a list into a row. An empty list gives
+no rows; `null` gives no rows; a value that is not a list gives one row. It
+can come anywhere a `MATCH` can, and is the usual way to create many things
+at once.
+--- example
+UNWIND [1, 2, 3] AS x RETURN x, x * x
+UNWIND [] AS x RETURN x
+UNWIND null AS x RETURN x
+UNWIND 5 AS x RETURN x
+UNWIND [[1, 2], [3]] AS pair UNWIND pair AS x RETURN x
+UNWIND range(1, 4) AS i CREATE (:N {i: i, even: i % 2 = 0})
+MATCH (n:N) RETURN n ORDER BY n.i DESC
+UNWIND [{name: "Ann", age: 30}, {name: "Bob", age: 25}] AS row CREATE (p:P {name: row.name, age: row.age}) RETURN p
+MATCH (n:N) WITH collect(n.i) AS all UNWIND all AS i RETURN sum(i)
+UNWIND [1, 2] AS a UNWIND ["x", "y"] AS b RETURN a, b
+MATCH (n:N) UNWIND [n.i, n.i * 10] AS v RETURN v ORDER BY v LIMIT 3
+
+=== 16 Functions
+- Text: `toUpper`, `toLower`, `trim`, `lTrim`, `rTrim`, `substring(t, start
+  [, length])`, `left(t, n)`, `right(t, n)`, `replace(t, from, to)`,
+  `split(t, sep)`, `reverse(t)`, `toString(x)`, `size(t)`.
+- Numbers: `abs`, `sign`, `toInteger(x)` (from a decimal number: drops the
+  fraction; from text: the number, or `null` if it is not one), `toFloat`,
+  `round`, `floor`, `ceil` (decimal results).
+- `coalesce(a, b, ...)`: the first that is not `null`.
+- Graph: `id(n)` (the text `"n1"` or `"e1"`), `labels(n)`, `type(r)`,
+  `keys(n)`, `properties(n)`, `startNode(r)`, `endNode(r)`.
+- Any of these given `null` returns `null` (except `coalesce`). The wrong
+  kind of argument, the wrong number of them, or an unknown function is an
+  error.
+--- example
+RETURN toUpper("ann"), toLower("ANN"), trim("  a b  "), lTrim("  a"), rTrim("a  ") + "|"
+RETURN substring("hello", 1, 3), substring("hello", 2), left("hello", 2), right("hello", 3)
+RETURN replace("a-b-c", "-", "+"), split("a,b,,c", ","), reverse("abc"), size("héllo")
+RETURN toString(12), toString(1.5), toString(true), toString("x"), toInteger("42"), toInteger("x"), toInteger(3.9), toFloat("2.5"), toFloat(2)
+RETURN abs(-3), abs(-2.5), sign(-9), sign(0), round(2.5), round(-2.5), floor(2.7), ceil(2.1)
+RETURN coalesce(null, null, 3, 4), coalesce(null), toUpper(null), size(null)
+CREATE (:P:Admin {name: "Ann", age: 30})-[:KNOWS {since: 2020}]->(:P {name: "Bob"})
+MATCH (a)-[r]->(b) RETURN id(a), id(r), labels(a), type(r), keys(a), properties(r)
+MATCH (a)-[r]->(b) RETURN startNode(r).name, endNode(r).name, properties(b)
+RETURN toUpper(1)
+RETURN nosuch(1)
+RETURN abs()
+
+=== 17 CASE
+Both forms of `CASE`:
+
+    CASE x WHEN 1 THEN "one" WHEN 2 THEN "two" ELSE "many" END
+    CASE WHEN x < 0 THEN "neg" WHEN x = 0 THEN "zero" ELSE "pos" END
+
+With no `ELSE`, the result when nothing matches is `null`. Only the branch
+taken is evaluated. `CASE` can be used anywhere an expression can, including
+inside aggregates and `ORDER BY`.
+--- example
+UNWIND [1, 2, 3] AS x RETURN x, CASE x WHEN 1 THEN "one" WHEN 2 THEN "two" ELSE "many" END AS word
+UNWIND [-5, 0, 5, null] AS x RETURN x, CASE WHEN x < 0 THEN "neg" WHEN x = 0 THEN "zero" WHEN x > 0 THEN "pos" END AS s
+UNWIND [0, 2] AS d RETURN CASE WHEN d = 0 THEN 0 ELSE 10 / d END AS safe
+CREATE (:P {name: "Ann", age: 30}), (:P {name: "Bob", age: 15}), (:P {name: "Cy", age: 70}), (:P {name: "Di"})
+MATCH (p:P) RETURN CASE WHEN p.age < 18 THEN "minor" WHEN p.age < 65 THEN "adult" WHEN p.age >= 65 THEN "senior" ELSE "unknown" END AS band, count(*) AS n ORDER BY band
+MATCH (p:P) RETURN sum(CASE WHEN p.age >= 18 THEN 1 ELSE 0 END) AS adults
+MATCH (p:P) RETURN p.name ORDER BY CASE p.name WHEN "Di" THEN 0 ELSE 1 END, p.name DESC
+RETURN CASE WHEN true THEN 1
+RETURN CASE 1 WHEN 1 THEN "a" WHEN 1 THEN "b" END
+
+=== 18 Paths of any length
+- `-[:KNOWS*1..3]->` matches a chain of one to three such relationships.
+  `*2` means exactly two, `*..3` up to three, `*2..` two or more, `*` one or
+  more. `*0..` also matches the node itself.
+- No relationship is used twice in one path. The same node may be passed
+  through twice.
+- With a variable, `-[r:KNOWS*1..2]->`, `r` is the list of relationships.
+- A property filter in the pattern must hold for every relationship of the
+  chain.
+- Paths are found shortest first; among equals, in the order the
+  relationships were created.
+--- example
+UNWIND range(1, 6) AS i CREATE (:N {i: i})
+MATCH (a:N), (b:N) WHERE b.i = a.i + 1 CREATE (a)-[:NEXT {w: a.i}]->(b)
+MATCH (a:N {i: 6}), (b:N {i: 1}) CREATE (a)-[:NEXT {w: 9}]->(b)
+MATCH (a:N {i: 1})-[:NEXT*2]->(b) RETURN b.i
+MATCH (a:N {i: 1})-[:NEXT*1..3]->(b) RETURN b.i
+MATCH (a:N {i: 5})-[:NEXT*..2]->(b) RETURN b.i
+MATCH (a:N {i: 1})-[:NEXT*]->(b) RETURN count(*), collect(b.i)
+MATCH (a:N {i: 1})-[:NEXT*0..1]->(b) RETURN b.i
+MATCH (a:N {i: 3})<-[:NEXT*2]-(b) RETURN b.i
+MATCH (a:N {i: 1})-[r:NEXT*1..2]->(b) RETURN b.i, size(r), [x IN r | x.w]
+MATCH (a:N {i: 1})-[:NEXT*1..4 {w: 1}]->(b) RETURN b.i
+MATCH (a:N {i: 1})-[:NEXT*5..]-(b) RETURN DISTINCT b.i ORDER BY b.i
+MATCH (a:N {i: 1})-[:NEXT*3..1]->(b) RETURN b
+
+=== 19 Path values
+- `MATCH p = (a)-[:KNOWS*]->(b)` names the whole path. A path prints as its
+  nodes and relationships in order, without properties:
+  `(n1)-[e1:KNOWS]->(n2)<-[e4:LIKES]-(n3)`.
+- `length(p)` (the number of relationships), `nodes(p)`, `relationships(p)`.
+- Paths compare equal when they are the same nodes and relationships in the
+  same order.
+--- example
+CREATE (:P {name: "Ann"}), (:P {name: "Bob"}), (:P {name: "Cy"}), (:P {name: "Di"})
+MATCH (a {name: "Ann"}), (b {name: "Bob"}), (c {name: "Cy"}), (d {name: "Di"}) CREATE (a)-[:KNOWS]->(b), (b)-[:KNOWS]->(c), (d)-[:LIKES]->(c), (a)-[:KNOWS]->(c)
+MATCH p = (a {name: "Ann"})-[:KNOWS*]->(b) RETURN p, length(p)
+MATCH p = (a {name: "Ann"})-[:KNOWS]->(b)<-[:LIKES]-(c) RETURN p
+MATCH p = (a {name: "Ann"})-[*2]-(b) RETURN [n IN nodes(p) | n.name] AS names, [r IN relationships(p) | type(r)] AS types
+MATCH p = (a {name: "Di"}) RETURN p, length(p), nodes(p)
+MATCH p = (a)-[:KNOWS*1..2]->(b) WHERE length(p) = 2 RETURN a.name, b.name
+MATCH p = (a)-[:KNOWS*]->(c {name: "Cy"}) RETURN a.name, max(length(p)) AS longest ORDER BY a.name
+MATCH p = (a {name: "Ann"})-[:KNOWS*]->(c {name: "Cy"}) WITH collect(p) AS ps RETURN size(ps), ps[0] = ps[1], ps[0] = ps[0]
+
+=== 20 Shortest paths
+- `MATCH p = shortestPath((a)-[:KNOWS*]-(b))` gives, for each pair of `a` and
+  `b`, one shortest path between them: of several equally short, the first
+  in the usual order. `allShortestPaths(...)` gives all of them.
+- The pattern inside must be a single variable-length relationship between
+  two nodes. An upper bound (`*..5`) limits how far to look.
+- If there is no path, there is no row (or, in `OPTIONAL MATCH`, `null`).
+- `a` and `b` being the same node gives the empty path.
+--- example
+UNWIND ["A", "B", "C", "D", "E", "F", "G"] AS x CREATE (:S {name: x})
+UNWIND [["A", "B"], ["B", "C"], ["C", "D"], ["A", "E"], ["E", "D"], ["D", "F"], ["A", "C"]] AS pr MATCH (a:S {name: pr[0]}), (b:S {name: pr[1]}) CREATE (a)-[:LINE]->(b)
+MATCH (a:S {name: "A"}), (b:S {name: "F"}) MATCH p = shortestPath((a)-[:LINE*]-(b)) RETURN p, length(p)
+MATCH (a:S {name: "A"}), (b:S {name: "D"}) MATCH p = allShortestPaths((a)-[:LINE*]-(b)) RETURN [n IN nodes(p) | n.name] AS route
+MATCH (a:S {name: "F"}), (b:S {name: "A"}) MATCH p = shortestPath((a)-[:LINE*]->(b)) RETURN p
+MATCH (a:S {name: "A"}), (b:S {name: "G"}) OPTIONAL MATCH p = shortestPath((a)-[:LINE*]-(b)) RETURN b.name, p
+MATCH (a:S {name: "A"}), (b:S) WHERE b.name <> "A" MATCH p = shortestPath((a)-[:LINE*]-(b)) RETURN b.name, length(p) ORDER BY length(p), b.name
+MATCH (a:S {name: "A"}), (b:S {name: "F"}) MATCH p = shortestPath((a)-[:LINE*..2]-(b)) RETURN p
+MATCH (a:S {name: "A"}) MATCH p = shortestPath((a)-[:LINE*]-(a)) RETURN p, length(p)
+MATCH p = shortestPath((a:S {name: "A"})-[:LINE]->(b)-[:LINE]->(c)) RETURN p
