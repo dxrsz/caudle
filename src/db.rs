@@ -564,6 +564,10 @@ impl Db {
 fn rename_ty(t: &mut Ty, old: &str, new: &str) {
     match t {
         Ty::List(t) | Ty::Result(t) => rename_ty(t, old, new),
+        Ty::Fn(ps, r) => {
+            ps.iter_mut().for_each(|t| rename_ty(t, old, new));
+            rename_ty(r, old, new);
+        }
         Ty::Map(k, v) => {
             rename_ty(k, old, new);
             rename_ty(v, old, new);
@@ -574,98 +578,104 @@ fn rename_ty(t: &mut Ty, old: &str, new: &str) {
     }
 }
 
-fn rename_expr(e: &mut Expr, old: &str, new: &str) {
+fn rename_expr(e: &mut Expr, old: &str, new: &str, values: bool) {
     rename_ty(&mut e.ty, old, new);
     match &mut e.kind {
-        EK::Call(n, args, _) => {
-            if n == old {
+        EK::Local(n, _) => {
+            // A function used as a value is written as a bare name.
+            if values && n == old {
                 *n = new.to_string();
             }
-            args.iter_mut().for_each(|a| rename_expr(a, old, new));
         }
-        EK::Field(o, _, _) => rename_expr(o, old, new),
+        EK::Call(n, args, _) => {
+            if values && n == old {
+                *n = new.to_string();
+            }
+            args.iter_mut().for_each(|a| rename_expr(a, old, new, values));
+        }
+        EK::Field(o, _, _) => rename_expr(o, old, new, values),
         EK::Index(l, i) => {
-            rename_expr(l, old, new);
-            rename_expr(i, old, new);
+            rename_expr(l, old, new, values);
+            rename_expr(i, old, new, values);
         }
         EK::Bin(_, l, r) => {
-            rename_expr(l, old, new);
-            rename_expr(r, old, new);
+            rename_expr(l, old, new, values);
+            rename_expr(r, old, new, values);
         }
-        EK::Neg(v) | EK::Not(v) => rename_expr(v, old, new),
+        EK::Neg(v) | EK::Not(v) => rename_expr(v, old, new, values),
         EK::StructLit(n, fields) => {
             if n == old {
                 *n = new.to_string();
             }
-            fields.iter_mut().for_each(|f| rename_expr(&mut f.1, old, new));
+            fields.iter_mut().for_each(|f| rename_expr(&mut f.1, old, new, values));
         }
-        EK::ListLit(items) => items.iter_mut().for_each(|a| rename_expr(a, old, new)),
+        EK::ListLit(items) => items.iter_mut().for_each(|a| rename_expr(a, old, new, values)),
         EK::MapLit(entries) => entries.iter_mut().for_each(|(k, v)| {
-            rename_expr(k, old, new);
-            rename_expr(v, old, new);
+            rename_expr(k, old, new, values);
+            rename_expr(v, old, new, values);
         }),
         EK::Variant(n, _, args, _) => {
             if n == old {
                 *n = new.to_string();
             }
-            args.iter_mut().for_each(|a| rename_expr(a, old, new));
+            args.iter_mut().for_each(|a| rename_expr(a, old, new, values));
         }
         EK::IfElse(c, a, b) => {
-            rename_expr(c, old, new);
-            rename_expr(a, old, new);
-            rename_expr(b, old, new);
+            rename_expr(c, old, new, values);
+            rename_expr(a, old, new, values);
+            rename_expr(b, old, new, values);
         }
         EK::FnRef(n, _) => {
-            if n == old {
+            if values && n == old {
                 *n = new.to_string();
             }
         }
-        EK::Tuple(parts) => parts.iter_mut().for_each(|a| rename_expr(a, old, new)),
-        EK::Try(v) => rename_expr(v, old, new),
-        EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Local(..) => {}
+        EK::Tuple(parts) => parts.iter_mut().for_each(|a| rename_expr(a, old, new, values)),
+        EK::Try(v) => rename_expr(v, old, new, values),
+        EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) => {}
     }
 }
 
-fn rename_block(body: &mut [Stmt], old: &str, new: &str) {
+fn rename_block(body: &mut [Stmt], old: &str, new: &str, values: bool) {
     for s in body {
         match &mut s.kind {
             SK::Let { ty, init, .. } => {
                 if let Some(t) = ty {
                     rename_ty(t, old, new);
                 }
-                rename_expr(init, old, new);
+                rename_expr(init, old, new, values);
             }
             SK::Assign(t, v) => {
-                rename_expr(t, old, new);
-                rename_expr(v, old, new);
+                rename_expr(t, old, new, values);
+                rename_expr(v, old, new, values);
             }
             SK::If(c, t, f) => {
-                rename_expr(c, old, new);
-                rename_block(t, old, new);
-                rename_block(f, old, new);
+                rename_expr(c, old, new, values);
+                rename_block(t, old, new, values);
+                rename_block(f, old, new, values);
             }
             SK::While(c, body) => {
-                rename_expr(c, old, new);
-                rename_block(body, old, new);
+                rename_expr(c, old, new, values);
+                rename_block(body, old, new, values);
             }
             SK::For { lo, hi, body, .. } => {
-                rename_expr(lo, old, new);
-                rename_expr(hi, old, new);
-                rename_block(body, old, new);
+                rename_expr(lo, old, new, values);
+                rename_expr(hi, old, new, values);
+                rename_block(body, old, new, values);
             }
             SK::ForEach { list, body, .. } => {
-                rename_expr(list, old, new);
-                rename_block(body, old, new);
+                rename_expr(list, old, new, values);
+                rename_block(body, old, new, values);
             }
             SK::Match { subject, arms, els } => {
-                rename_expr(subject, old, new);
-                arms.iter_mut().for_each(|a| rename_block(&mut a.body, old, new));
+                rename_expr(subject, old, new, values);
+                arms.iter_mut().for_each(|a| rename_block(&mut a.body, old, new, values));
                 if let Some(body) = els {
-                    rename_block(body, old, new);
+                    rename_block(body, old, new, values);
                 }
             }
-            SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, old, new),
-            SK::LetTuple { init, .. } => rename_expr(init, old, new),
+            SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, old, new, values),
+            SK::LetTuple { init, .. } => rename_expr(init, old, new, values),
             SK::Return(None) | SK::Break | SK::Continue => {}
         }
     }
@@ -679,7 +689,10 @@ fn rename_item(item: &mut Item, old: &str, new: &str) {
         ItemKind::Fn(f) => {
             f.params.iter_mut().for_each(|p| rename_ty(&mut p.ty, old, new));
             rename_ty(&mut f.ret, old, new);
-            rename_block(&mut f.body, old, new);
+            let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+            local_names(&f.body, &mut locals);
+            let values = !locals.contains(&old);
+            rename_block(&mut f.body, old, new, values);
         }
         ItemKind::Struct(fields) => fields.iter_mut().for_each(|p| rename_ty(&mut p.ty, old, new)),
         ItemKind::RustFn { params, ret, .. } => {
@@ -690,5 +703,34 @@ fn rename_item(item: &mut Item, old: &str, new: &str) {
             variants.iter_mut().flat_map(|v| v.1.iter_mut()).for_each(|p| rename_ty(&mut p.ty, old, new));
         }
         ItemKind::RustType(_) | ItemKind::Crate(_) => {}
+    }
+}
+
+/// Every name a function body declares.
+fn local_names<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
+    for s in body {
+        match &s.kind {
+            SK::Let { name, .. } => out.push(name),
+            SK::LetTuple { names, .. } => out.extend(names.iter().map(|n| n.0.as_str())),
+            SK::If(_, t, f) => {
+                local_names(t, out);
+                local_names(f, out);
+            }
+            SK::While(_, b) => local_names(b, out),
+            SK::For { var, body, .. } | SK::ForEach { var, body, .. } => {
+                out.push(var);
+                local_names(body, out);
+            }
+            SK::Match { arms, els, .. } => {
+                for a in arms {
+                    out.extend(a.binds.iter().map(|b| b.0.as_str()));
+                    local_names(&a.body, out);
+                }
+                if let Some(b) = els {
+                    local_names(b, out);
+                }
+            }
+            _ => {}
+        }
     }
 }

@@ -150,6 +150,16 @@ impl<'a> Pr<'a> {
             Ty::Map(k, v) => format!("{}[{}, {}]", if self.py { "dict" } else { "map" }, self.ty(k), self.ty(v)),
             Ty::Struct(n) => (self.namer)(n),
             Ty::Result(t) => format!("result[{}]", self.ty(t)),
+            Ty::Fn(ps, r) => {
+                let parts: Vec<String> = ps.iter().map(|t| self.ty(t)).collect();
+                if self.py {
+                    format!("Callable[[{}], {}]", parts.join(", "), self.ty(r))
+                } else if **r == Ty::Unit {
+                    format!("fn({})", parts.join(", "))
+                } else {
+                    format!("fn({}) -> {}", parts.join(", "), self.ty(r))
+                }
+            }
             Ty::Tuple(ts) => {
                 let parts: Vec<String> = ts.iter().map(|t| self.ty(t)).collect();
                 if self.py { format!("tuple[{}]", parts.join(", ")) } else { format!("({})", parts.join(", ")) }
@@ -294,7 +304,8 @@ impl<'a> Pr<'a> {
                         EK::IfElse(..) => self.expr(b, 0),
                         _ => format!("{{ {} }}", self.expr(b, 1)),
                     };
-                    Self::wrap(format!("if {} {{ {} }} else {tail}", self.expr(c, 1), self.expr(a, 1)), 0, min)
+                    // It starts with `if` and ends with `}`, so it never needs parentheses.
+                    format!("if {} {{ {} }} else {tail}", self.expr(c, 1), self.expr(a, 1))
                 }
             }
             EK::FnRef(n, _) => (self.namer)(n),

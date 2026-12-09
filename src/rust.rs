@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-5";
+const VERSION: &str = "glue-7";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -36,6 +36,20 @@ pub fn is_rust(item: &Item) -> bool {
     matches!(item.kind, ItemKind::RustFn { .. } | ItemKind::RustType(_) | ItemKind::Crate(_))
 }
 
+fn is_handle(t: &Ty, db: &Db) -> bool {
+    matches!(t, Ty::Struct(n) if matches!(db.names.get(n).map(|id| &db.defs[id].item.kind), Some(ItemKind::RustType(_))))
+}
+
+/// The Rust type of a value inside a callback's signature: converted where
+/// Tern and Rust both have the type, otherwise opaque.
+fn callback_type(t: &Ty, db: &Db) -> String {
+    match t {
+        Ty::Unit => "()".into(),
+        t if crate::check::converts(t) => arg_type(t, db),
+        _ => "tern::Any".into(),
+    }
+}
+
 /// How a parameter of this type appears to the Rust body.
 fn arg_type(t: &Ty, db: &Db) -> String {
     match t {
@@ -45,8 +59,11 @@ fn arg_type(t: &Ty, db: &Db) -> String {
         Ty::Tuple(ts) => format!("({},)", ts.iter().map(|t| arg_type(t, db)).collect::<Vec<_>>().join(", ")),
         Ty::Text => "&str".into(),
         Ty::List(t) => format!("Vec<{}>", arg_type(t, db)),
-        Ty::Struct(n) => format!("&mut {}", rust_path(n, db)),
-        _ => "()".into(),
+        Ty::Struct(_) if is_handle(t, db) => {
+            let Ty::Struct(n) = t else { unreachable!() };
+            format!("&mut {}", rust_path(n, db))
+        }
+        _ => "tern::Any".into(),
     }
 }
 
@@ -58,8 +75,9 @@ fn marker(t: &Ty) -> String {
         Ty::Text => "tern::Text".into(),
         Ty::Float => "tern::Float".into(),
         Ty::Tuple(ts) => format!("({},)", ts.iter().map(marker).collect::<Vec<_>>().join(", ")),
-        Ty::List(t) => format!("tern::List<{}>", marker(t)),
-        _ => "tern::Unit".into(),
+        Ty::List(t) if crate::check::converts(t) => format!("tern::List<{}>", marker(t)),
+        Ty::Unit => "tern::Unit".into(),
+        _ => "tern::Opaque".into(),
     }
 }
 
@@ -94,10 +112,33 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
         let ItemKind::RustFn { params, ret, body, path } = &d.item.kind else { unreachable!() };
         let words: Vec<String> = (0..params.len()).map(|i| format!("a{i}: i64")).collect();
         lib.push_str(&format!("\n#[no_mangle]\npub unsafe extern \"C\" fn tn_f{id}({}) -> i64 {{\n    tern::guard(move || {{\n", words.join(", ")));
-        let mut handles = Vec::new();
         for (i, p) in params.iter().enumerate() {
-            let conv = if let Ty::Struct(n) = &p.ty {
-                handles.push(format!("a{i}"));
+            if let Ty::Fn(ps, r) = &p.ty {
+                // A Tern function arrives as a Rust closure that converts its
+                // arguments, calls the function by id, and converts the result.
+                let args: Vec<String> = ps.iter().enumerate().map(|(k, t)| format!("p{k}: {}", callback_type(t, db))).collect();
+                let words: Vec<String> = ps
+                    .iter()
+                    .enumerate()
+                    .map(|(k, t)| {
+                        let m = if crate::check::converts(t) { marker(t) } else { "tern::Opaque".into() };
+                        format!("tern::IntoTern::<{m}>::into_tern(p{k})")
+                    })
+                    .collect();
+                let call = format!("tern::call(a{i}, &[{}])", words.join(", "));
+                let (ret, body) = match &**r {
+                    Ty::Unit => ("()".to_string(), format!("{{ {call}; }}")),
+                    t => (callback_type(t, db), format!("{{ let w = {call}; unsafe {{ tern::FromTern::from_tern(w) }} }}")),
+                };
+                lib.push_str(&format!("        let {} = move |{}| -> {ret} {body};\n", p.name, args.join(", ")));
+                continue;
+            }
+            let conv = if is_handle(&p.ty, db) {
+                let Ty::Struct(n) = &p.ty else { unreachable!() };
+                // Held for the length of the call: Rust is given `&mut`, and a
+                // second `&mut` to the same value (the same value passed twice,
+                // or a callback that calls back in with it) must not exist.
+                lib.push_str(&format!("        let _held{i} = tern::hold(a{i});\n"));
                 format!("tern::handle::<{}>(a{i})", rust_path(n, db))
             } else {
                 format!("tern::FromTern::from_tern(a{i})")
@@ -105,9 +146,6 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
             // A text parameter named `..._bytes` arrives as raw bytes, unchecked.
             let ty = if p.ty == Ty::Text && p.name.ends_with("_bytes") { "&[u8]".to_string() } else { arg_type(&p.ty, db) };
             lib.push_str(&format!("        let {}: {ty} = {conv};\n", p.name));
-        }
-        if handles.len() > 1 {
-            lib.push_str(&format!("        tern::distinct(&[{}]);\n", handles.join(", ")));
         }
         let first = lib.lines().count() + 1;
         if *path {
@@ -119,7 +157,7 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
             lib.push_str(&format!("        let out = (move || {{{body}}})();\n"));
         }
         let convert = match ret {
-            Ty::Struct(n) => format!("tern::IntoHandle::<{}>::into_handle(out)", rust_path(n, db)),
+            Ty::Struct(n) if is_handle(ret, db) => format!("tern::IntoHandle::<{}>::into_handle(out)", rust_path(n, db)),
             t => format!("tern::IntoTern::<{}>::into_tern(out)", marker(t)),
         };
         lib.push_str(&format!("        {convert}\n    }})\n}}\n"));
@@ -290,6 +328,54 @@ pub mod tern {
         fn tr_list_new(cap: i64) -> i64;
         fn tr_push(list: i64, v: i64) -> i64;
         fn tr_fault(text: i64) -> i64;
+        fn tr_call(id: i64, args: *const i64, n: i64) -> i64;
+    }
+
+    /// A Tern value Rust cannot look inside (a struct, enum, map, ...). It can
+    /// be kept, copied, and handed back to Tern.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct Any(pub i64);
+    pub struct Opaque;
+
+    thread_local! {
+        static HELD: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    static HOME: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
+    /// Calls a Tern function by id. Tern runs on one thread, so a callback
+    /// from any other thread is refused.
+    pub fn call(id: i64, args: &[i64]) -> i64 {
+        if HOME.get() != Some(&std::thread::current().id()) {
+            fault("Rust called a Tern function from another thread; callbacks must come from the thread the program runs on");
+        }
+        unsafe { tr_call(id, args.as_ptr(), args.len() as i64) }
+    }
+
+    /// Marks a `rust type` value as lent to Rust until the guard is dropped.
+    pub struct Held(i64);
+    pub fn hold(w: i64) -> Held {
+        HELD.with(|h| {
+            if h.borrow().contains(&w) {
+                fault("a Rust value was used while a `rust fn` already had it: the same value was passed twice, or a callback used the value its caller was given");
+            }
+            h.borrow_mut().push(w);
+        });
+        Held(w)
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            HELD.with(|h| h.borrow_mut().retain(|x| *x != self.0));
+        }
+    }
+    impl FromTern for Any {
+        unsafe fn from_tern(w: i64) -> Self {
+            Any(w)
+        }
+    }
+    impl IntoTern<Opaque> for Any {
+        fn into_tern(self) -> i64 {
+            self.0
+        }
     }
 
     pub fn text(s: &[u8]) -> i64 {
@@ -359,15 +445,6 @@ pub mod tern {
     /// A `rust type` value is a leaked `Box`; Tern holds the pointer.
     pub unsafe fn handle<T>(w: i64) -> &'static mut T {
         &mut *(w as *mut T)
-    }
-
-    /// Two `&mut` to one value would be undefined behaviour in Rust.
-    pub fn distinct(handles: &[i64]) {
-        for (i, a) in handles.iter().enumerate() {
-            if handles[..i].contains(a) {
-                fault("the same Rust value was passed twice in one call");
-            }
-        }
     }
 
     pub struct Int;
@@ -511,6 +588,7 @@ pub mod tern {
     pub fn guard<F: FnOnce() -> i64>(f: F) -> i64 {
         static QUIET: std::sync::Once = std::sync::Once::new();
         QUIET.call_once(|| std::panic::set_hook(Box::new(|_| {})));
+        HOME.get_or_init(|| std::thread::current().id());
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
             Ok(v) => v,
             Err(p) => {

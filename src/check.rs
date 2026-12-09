@@ -156,15 +156,15 @@ pub struct Env {
     pub enums: HashMap<String, (usize, Vec<(String, Vec<(String, Ty)>)>)>,
 }
 
-/// Whether a value of this type can be handed to or returned from Rust.
-fn bridgeable(t: &Ty, env: &Env, nested: bool) -> bool {
+/// Whether a value of this type is converted when it crosses to Rust (an
+/// int becomes `i64`, a text `&str`, ...). Anything else crosses as an
+/// opaque value that Rust can only hand back.
+pub fn converts(t: &Ty) -> bool {
     match t {
         Ty::Int | Ty::Bool | Ty::Text | Ty::Float => true,
-        Ty::Tuple(ts) => ts.iter().all(|t| bridgeable(t, env, true)),
-        Ty::Unit => !nested,
-        Ty::List(t) => bridgeable(t, env, true) && !matches!(**t, Ty::Struct(_)),
-        Ty::Struct(n) => !nested && env.opaque.contains(n),
-        Ty::Map(..) | Ty::Error | Ty::Big | Ty::Result(_) => false,
+        Ty::List(t) => converts(t),
+        Ty::Tuple(ts) => ts.iter().all(converts),
+        _ => false,
     }
 }
 
@@ -259,13 +259,17 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             if params.len() > MAX_PARAMS {
                 return e(line, format!("a function takes at most {MAX_PARAMS} parameters"));
             }
-            let tys = params.iter().map(|p| &p.ty).chain(std::iter::once(&*ret));
-            for t in tys {
-                ck.ty(t, line)?;
-                if !bridgeable(t, env, false) {
-                    return e(line, format!(
-                        "a `rust fn` cannot take or return {t}: use int, bool, text, lists of those, or a `rust type`"
-                    ));
+            ck.ty(ret, line)?;
+            if matches!(ret, Ty::Fn(..)) {
+                return e(line, "a `rust fn` cannot return a function".into());
+            }
+            for p in params.iter() {
+                ck.ty(&p.ty, line)?;
+                // A callback's own parameters and result may be anything but functions.
+                if let Ty::Fn(ps, r) = &p.ty {
+                    if ps.iter().chain(std::iter::once(&**r)).any(|t| matches!(t, Ty::Fn(..))) {
+                        return e(line, format!("the callback `{}` cannot itself take or return a function", p.name));
+                    }
                 }
             }
             for (i, p) in params.iter().enumerate() {
@@ -315,6 +319,10 @@ impl<'a> Ck<'a> {
                 self.ty(v, line)
             }
             Ty::Result(t) => self.ty(t, line),
+            Ty::Fn(ps, r) => {
+                ps.iter().try_for_each(|t| self.ty(t, line))?;
+                self.ty(r, line)
+            }
             Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.ty(t, line)),
             Ty::Struct(n) => {
                 if !self.env.structs.contains_key(n) && !self.env.enums.contains_key(n) {
@@ -665,6 +673,18 @@ impl<'a> Ck<'a> {
             };
             return Ok(());
         }
+        // A name that is not a local but is a function is that function as a value.
+        if let EK::Local(name, _) | EK::FnRef(name, _) = &x.kind {
+            if self.lookup(name).is_none() {
+                if let Some((id, params, ret)) = self.env.fns.get(name) {
+                    let name = name.clone();
+                    self.deps.insert(name.clone());
+                    x.ty = Ty::Fn(params.clone(), Box::new(ret.clone()));
+                    x.kind = EK::FnRef(name, *id);
+                    return Ok(());
+                }
+            }
+        }
         if let EK::Neg(v) = &mut x.kind {
             self.expr(v, None)?;
             let p = match v.ty {
@@ -882,7 +902,7 @@ impl<'a> Ck<'a> {
                 self.want(b, &t, "the `else` branch")?;
                 t
             }
-            EK::FnRef(..) => return e(line, "a function name can only be passed to `sort_by`".into()),
+            EK::FnRef(n, _) => return e(line, format!("unknown function `{n}`")),
             EK::Float(_) => Ty::Float,
             EK::Tuple(parts) => {
                 let wants = match want {
@@ -912,6 +932,17 @@ impl<'a> Ck<'a> {
         // so adding a definition later cannot change what stored code means.
         let env = self.env;
         let forced = name.starts_with('@');
+        // A local holding a function is called like a function.
+        if let Some((_, slot, Ty::Fn(params, ret), _)) = self.lookup(name).cloned() {
+            if params.len() != args.len() {
+                return e(line, format!("`{name}` takes {} argument(s), {} given", params.len(), args.len()));
+            }
+            for (i, (a, t)) in args.iter_mut().zip(&params).enumerate() {
+                self.want(a, t, &format!("argument {} of `{name}`", i + 1))?;
+            }
+            *callee = Callee::Local(slot);
+            return Ok(*ret);
+        }
         if forced {
             name.remove(0);
         } else if let Some((id, params, ret)) = env.fns.get(name.as_str()) {

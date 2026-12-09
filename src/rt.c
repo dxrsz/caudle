@@ -980,3 +980,42 @@ API int64_t tr_big_to_int(int64_t aw) {
   if (!fits || m > (uint64_t)INT64_MAX + (a->sign < 0)) tr_die("to_int: the number does not fit in an int");
   return a->sign < 0 ? (int64_t)(0 - m) : (int64_t)m;
 }
+
+/* ---- calling a function by its definition id ----
+ * A function value is the id. This is how Tern calls one held in a variable
+ * and how Rust calls back into Tern. In development the id goes through the
+ * slot table (or back into the interpreter); a release build has a table of
+ * all its functions. */
+#ifdef TR_STATIC
+extern void *tr_fn_table[];
+#endif
+
+API int64_t tr_call(int64_t id, int64_t *a, int64_t n) {
+#ifdef TR_STATIC
+  void *f = tr_fn_table[id];
+#else
+  int64_t at = tr_at;
+  void *f = tr_slots[id];
+  if (!f) {
+    int64_t r = tr_host(id, a, n);
+    tr_at = at;
+    return r;
+  }
+#endif
+  int64_t r = 0;
+  switch (n) {
+    case 0: r = ((int64_t (*)(void))f)(); break;
+    case 1: r = ((int64_t (*)(int64_t))f)(a[0]); break;
+    case 2: r = ((int64_t (*)(int64_t, int64_t))f)(a[0], a[1]); break;
+    case 3: r = ((int64_t (*)(int64_t, int64_t, int64_t))f)(a[0], a[1], a[2]); break;
+    case 4: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3]); break;
+    case 5: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4]); break;
+    case 6: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5]); break;
+    case 7: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]); break;
+    default: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;
+  }
+#ifndef TR_STATIC
+  tr_at = at;
+#endif
+  return r;
+}

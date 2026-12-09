@@ -1,0 +1,96 @@
+struct Tally { total: int, seen: list[text], cell: Cell }
+
+rust type Cell = Vec<i64>
+
+rust fn new_cell() -> Cell {
+    Vec::new()
+}
+
+rust fn cell_push(c: Cell, v: int) {
+    c.push(v);
+}
+
+rust fn cell_sum(c: Cell) -> int {
+    c.iter().sum::<i64>()
+}
+
+// Rust drives the loop and calls Tern for each number.
+rust fn each_upto(n: int, state: Tally, visit: fn(Tally, int)) {
+    for i in 0..n {
+        visit(state, i);
+    }
+}
+
+rust fn map_ints(xs: list[int], f: fn(int) -> int) -> list[int] {
+    xs.into_iter().map(|x| f(x)).collect::<Vec<_>>()
+}
+
+// The callback returns a tuple; Rust stops when it says so.
+rust fn feed(words: list[text], state: Tally, take: fn(Tally, text, float) -> (text, bool)) -> text {
+    let mut out = String::new();
+    for (i, w) in words.iter().enumerate() {
+        let (piece, more) = take(state, w, i as f64 * 0.5);
+        out.push_str(piece);
+        if !more {
+            break;
+        }
+    }
+    out
+}
+
+// Hands the opaque value straight back.
+rust fn same(state: Tally) -> Tally {
+    state
+}
+
+// Holds the cell while calling back.
+rust fn with_cell(c: Cell, state: Tally, f: fn(Tally)) {
+    c.push(100);
+    f(state);
+}
+
+rust fn from_other_thread(f: fn(int) -> int) -> int {
+    std::thread::spawn(move || f(1)).join().unwrap()
+}
+
+fn count(t: Tally, i: int) {
+    t.total += i * i
+    if i % 2 == 0 { cell_push(t.cell, i) }
+}
+
+fn triple(n: int) -> int { return n * 3 }
+
+fn take(t: Tally, word: text, weight: float) -> (text, bool) {
+    push(t.seen, word)
+    return (upper(word) + str(weight) + " ", word != "stop")
+}
+
+// Calls back into Rust with a different cell: allowed.
+fn nested(t: Tally) {
+    let other = new_cell()
+    cell_push(other, 7)
+    t.total += cell_sum(other)
+    let more = map_ints([t.total], triple)
+    t.total = more[0]
+}
+
+// Uses the very cell its caller was lent: refused.
+fn greedy(t: Tally) {
+    cell_push(t.cell, 1)
+}
+
+fn main() {
+    let t = Tally { total: 0, seen: [], cell: new_cell() }
+    each_upto(5, t, count)
+    print(str(t.total) + " " + str(cell_sum(t.cell)))
+    print(feed(["a", "b", "stop", "never"], t, take) + str(len(t.seen)))
+    let ys = map_ints([1, 2, 3], triple)
+    print(ys[0] + ys[1] + ys[2])
+    same(t).total = 1000
+    with_cell(new_cell(), t, nested)
+    print(t.total)
+    let which = len(input())
+    if which == 1 { with_cell(t.cell, t, greedy) }
+    if which == 2 { print(from_other_thread(triple)) }
+    print("done")
+}

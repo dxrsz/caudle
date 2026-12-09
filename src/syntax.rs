@@ -22,6 +22,8 @@ pub enum Ty {
     Tuple(Vec<Ty>),
     /// `result[T]`: a T, or an error message.
     Result(Box<Ty>),
+    /// `fn(A, B) -> R`: a function, by name. Its value is the definition's id.
+    Fn(Vec<Ty>, Box<Ty>),
     Struct(String),
     /// The type of a binding whose value failed to check; it only exists
     /// while more errors are being collected.
@@ -40,6 +42,14 @@ impl std::fmt::Display for Ty {
             Ty::Float => write!(f, "float"),
             Ty::Big => write!(f, "big"),
             Ty::Result(t) => write!(f, "result[{t}]"),
+            Ty::Fn(ps, r) => {
+                let parts: Vec<String> = ps.iter().map(|t| t.to_string()).collect();
+                write!(f, "fn({})", parts.join(", "))?;
+                if **r != Ty::Unit {
+                    write!(f, " -> {r}")?;
+                }
+                Ok(())
+            }
             Ty::Tuple(ts) => {
                 let parts: Vec<String> = ts.iter().map(|t| t.to_string()).collect();
                 write!(f, "({})", parts.join(", "))
@@ -74,6 +84,8 @@ pub enum Callee {
     Fn(usize),
     /// A runtime function, by position in `check::RT`.
     Rt(usize),
+    /// A function held in a local, by the local's slot.
+    Local(usize),
 }
 
 pub struct Expr {
@@ -533,6 +545,20 @@ impl Parser {
                 return Err(format!("line {}: a tuple type has two or more parts: `(int, text)`", self.line()));
             }
             return Ok(Ty::Tuple(parts));
+        }
+        if self.is_kw("fn") {
+            self.p += 1;
+            self.expect("(")?;
+            let mut params = Vec::new();
+            while !self.is_sym(")") {
+                params.push(self.ty()?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.expect(")")?;
+            let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+            return Ok(Ty::Fn(params, Box::new(ret)));
         }
         match self.peek().clone() {
             Tok::Ident(s) => {

@@ -265,7 +265,7 @@ impl<'a> Machine<'a> {
                     self.eval(b, f)
                 }
             }
-            EK::FnRef(..) => 0,
+            EK::FnRef(_, id) => *id as i64,
             EK::Float(x) => x.to_bits() as i64,
             EK::Tuple(parts) => {
                 let vals: Vec<i64> = parts.iter().map(|x| self.eval(x, f)).collect();
@@ -288,6 +288,12 @@ impl<'a> Machine<'a> {
                         v
                     }
                     Callee::Rt(i) => self.rt(*i, &a[..args.len()]),
+                    Callee::Local(slot) => {
+                        let here = unsafe { *self.at };
+                        let v = self.call(f[*slot] as usize, &a[..args.len()]);
+                        unsafe { *self.at = here };
+                        v
+                    }
                     Callee::Unresolved => unreachable!(),
                 }
             }

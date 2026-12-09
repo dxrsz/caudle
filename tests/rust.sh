@@ -60,6 +60,19 @@ b=$(TERN_HEADLESS=1 "$T" --db "$W/bo.db" run --no-warm | head -1)
 c=$(TERN_HEADLESS=1 "$W/bo" | head -1)
 [ "$a" = "$want" ] && [ "$b" = "$want" ] && [ "$c" = "$want" ] && echo "ok   breakout plays itself to a win in every mode" || { echo "FAIL breakout: $a / $b / $c"; fail=1; }
 
+# Rust calling back into Tern: every way of running, and the two refusals.
+"$T" --db "$W/cb.db" put tests/callbacks.tn > /dev/null 2>&1 || { echo "FAIL callbacks put"; fail=1; }
+"$T" --db "$W/cb.db" warm > /dev/null; "$T" --db "$W/cb.db" build -o "$W/cb" > /dev/null 2>&1
+want="30 6 A0.0 B0.5 STOP1.0 3 18 3021 done "
+for mode in "run --interp --no-warm" "run --no-warm" "run --mix 0" "run --mix 1"; do
+  [ "$("$T" --db "$W/cb.db" $mode < /dev/null | tr '\n' ' ')" = "$want" ] || { echo "FAIL callbacks [$mode]"; fail=1; }
+done
+[ "$("$W/cb" < /dev/null | tr '\n' ' ')" = "$want" ] && echo "ok   Rust calls back into Tern in every mode" || { echo "FAIL callbacks [release]"; fail=1; }
+echo x | "$T" --db "$W/cb.db" run --no-warm 2>&1 | grep -q 'already had it' && echo x | "$W/cb" 2>&1 | grep -q 'already had it' \
+  && echo "ok   a callback cannot reuse the Rust value its caller was lent" || { echo "FAIL held check"; fail=1; }
+printf 'x\ny\n' | "$T" --db "$W/cb.db" run --no-warm 2>&1 | grep -q 'another thread' && printf 'x\ny\n' | "$W/cb" 2>&1 | grep -q 'another thread' \
+  && echo "ok   a callback from another thread is refused" || { echo "FAIL thread check"; fail=1; }
+
 # Editing a Tern function does not rebuild the Rust.
 before=$(ls "$D/cache" | grep -c '^rust-')
 printf 'fn numbers(re: Regex, line: text) -> int {\n  return len(find_all(re, line))\n}\n' | "$T" --db "$D" put > /dev/null

@@ -16,7 +16,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-4";
+pub const VERSION: &str = "cgen-5";
 
 struct Gen<'a> {
     db: &'a Db,
@@ -102,15 +102,8 @@ impl<'a> Gen<'a> {
                 self.line(&format!("if (((int64_t *){r})[0]) return {r};"));
                 self.temp(&format!("((int64_t *){r})[1]"))
             }
-            // The address of the function, for the runtime's sort to call.
-            EK::FnRef(_, id) => {
-                if self.release || *id == self.id {
-                    format!("(int64_t)&tn_f{id}")
-                } else {
-                    self.callees.insert(*id);
-                    format!("(int64_t)&c{id}")
-                }
-            }
+            // A function as a value is its definition id.
+            EK::FnRef(_, id) => format!("INT64_C({id})"),
             EK::Char(c) => c.to_string(),
             EK::Bool(b) => (*b as i64).to_string(),
             EK::Str(s, _) => {
@@ -125,6 +118,27 @@ impl<'a> Gen<'a> {
                 format!("(int64_t)&{name}")
             }
             EK::Local(_, slot) => format!("v{slot}"),
+            // `sort_by` hands the runtime the address of the comparing function.
+            EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "sort_by" => {
+                let list = self.expr(&args[0]);
+                let EK::FnRef(_, id) = &args[1].kind else { unreachable!() };
+                let before = if self.release || *id == self.id {
+                    format!("(int64_t)&tn_f{id}")
+                } else {
+                    self.callees.insert(*id);
+                    format!("(int64_t)&c{id}")
+                };
+                self.temp(&format!("tr_sort_by({list}, {before})"))
+            }
+            EK::Call(_, args, Callee::Local(slot)) => {
+                let a: Vec<String> = args.iter().map(|x| self.expr(x)).collect();
+                let list = if a.is_empty() { "0".to_string() } else { a.join(", ") };
+                let t = self.temp(&format!("tr_call(v{slot}, (int64_t[]){{ {list} }}, {})", a.len()));
+                if !self.release {
+                    self.line(&format!("tr_at = INT64_C({});", self.at));
+                }
+                t
+            }
             EK::Call(_, args, callee) => {
                 let a: Vec<String> = args.iter().map(|x| self.expr(x)).collect();
                 let f = match callee {
@@ -134,7 +148,7 @@ impl<'a> Gen<'a> {
                         format!("c{id}")
                     }
                     Callee::Rt(i) => format!("tr_{}", RT[*i].0),
-                    Callee::Unresolved => unreachable!(),
+                    Callee::Unresolved | Callee::Local(_) => unreachable!(),
                 };
                 let t = self.temp(&format!("{f}({})", a.join(", ")));
                 if !self.release && matches!(callee, Callee::Fn(_)) {
@@ -393,6 +407,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
+    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\n");
     c.push_str(&rt_protos());
     c.push_str(&g.statics);
     for callee in &g.callees {
@@ -430,6 +445,12 @@ pub fn release_unit(db: &Db, main: usize, runtime: &str, rust: &[usize]) -> Stri
         bodies.push_str(&format!("// {}\n{}", db.defs[id].item.name, g.out));
     }
     c.push_str(&bodies);
+    // Every function by id, for calls through a function value.
+    let size = db.defs.keys().next_back().map_or(0, |m| m + 1);
+    let callable: BTreeSet<usize> = ids.iter().chain(rust).copied().collect();
+    let entries: Vec<String> =
+        (0..size).map(|i| if callable.contains(&i) { format!("(void *)tn_f{i}") } else { "0".into() }).collect();
+    c.push_str(&format!("void *tr_fn_table[] = {{ {} }};\n", entries.join(", ")));
     c.push_str(&format!("int main(void) {{\n  tn_f{main}();\n  return 0;\n}}\n"));
     c
 }

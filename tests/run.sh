@@ -63,6 +63,12 @@ load wide
 { cat tests/wide.out; echo "exit 0"; } > "$W/want"
 check wide /dev/null "$W/want" "floats, big integers, tuples, results and ?"
 
+load fnvals
+{ cat tests/fnvals.out; echo "exit 0"; } > "$W/want"
+check fnvals /dev/null "$W/want" "functions as values"
+"$T" --db "$W/fnvals.db" mv add plus_fn > /dev/null
+"$T" --db "$W/fnvals.db" run --no-warm | cmp -s - tests/fnvals.out && echo "ok   renaming a function follows its uses as a value" || { echo "FAIL rename of a function value"; fail=1; }
+
 load faults
 n=1
 for msg in "list index 3 is out of range (length 3)" "division by zero" "pop from an empty list" \

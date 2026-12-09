@@ -1,0 +1,42 @@
+struct Op { name: text, apply: fn(int, int) -> int }
+
+fn add(a: int, b: int) -> int { return a + b }
+fn mul(a: int, b: int) -> int { return a * b }
+fn double(n: int) -> int { return n * 2 }
+fn shout(t: text) { print(upper(t) + "!") }
+
+fn apply_twice(f: fn(int) -> int, x: int) -> int {
+  return f(f(x))
+}
+
+fn fold(xs: list[int], start: int, step: fn(int, int) -> int) -> int {
+  var acc = start
+  for x in xs { acc = step(acc, x) }
+  return acc
+}
+
+fn pick(name: text) -> fn(int, int) -> int {
+  return if name == "add" { add } else { mul }
+}
+
+fn by_name(a: Op, b: Op) -> bool {
+  return a.name < b.name
+}
+
+fn main() {
+  print(apply_twice(double, 5))
+  print(fold([1, 2, 3, 4], 0, add) + fold([1, 2, 3, 4], 1, mul))
+  let ops = [Op { name: "times", apply: mul }, Op { name: "plus", apply: add }]
+  sort_by(ops, by_name)
+  for op in ops {
+    let f = op.apply
+    print(op.name + " " + str(f(6, 7)))
+  }
+  let chosen = pick("add")
+  print(chosen(40, 2))
+  var say = shout
+  say("done")
+  let table: map[text, fn(int) -> int] = {"double": double}
+  let g = table["double"]
+  print(g(21))
+}
