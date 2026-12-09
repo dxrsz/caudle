@@ -100,3 +100,42 @@ Changes made after round 3:
 | No set type; no tuples | Not added; spec gives the idiom (`map[K, bool]`, a struct) |
 | Spec silences | Bytes and UTF-8, references through `let`, struct parameters, literal typing, costs |
 | Rust: non-UTF-8 text could not be passed | A text parameter named `..._bytes` arrives as `&[u8]` |
+
+## Round 4 (two agents per task, after those changes)
+
+| Task | Run A | Run B | `put` commands (rejected) | Lines, A / B | Lines in round 1 |
+|---|---|---|---|---|---|
+| orderbook | 8/8 | 8/8 | 2 (0) | 182 / 169 | 266 |
+| wordstats | 8/8 | 8/8 | 2 (0) | 51 / 50 | 153 |
+| route | 8/8 | 8/8 | 2 (0) | 128 / 119 | 213 |
+| calc | 6/6 | 6/6 | 2 (0) | 239 / 271 | 291 |
+| bignum | 6/6 | 6/6 | 2 (0) | 209 / 240 | 308 |
+| amend | 8/8 | 8/8 | 2 (0) | 315 / 310 | 344 |
+| redact (Rust, 1 agent) | 6/6 | | 1 (0) | 36 | |
+
+1. Correct: **met**, 12 of 12 in all three ways of running.
+2. Fluent: **met**, 12 of 12 writes accepted.
+3. No recurring gap: **not met**. Reported by two or more agents:
+
+| Gap | Reported by | Status |
+|---|---|---|
+| A stray blank line split the Lists table in SPEC.md | 7 of 12 | A slip in the round 3 edit; fixed |
+| No integer wider than 64 bits | both orderbook, both bignum | Open |
+| No shorthand for passing an error up (a `?`, or `match` as a value) | both calc | Open |
+| No standard "value or error" type; each program defines its own | both bignum | Open |
+| No tuples | one route, one calc, the Rust task | Open |
+| `ls` says a user `sort_ints` replaces a built-in the spec only lists as a stored name | both amend | Spec clarified |
+
+## Where this stands
+
+Across four rounds and 36 runs, every database passed every hidden test in
+every way of running, and from round 2 on no write was rejected. Programs got
+shorter each round as the library grew.
+
+The third condition was not met in either two-agent round, and probably
+cannot be as written. The instructions ask every agent to list missing
+features, and each round's list was shorter and narrower than the last but
+never empty: round 1 lacked maps and `split`; round 4's complaints are a
+128-bit integer and a `?` operator. A fairer version of the condition would
+count only gaps that forced a workaround above some size, or would compare
+against the same question asked about an established language.

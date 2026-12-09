@@ -1,0 +1,239 @@
+enum Expr {
+  Num(v: int),
+  Var(name: text),
+  Neg(e: Expr),
+  Bin(op: int, l: Expr, r: Expr),
+}
+
+// kinds: 0 number, 1 name, 2 operator/punct (value in nums)
+struct P {
+  kinds: list[int],
+  nums: list[int],
+  names: list[text],
+  pos: int,
+  ok: bool,
+}
+
+enum Res {
+  Ok(v: int),
+  Err(msg: text),
+}
+
+fn at_op(p: P, c: int) -> bool {
+  return p.pos < len(p.kinds) && p.kinds[p.pos] == 2 && p.nums[p.pos] == c
+}
+
+fn eval(e: Expr, vars: map[text, int]) -> Res {
+  match e {
+    Num(v) {
+      return Res.Ok(v)
+    }
+    Var(name) {
+      if has(vars, name) {
+        return Res.Ok(vars[name])
+      }
+      return Res.Err("undefined " + name)
+    }
+    Neg(inner) {
+      match eval(inner, vars) {
+        Ok(v) {
+          return Res.Ok(-v)
+        }
+        Err(m) {
+          return Res.Err(m)
+        }
+      }
+    }
+    Bin(op, l, r) {
+      var a: int = 0
+      match eval(l, vars) {
+        Ok(v) {
+          a = v
+        }
+        Err(m) {
+          return Res.Err(m)
+        }
+      }
+      var b: int = 0
+      match eval(r, vars) {
+        Ok(v) {
+          b = v
+        }
+        Err(m) {
+          return Res.Err(m)
+        }
+      }
+      if op == '+' {
+        return Res.Ok(a + b)
+      }
+      if op == '-' {
+        return Res.Ok(a - b)
+      }
+      if op == '*' {
+        return Res.Ok(a * b)
+      }
+      if b == 0 {
+        return Res.Err("division by zero")
+      }
+      if op == '/' {
+        return Res.Ok(a / b)
+      }
+      return Res.Ok(a % b)
+    }
+  }
+}
+
+fn is_name_char(c: int) -> bool {
+  return is_alpha(c) || c == '_' || is_digit(c)
+}
+
+fn is_name_start(c: int) -> bool {
+  return is_alpha(c) || c == '_'
+}
+
+// fills p, returns false on a lexical error
+fn lex(line: text, p: P) -> bool {
+  var i: int = 0
+  let n: int = len(line)
+  while i < n {
+    let c: int = ord(line, i)
+    if c == ' ' {
+      i = i + 1
+    } else if is_digit(c) {
+      var j: int = i
+      while j < n && is_digit(ord(line, j)) {
+        j = j + 1
+      }
+      if j - i > 9 {
+        return false
+      }
+      push(p.kinds, 0)
+      push(p.nums, parse_int(substr(line, i, j)))
+      push(p.names, "")
+      i = j
+    } else if is_name_start(c) {
+      var j: int = i
+      while j < n && is_name_char(ord(line, j)) {
+        j = j + 1
+      }
+      push(p.kinds, 1)
+      push(p.nums, 0)
+      push(p.names, substr(line, i, j))
+      i = j
+    } else if c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '(' || c == ')' || c == '=' {
+      push(p.kinds, 2)
+      push(p.nums, c)
+      push(p.names, "")
+      i = i + 1
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let vars: map[text, int] = {}
+  var ln: int = 0
+  for line in lines {
+    ln = ln + 1
+    if len(trim(line)) == 0 && len(fields(line, " ")) == 0 {
+      continue
+    }
+    let prefix: text = "ERROR " + str(ln) + ": "
+    let p: P = P { kinds: [], nums: [], names: [], pos: 0, ok: true }
+    if !lex(line, p) {
+      print(prefix + "syntax")
+      continue
+    }
+    let n: int = len(p.kinds)
+    var target: text = ""
+    var is_let: bool = false
+    if n >= 1 && p.kinds[0] == 1 && p.names[0] == "let" {
+      if n < 3 || p.kinds[1] != 1 {
+        print(prefix + "syntax")
+        continue
+      }
+      target = p.names[1]
+      p.pos = 2
+      if !at_op(p, '=') {
+        print(prefix + "syntax")
+        continue
+      }
+      p.pos = 3
+      is_let = true
+    } else if n >= 1 && p.kinds[0] == 1 && p.names[0] == "print" {
+      p.pos = 1
+    } else {
+      print(prefix + "syntax")
+      continue
+    }
+    let e: Expr = parse_expr(p)
+    if !p.ok || p.pos != n {
+      print(prefix + "syntax")
+      continue
+    }
+    match eval(e, vars) {
+      Ok(v) {
+        if is_let {
+          vars[target] = v
+        } else {
+          print(v)
+        }
+      }
+      Err(m) {
+        print(prefix + m)
+      }
+    }
+  }
+}
+
+fn parse_expr(p: P) -> Expr {
+  var l: Expr = parse_term(p)
+  while p.ok && (at_op(p, '+') || at_op(p, '-')) {
+    let op: int = p.nums[p.pos]
+    p.pos = p.pos + 1
+    let r: Expr = parse_term(p)
+    l = Expr.Bin(op, l, r)
+  }
+  return l
+}
+
+fn parse_term(p: P) -> Expr {
+  var l: Expr = parse_unary(p)
+  while p.ok && (at_op(p, '*') || at_op(p, '/') || at_op(p, '%')) {
+    let op: int = p.nums[p.pos]
+    p.pos = p.pos + 1
+    let r: Expr = parse_unary(p)
+    l = Expr.Bin(op, l, r)
+  }
+  return l
+}
+
+fn parse_unary(p: P) -> Expr {
+  if at_op(p, '-') {
+    p.pos = p.pos + 1
+    return Expr.Neg(parse_unary(p))
+  }
+  if at_op(p, '(') {
+    p.pos = p.pos + 1
+    let e: Expr = parse_expr(p)
+    if !at_op(p, ')') {
+      p.ok = false
+      return Expr.Num(0)
+    }
+    p.pos = p.pos + 1
+    return e
+  }
+  if p.pos < len(p.kinds) && p.kinds[p.pos] == 0 {
+    p.pos = p.pos + 1
+    return Expr.Num(p.nums[p.pos - 1])
+  }
+  if p.pos < len(p.kinds) && p.kinds[p.pos] == 1 {
+    p.pos = p.pos + 1
+    return Expr.Var(p.names[p.pos - 1])
+  }
+  p.ok = false
+  return Expr.Num(0)
+}

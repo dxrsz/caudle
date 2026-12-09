@@ -171,7 +171,13 @@ crate already downloaded; a `put` of Rust functions with no crates took 0.3 s.
 ## Can a model write it unseen?
 
 Six tasks, each given to a fresh Claude Opus 5.5 agent with only the binary,
-SPEC.md and the task. See [eval/RESULTS.md](eval/RESULTS.md).
+SPEC.md and the task, over four rounds with the language improved between
+them. In all 36 runs the agent's database passed every hidden test
+interpreted, compiled and as a release build, and from the second round on no
+write was rejected. A seventh task using the `regex` crate through Rust
+interop also passed. One of the three success conditions set beforehand, that
+no missing feature be named by two agents, was not met.
+See [eval/RESULTS.md](eval/RESULTS.md).
 
 ## How it works
 

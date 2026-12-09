@@ -1,0 +1,51 @@
+struct Entry {
+  word: text,
+  count: int,
+}
+
+fn by_count_then_word(a: Entry, b: Entry) -> bool {
+  return a.count > b.count || a.count == b.count && a.word < b.word
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let counts: map[text, int] = {}
+  let lens: map[int, int] = {}
+  var total: int = 0
+  var longest: text = ""
+  for line in lines {
+    for w0 in words(line) {
+      let w: text = lower(w0)
+      total = total + 1
+      counts[w] = get(counts, w, 0) + 1
+      let n: int = len(w)
+      lens[n] = get(lens, n, 0) + 1
+      if n > len(longest) || n == len(longest) && w < longest {
+        longest = w
+      }
+    }
+  }
+  print("LINES " + str(len(lines)))
+  print("WORDS " + str(total))
+  print("UNIQUE " + str(len(counts)))
+  print("TOP")
+  let entries: list[Entry] = []
+  for k in keys(counts) {
+    push(entries, Entry { word: k, count: counts[k] })
+  }
+  sort_by(entries, by_count_then_word)
+  for i in 0..min(10, len(entries)) {
+    print(entries[i].word + " " + str(entries[i].count))
+  }
+  if total == 0 {
+    print("LONGEST -")
+  } else {
+    print("LONGEST " + longest)
+  }
+  print("LENGTHS")
+  let ls: list[int] = keys(lens)
+  sort(ls)
+  for n in ls {
+    print(str(n) + " " + str(lens[n]))
+  }
+}

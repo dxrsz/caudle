@@ -1,0 +1,182 @@
+struct Book {
+  bids: list[Order],
+  asks: list[Order],
+  used: map[text, bool],
+  trades: int,
+  volume: int,
+  nhi: int,
+  nlo: int,
+}
+
+struct Order {
+  id: text,
+  price: int,
+  qty: int,
+}
+
+fn cancel(b: Book, id: text) {
+  var i: int = find_order(b.bids, id)
+  var side: list[Order] = b.bids
+  if i < 0 {
+    i = find_order(b.asks, id)
+    side = b.asks
+  }
+  if i < 0 {
+    print("NOTFOUND " + id)
+    return
+  }
+  let o: Order = remove_at(side, i)
+  print("CANCELLED " + id + " " + str(o.qty))
+}
+
+fn find_order(side: list[Order], id: text) -> int {
+  for i in 0..len(side) {
+    if side[i].id == id {
+      return i
+    }
+  }
+  return -1
+}
+
+// Handles one non-blank line; returns false when it is rejected.
+fn handle(b: Book, f: list[text]) -> bool {
+  let cmd: text = f[0]
+  if cmd == "BUY" || cmd == "SELL" {
+    if len(f) != 4 {
+      return false
+    }
+    let price: int = parse_amount(f[2])
+    let qty: int = parse_amount(f[3])
+    if price == 0 || qty == 0 || has(b.used, f[1]) {
+      return false
+    }
+    b.used[f[1]] = true
+    place(b, cmd == "BUY", f[1], price, qty)
+    return true
+  }
+  if cmd == "CANCEL" {
+    if len(f) != 2 {
+      return false
+    }
+    cancel(b, f[1])
+    return true
+  }
+  if cmd == "BOOK" {
+    if len(f) != 1 {
+      return false
+    }
+    print("BIDS")
+    print_levels(b.bids)
+    print("ASKS")
+    print_levels(b.asks)
+    return true
+  }
+  if cmd == "TOP" {
+    if len(f) != 1 {
+      return false
+    }
+    print("TOP " + top_text(b.bids) + " " + top_text(b.asks))
+    return true
+  }
+  return false
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let b: Book = Book { bids: [], asks: [], used: {}, trades: 0, volume: 0, nhi: 0, nlo: 0 }
+  for n in 0..len(lines) {
+    let f: list[text] = fields(lines[n], " ")
+    if len(f) == 0 {
+      continue
+    }
+    if !handle(b, f) {
+      print("REJECT " + str(n + 1))
+    }
+  }
+  print("SUMMARY trades=" + str(b.trades) + " volume=" + str(b.volume) + " notional=" + notional_text(b) + " resting=" + str(len(b.bids) + len(b.asks)))
+}
+
+fn notional_text(b: Book) -> text {
+  if b.nhi == 0 {
+    return str(b.nlo)
+  }
+  return str(b.nhi) + pad_left(str(b.nlo), 9, "0")
+}
+
+// A price or qty: 1 to 9 decimal digits, not zero. Returns 0 when invalid.
+fn parse_amount(t: text) -> int {
+  if len(t) < 1 || len(t) > 9 || !is_digits(t) {
+    return 0
+  }
+  return parse_int(t)
+}
+
+fn place(b: Book, is_buy: bool, id: text, price: int, qty: int) {
+  let other: list[Order] = (if is_buy { b.asks } else { b.bids })
+  var left: int = qty
+  while left > 0 && len(other) > 0 {
+    let r: Order = other[0]
+    if is_buy && r.price > price || !is_buy && r.price < price {
+      break
+    }
+    let q: int = min(left, r.qty)
+    if is_buy {
+      record_trade(b, id, r.id, r.price, q)
+    } else {
+      record_trade(b, r.id, id, r.price, q)
+    }
+    left = left - q
+    r.qty = r.qty - q
+    if r.qty == 0 {
+      remove_at(other, 0)
+    }
+  }
+  if left > 0 {
+    let mine: list[Order] = (if is_buy { b.bids } else { b.asks })
+    rest(mine, Order { id: id, price: price, qty: left }, is_buy)
+  }
+}
+
+fn print_levels(side: list[Order]) {
+  var i: int = 0
+  while i < len(side) {
+    let p: int = side[i].price
+    var total: int = 0
+    var count: int = 0
+    while i < len(side) && side[i].price == p {
+      total = total + side[i].qty
+      count = count + 1
+      i = i + 1
+    }
+    print(str(p) + " " + str(total) + " " + str(count))
+  }
+}
+
+fn record_trade(b: Book, buy_id: text, sell_id: text, price: int, qty: int) {
+  print("TRADE " + buy_id + " " + sell_id + " " + str(price) + " " + str(qty))
+  b.trades = b.trades + 1
+  b.volume = b.volume + qty
+  b.nlo = b.nlo + price * qty
+  b.nhi = b.nhi + b.nlo / 1000000000
+  b.nlo = b.nlo % 1000000000
+}
+
+// Rest an order: bids highest first, asks lowest first, earlier first at equal price.
+fn rest(side: list[Order], o: Order, is_buy: bool) {
+  var i: int = 0
+  while i < len(side) {
+    let p: int = side[i].price
+    if is_buy && p < o.price || !is_buy && p > o.price {
+      break
+    }
+    i = i + 1
+  }
+  insert(side, i, o)
+}
+
+fn top_text(side: list[Order]) -> text {
+  if len(side) == 0 {
+    return "-"
+  }
+  return str(side[0].price)
+}

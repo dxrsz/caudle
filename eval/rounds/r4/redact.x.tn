@@ -1,0 +1,36 @@
+rust type Re = regex::bytes::Regex
+
+rust fn compile(pattern: text) -> Re {
+    regex::bytes::Regex::new(pattern)
+}
+
+rust fn count_matches(re: Re, s_bytes: text) -> int {
+    re.find_iter(s_bytes).count()
+}
+
+crate regex = "1"
+
+rust fn replace_literal(re: Re, s_bytes: text, with_bytes: text) -> text {
+    re.replace_all(s_bytes, regex::bytes::NoExpand(with_bytes)).into_owned()
+}
+
+fn main() {
+  let email: Re = compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+  let num: Re = compile("[0-9]{3,}")
+  var emails: int = 0
+  var numbers: int = 0
+  var changed: int = 0
+  for line in input() {
+    let e: int = count_matches(email, line)
+    let a: text = replace_literal(email, line, "<email>")
+    let n: int = count_matches(num, a)
+    let b: text = replace_literal(num, a, "#")
+    emails = emails + e
+    numbers = numbers + n
+    if e + n > 0 {
+      changed = changed + 1
+    }
+    print(b)
+  }
+  print("EMAILS " + str(emails) + " NUMBERS " + str(numbers) + " LINES " + str(changed))
+}

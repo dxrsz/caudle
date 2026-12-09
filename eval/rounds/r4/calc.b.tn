@@ -1,0 +1,271 @@
+enum Expr {
+  Num(value: int),
+  Var(name: text),
+  Neg(inner: Expr),
+  Bin(op: int, left: Expr, right: Expr),
+}
+
+// Parser state over one line's tokens.
+struct Parser {
+  toks: list[Tok],
+  pos: int,
+  ok: bool,
+}
+
+enum Res {
+  Ok(value: int),
+  Err(message: text),
+}
+
+// A token: kind 0 = number (val), 1 = name (name), 2 = operator (val = byte).
+struct Tok {
+  kind: int,
+  val: int,
+  name: text,
+}
+
+fn at_op(p: Parser, c: int) -> bool {
+  if p.pos >= len(p.toks) {
+    return false
+  }
+  let t: Tok = p.toks[p.pos]
+  return t.kind == 2 && t.val == c
+}
+
+fn eval(e: Expr, vars: map[text, int]) -> Res {
+  match e {
+    Num(v) {
+      return Res.Ok(v)
+    }
+    Var(name) {
+      if has(vars, name) {
+        return Res.Ok(vars[name])
+      }
+      return Res.Err("undefined " + name)
+    }
+    Neg(inner) {
+      match eval(inner, vars) {
+        Ok(v) {
+          return Res.Ok(-v)
+        }
+        Err(m) {
+          return Res.Err(m)
+        }
+      }
+    }
+    Bin(op, l, r) {
+      var a: int = 0
+      match eval(l, vars) {
+        Ok(v) {
+          a = v
+        }
+        Err(m) {
+          return Res.Err(m)
+        }
+      }
+      var b: int = 0
+      match eval(r, vars) {
+        Ok(v) {
+          b = v
+        }
+        Err(m) {
+          return Res.Err(m)
+        }
+      }
+      if op == '+' {
+        return Res.Ok(a + b)
+      }
+      if op == '-' {
+        return Res.Ok(a - b)
+      }
+      if op == '*' {
+        return Res.Ok(a * b)
+      }
+      if b == 0 {
+        return Res.Err("division by zero")
+      }
+      if op == '/' {
+        return Res.Ok(a / b)
+      }
+      return Res.Ok(a % b)
+    }
+  }
+}
+
+fn is_name_char(c: int) -> bool {
+  return is_alpha(c) || c == '_' || is_digit(c)
+}
+
+fn is_name_start(c: int) -> bool {
+  return is_alpha(c) || c == '_'
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let vars: map[text, int] = {}
+  let out: list[text] = []
+  for i in 0..len(lines) {
+    let line: text = lines[i]
+    if len(trim_spaces(line)) == 0 {
+      continue
+    }
+    let r: text = run_line(line, i + 1, vars)
+    if len(r) > 0 {
+      push(out, r)
+    }
+  }
+  for o in out {
+    print(o)
+  }
+}
+
+fn parse_primary(p: Parser) -> Expr {
+  if !p.ok || p.pos >= len(p.toks) {
+    p.ok = false
+    return Expr.Num(0)
+  }
+  let t: Tok = p.toks[p.pos]
+  if t.kind == 0 {
+    p.pos = p.pos + 1
+    return Expr.Num(t.val)
+  }
+  if t.kind == 1 {
+    p.pos = p.pos + 1
+    return Expr.Var(t.name)
+  }
+  if t.val == '(' {
+    p.pos = p.pos + 1
+    let e: Expr = parse_sum(p)
+    if !at_op(p, ')') {
+      p.ok = false
+      return Expr.Num(0)
+    }
+    p.pos = p.pos + 1
+    return e
+  }
+  p.ok = false
+  return Expr.Num(0)
+}
+
+fn parse_product(p: Parser) -> Expr {
+  var left: Expr = parse_unary(p)
+  while p.ok && (at_op(p, '*') || at_op(p, '/') || at_op(p, '%')) {
+    let op: int = p.toks[p.pos].val
+    p.pos = p.pos + 1
+    let right: Expr = parse_unary(p)
+    left = Expr.Bin(op, left, right)
+  }
+  return left
+}
+
+fn parse_sum(p: Parser) -> Expr {
+  var left: Expr = parse_product(p)
+  while p.ok && (at_op(p, '+') || at_op(p, '-')) {
+    let op: int = p.toks[p.pos].val
+    p.pos = p.pos + 1
+    let right: Expr = parse_product(p)
+    left = Expr.Bin(op, left, right)
+  }
+  return left
+}
+
+fn parse_unary(p: Parser) -> Expr {
+  if at_op(p, '-') {
+    p.pos = p.pos + 1
+    return Expr.Neg(parse_unary(p))
+  }
+  return parse_primary(p)
+}
+
+// Runs one non-blank line; returns the text to print, or "" for nothing.
+fn run_line(line: text, n: int, vars: map[text, int]) -> text {
+  let toks: list[Tok] = []
+  let p: Parser = Parser { toks: toks, pos: 0, ok: true }
+  tokenize(line, p)
+  let syntax: text = "ERROR " + str(n) + ": syntax"
+  if !p.ok || len(p.toks) == 0 || p.toks[0].kind != 1 {
+    return syntax
+  }
+  let head: text = p.toks[0].name
+  var target: text = ""
+  if head == "let" {
+    if len(p.toks) < 3 || p.toks[1].kind != 1 {
+      return syntax
+    }
+    let eq: Tok = p.toks[2]
+    if eq.kind != 2 || eq.val != '=' {
+      return syntax
+    }
+    target = p.toks[1].name
+    p.pos = 3
+  } else if head == "print" {
+    p.pos = 1
+  } else {
+    return syntax
+  }
+  let e: Expr = parse_sum(p)
+  if !p.ok || p.pos != len(p.toks) {
+    return syntax
+  }
+  match eval(e, vars) {
+    Ok(v) {
+      if head == "let" {
+        vars[target] = v
+        return ""
+      }
+      return str(v)
+    }
+    Err(m) {
+      return "ERROR " + str(n) + ": " + m
+    }
+  }
+}
+
+// Splits a line into tokens; sets p.ok = false on a lexical error.
+fn tokenize(line: text, p: Parser) {
+  let n: int = len(line)
+  var i: int = 0
+  while i < n {
+    let c: int = ord(line, i)
+    if c == ' ' {
+      i = i + 1
+    } else if is_digit(c) {
+      var j: int = i
+      while j < n && is_digit(ord(line, j)) {
+        j = j + 1
+      }
+      if j - i > 9 {
+        p.ok = false
+        return
+      }
+      push(p.toks, Tok { kind: 0, val: parse_int(substr(line, i, j)), name: "" })
+      i = j
+    } else if is_name_start(c) {
+      var j: int = i
+      while j < n && is_name_char(ord(line, j)) {
+        j = j + 1
+      }
+      push(p.toks, Tok { kind: 1, val: 0, name: substr(line, i, j) })
+      i = j
+    } else if c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '(' || c == ')' || c == '=' {
+      push(p.toks, Tok { kind: 2, val: c, name: "" })
+      i = i + 1
+    } else {
+      p.ok = false
+      return
+    }
+  }
+}
+
+// Removes leading and trailing spaces only (not tabs).
+fn trim_spaces(t: text) -> text {
+  var a: int = 0
+  var b: int = len(t)
+  while a < b && ord(t, a) == ' ' {
+    a = a + 1
+  }
+  while b > a && ord(t, b - 1) == ' ' {
+    b = b - 1
+  }
+  return substr(t, a, b)
+}

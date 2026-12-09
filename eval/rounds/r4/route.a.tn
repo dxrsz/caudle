@@ -1,0 +1,128 @@
+// True when the line has only spaces (or nothing).
+fn blank(line: text) -> bool {
+  for i in 0..len(line) {
+    if ord(line, i) != ' ' {
+      return false
+    }
+  }
+  return true
+}
+
+// Cost to enter a cell, or -1 for a wall.
+fn cell_cost(ch: int) -> int {
+  if ch == 'S' || ch == 'E' {
+    return 0
+  }
+  if ch >= '1' && ch <= '9' {
+    return ch - '0'
+  }
+  return -1
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let head: list[text] = fields(lines[0], " ")
+  let rows: int = parse_int(head[0])
+  let cols: int = parse_int(head[1])
+  let n: int = rows * cols
+  let costs: list[int] = repeat(-1, n)
+  var start: int = 0
+  var goal: int = 0
+  for r in 0..rows {
+    let row: text = lines[r + 1]
+    for c in 0..cols {
+      let ch: int = ord(row, c)
+      costs[r * cols + c] = cell_cost(ch)
+      if ch == 'S' {
+        start = r * cols + c
+      }
+      if ch == 'E' {
+        goal = r * cols + c
+      }
+    }
+  }
+  let dist: list[int] = repeat(-1, n)
+  let done: list[bool] = repeat(false, n)
+  let heap: list[int] = []
+  dist[start] = 0
+  heap_push(heap, start)
+  let big: int = 10000
+  while len(heap) > 0 {
+    let item: int = heap_pop(heap)
+    let d: int = item / big
+    let u: int = item % big
+    if done[u] {
+      continue
+    }
+    done[u] = true
+    let ur: int = u / cols
+    let uc: int = u % cols
+    for k in 0..4 {
+      var vr: int = ur
+      var vc: int = uc
+      if k == 0 {
+        vr = vr - 1
+      } else if k == 1 {
+        vr = vr + 1
+      } else if k == 2 {
+        vc = vc - 1
+      } else {
+        vc = vc + 1
+      }
+      if vr >= 0 && vr < rows && vc >= 0 && vc < cols {
+        let v: int = vr * cols + vc
+        if costs[v] >= 0 && !done[v] {
+          let nd: int = d + costs[v]
+          if dist[v] < 0 || nd < dist[v] {
+            dist[v] = nd
+            heap_push(heap, nd * big + v)
+          }
+        }
+      }
+    }
+  }
+  if dist[goal] >= 0 {
+    print("COST " + str(dist[goal]))
+  } else {
+    print("NO PATH")
+  }
+  var reach: int = 0
+  for i in 0..n {
+    if dist[i] >= 0 {
+      reach = reach + 1
+    }
+  }
+  print("REACHABLE " + str(reach))
+  for li in rows + 1..len(lines) {
+    let line: text = lines[li]
+    if !blank(line) {
+      let parts: list[text] = fields(line, " ")
+      var ok: bool = len(parts) == 2
+      if ok {
+        ok = small_num(parts[0]) && small_num(parts[1])
+      }
+      if ok {
+        let r: int = parse_int(parts[0])
+        let c: int = parse_int(parts[1])
+        if r < rows && c < cols {
+          let d: int = dist[r * cols + c]
+          if d >= 0 {
+            print("DIST " + str(r) + " " + str(c) + " " + str(d))
+          } else {
+            print("UNREACHABLE " + str(r) + " " + str(c))
+          }
+        } else {
+          ok = false
+        }
+      }
+      if !ok {
+        print("BAD " + str(li + 1))
+      }
+    }
+  }
+}
+
+// Whether t is 1 to 4 decimal digits.
+fn small_num(t: text) -> bool {
+  return len(t) >= 1 && len(t) <= 4 && is_digits(t)
+}

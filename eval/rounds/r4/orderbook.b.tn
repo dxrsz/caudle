@@ -1,0 +1,169 @@
+struct Book {
+  bids: list[Order],
+  asks: list[Order],
+  resting: map[text, Order],
+  used: map[text, bool],
+  trades: int,
+  volume: int,
+  notional_hi: int,
+  notional_lo: int,
+}
+
+struct Order {
+  id: text,
+  price: int,
+  qty: int,
+  buy: bool,
+}
+
+fn add_notional(b: Book, p: int, q: int) {
+  let base: int = 1000000000000000000
+  b.notional_lo = b.notional_lo + p * q
+  if b.notional_lo >= base {
+    b.notional_hi = b.notional_hi + b.notional_lo / base
+    b.notional_lo = b.notional_lo % base
+  }
+}
+
+fn cancel(b: Book, id: text) {
+  if !has(b.resting, id) {
+    print("NOTFOUND " + id)
+    return
+  }
+  let o: Order = b.resting[id]
+  let side: list[Order] = (if o.buy { b.bids } else { b.asks })
+  for i in 0..len(side) {
+    if side[i].id == id {
+      remove_at(side, i)
+      break
+    }
+  }
+  remove(b.resting, id)
+  print("CANCELLED " + id + " " + str(o.qty))
+}
+
+fn main() {
+  let b: Book = Book { bids: [], asks: [], resting: {}, used: {}, trades: 0, volume: 0, notional_hi: 0, notional_lo: 0 }
+  let lines: list[text] = input()
+  for n in 0..len(lines) {
+    let f: list[text] = fields(lines[n], " ")
+    if len(f) == 0 {
+      continue
+    }
+    let cmd: text = f[0]
+    let lineno: int = n + 1
+    if cmd == "BUY" || cmd == "SELL" {
+      if len(f) != 4 || !valid_num(f[2]) || !valid_num(f[3]) || has(b.used, f[1]) {
+        print("REJECT " + str(lineno))
+        continue
+      }
+      b.used[f[1]] = true
+      submit(b, Order { id: f[1], price: parse_int(f[2]), qty: parse_int(f[3]), buy: cmd == "BUY" })
+    } else if cmd == "CANCEL" {
+      if len(f) != 2 {
+        print("REJECT " + str(lineno))
+        continue
+      }
+      cancel(b, f[1])
+    } else if cmd == "BOOK" {
+      if len(f) != 1 {
+        print("REJECT " + str(lineno))
+        continue
+      }
+      print("BIDS")
+      print_levels(b.bids)
+      print("ASKS")
+      print_levels(b.asks)
+    } else if cmd == "TOP" {
+      if len(f) != 1 {
+        print("REJECT " + str(lineno))
+        continue
+      }
+      top(b)
+    } else {
+      print("REJECT " + str(lineno))
+    }
+  }
+  print("SUMMARY trades=" + str(b.trades) + " volume=" + str(b.volume) + " notional=" + notional_text(b) + " resting=" + str(len(b.resting)))
+}
+
+fn notional_text(b: Book) -> text {
+  if b.notional_hi == 0 {
+    return str(b.notional_lo)
+  }
+  return str(b.notional_hi) + pad_left(str(b.notional_lo), 18, "0")
+}
+
+fn print_levels(side: list[Order]) {
+  var i: int = 0
+  while i < len(side) {
+    let p: int = side[i].price
+    var total: int = 0
+    var count: int = 0
+    while i < len(side) && side[i].price == p {
+      total = total + side[i].qty
+      count = count + 1
+      i = i + 1
+    }
+    print(str(p) + " " + str(total) + " " + str(count))
+  }
+}
+
+// insert o into side keeping best price first, then arrival order
+fn rest(side: list[Order], o: Order) {
+  var i: int = 0
+  while i < len(side) {
+    let s: Order = side[i]
+    let worse: bool = (if o.buy { s.price < o.price } else { s.price > o.price })
+    if worse {
+      break
+    }
+    i = i + 1
+  }
+  insert(side, i, o)
+}
+
+fn submit(b: Book, o: Order) {
+  let other: list[Order] = (if o.buy { b.asks } else { b.bids })
+  while o.qty > 0 && len(other) > 0 {
+    let r: Order = other[0]
+    let ok: bool = (if o.buy { r.price <= o.price } else { r.price >= o.price })
+    if !ok {
+      break
+    }
+    let q: int = min(o.qty, r.qty)
+    if o.buy {
+      print("TRADE " + o.id + " " + r.id + " " + str(r.price) + " " + str(q))
+    } else {
+      print("TRADE " + r.id + " " + o.id + " " + str(r.price) + " " + str(q))
+    }
+    b.trades = b.trades + 1
+    b.volume = b.volume + q
+    add_notional(b, r.price, q)
+    o.qty = o.qty - q
+    r.qty = r.qty - q
+    if r.qty == 0 {
+      remove_at(other, 0)
+      remove(b.resting, r.id)
+    }
+  }
+  if o.qty > 0 {
+    let side: list[Order] = (if o.buy { b.bids } else { b.asks })
+    rest(side, o)
+    b.resting[o.id] = o
+  }
+}
+
+fn top(b: Book) {
+  let bid: text = (if len(b.bids) > 0 { str(b.bids[0].price) } else { "-" })
+  let ask: text = (if len(b.asks) > 0 { str(b.asks[0].price) } else { "-" })
+  print("TOP " + bid + " " + ask)
+}
+
+// true if t is 1 to 9 decimal digits and not zero
+fn valid_num(t: text) -> bool {
+  if len(t) < 1 || len(t) > 9 || !is_digits(t) {
+    return false
+  }
+  return parse_int(t) != 0
+}

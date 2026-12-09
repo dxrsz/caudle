@@ -1,0 +1,240 @@
+fn big_add(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = []
+  var carry: int = 0
+  for i in 0..max(len(a), len(b)) {
+    var s: int = carry
+    if i < len(a) {
+      s = s + a[i]
+    }
+    if i < len(b) {
+      s = s + b[i]
+    }
+    push(r, s % 10000)
+    carry = s / 10000
+  }
+  if carry > 0 {
+    push(r, carry)
+  }
+  return r
+}
+
+fn big_cmp(a: list[int], b: list[int]) -> int {
+  if len(a) != len(b) {
+    return (if len(a) < len(b) { -1 } else { 1 })
+  }
+  var i: int = len(a) - 1
+  while i >= 0 {
+    if a[i] != b[i] {
+      return (if a[i] < b[i] { -1 } else { 1 })
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+fn big_mul(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = repeat(0, len(a) + len(b) + 1)
+  for i in 0..len(a) {
+    var carry: int = 0
+    let x: int = a[i]
+    for j in 0..len(b) {
+      let s: int = r[i + j] + x * b[j] + carry
+      r[i + j] = s % 10000
+      carry = s / 10000
+    }
+    var k: int = i + len(b)
+    while carry > 0 {
+      let s: int = r[k] + carry
+      r[k] = s % 10000
+      carry = s / 10000
+      k = k + 1
+    }
+  }
+  big_trim(r)
+  return r
+}
+
+fn big_mul_small(a: list[int], m: int) -> list[int] {
+  let r: list[int] = []
+  var carry: int = 0
+  for x in a {
+    let s: int = x * m + carry
+    push(r, s % 10000)
+    carry = s / 10000
+  }
+  while carry > 0 {
+    push(r, carry % 10000)
+    carry = carry / 10000
+  }
+  big_trim(r)
+  return r
+}
+
+// Parse decimal digits (already validated) into little-endian base-10000 limbs.
+fn big_parse(t: text) -> list[int] {
+  var s: int = 0
+  while s < len(t) - 1 && ord(t, s) == '0' {
+    s = s + 1
+  }
+  let r: list[int] = []
+  var e: int = len(t)
+  while e > s {
+    let b: int = max(s, e - 4)
+    push(r, parse_int(substr(t, b, e)))
+    e = b
+  }
+  return r
+}
+
+// a - b, requires a >= b
+fn big_sub(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = []
+  var borrow: int = 0
+  for i in 0..len(a) {
+    var s: int = a[i] - borrow
+    if i < len(b) {
+      s = s - b[i]
+    }
+    if s < 0 {
+      s = s + 10000
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    push(r, s)
+  }
+  big_trim(r)
+  return r
+}
+
+fn big_text(a: list[int]) -> text {
+  let parts: list[text] = []
+  var i: int = len(a) - 1
+  push(parts, str(a[i]))
+  i = i - 1
+  while i >= 0 {
+    push(parts, pad_left(str(a[i]), 4, "0"))
+    i = i - 1
+  }
+  return join(parts, "")
+}
+
+fn big_trim(a: list[int]) {
+  while len(a) > 1 && a[len(a) - 1] == 0 {
+    pop(a)
+  }
+}
+
+fn digit_sum(t: text) -> int {
+  var s: int = 0
+  for i in 0..len(t) {
+    s = s + (ord(t, i) - '0')
+  }
+  return s
+}
+
+// Result text for a non-blank line, or "" for an error.
+fn eval_line(f: list[text]) -> text {
+  let cmd: text = f[0]
+  for i in 1..len(f) {
+    if !valid_num(f[i]) {
+      return ""
+    }
+  }
+  if cmd == "ADD" || cmd == "SUB" || cmd == "MUL" || cmd == "CMP" {
+    if len(f) != 3 {
+      return ""
+    }
+    let a: list[int] = big_parse(f[1])
+    let b: list[int] = big_parse(f[2])
+    if cmd == "ADD" {
+      return big_text(big_add(a, b))
+    }
+    if cmd == "MUL" {
+      return big_text(big_mul(a, b))
+    }
+    let c: int = big_cmp(a, b)
+    if cmd == "CMP" {
+      return (if c < 0 { "LT" } else if c == 0 { "EQ" } else { "GT" })
+    }
+    if c < 0 {
+      return "-" + big_text(big_sub(b, a))
+    }
+    return big_text(big_sub(a, b))
+  }
+  if cmd == "FACT" {
+    if len(f) != 2 {
+      return ""
+    }
+    let n: int = small_value(f[1], 400)
+    if n < 0 {
+      return ""
+    }
+    var r: list[int] = [1]
+    for i in 2..n + 1 {
+      r = big_mul_small(r, i)
+    }
+    return big_text(r)
+  }
+  if cmd == "POW" {
+    if len(f) != 3 {
+      return ""
+    }
+    if len(f[1]) > 20 {
+      return ""
+    }
+    let n: int = small_value(f[2], 200)
+    if n < 0 {
+      return ""
+    }
+    let a: list[int] = big_parse(f[1])
+    var r: list[int] = [1]
+    for i in 0..n {
+      r = big_mul(r, a)
+    }
+    return big_text(r)
+  }
+  if cmd == "DIGITS" {
+    if len(f) != 2 {
+      return ""
+    }
+    return str(digit_sum(f[1]))
+  }
+  return ""
+}
+
+fn main() {
+  let lines: list[text] = input()
+  for ln in 0..len(lines) {
+    let f: list[text] = fields(lines[ln], " ")
+    if len(f) == 0 {
+      continue
+    }
+    let r: text = eval_line(f)
+    if r == "" {
+      print("ERROR " + str(ln + 1))
+    } else {
+      print(r)
+    }
+  }
+}
+
+// Value of a validated number if it is at most limit, else -1.
+fn small_value(t: text, limit: int) -> int {
+  var s: int = 0
+  while s < len(t) - 1 && ord(t, s) == '0' {
+    s = s + 1
+  }
+  if len(t) - s > 6 {
+    return -1
+  }
+  let v: int = parse_int(substr(t, s, len(t)))
+  if v > limit {
+    return -1
+  }
+  return v
+}
+
+fn valid_num(t: text) -> bool {
+  return len(t) >= 1 && len(t) <= 300 && is_digits(t)
+}

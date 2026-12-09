@@ -1,0 +1,119 @@
+// Cost to enter cell value: -1 for wall, 0 for S/E, digit otherwise.
+fn cell_cost(ch: int) -> int {
+  if ch == 'S' || ch == 'E' {
+    return 0
+  }
+  if ch >= '1' && ch <= '9' {
+    return ch - '0'
+  }
+  return -1
+}
+
+fn main() {
+  let lines: list[text] = input()
+  if len(lines) == 0 {
+    return
+  }
+  let hdr: list[text] = fields(lines[0], " ")
+  let rows: int = parse_int(hdr[0])
+  let cols: int = parse_int(hdr[1])
+  let n: int = rows * cols
+  let costs: list[int] = []
+  var start: int = -1
+  var goal: int = -1
+  for r in 0..rows {
+    var line: text = ""
+    if r + 1 < len(lines) {
+      line = lines[r + 1]
+    }
+    for c in 0..cols {
+      var ch: int = '#'
+      if c < len(line) {
+        ch = ord(line, c)
+      }
+      if ch == 'S' {
+        start = r * cols + c
+      }
+      if ch == 'E' {
+        goal = r * cols + c
+      }
+      push(costs, cell_cost(ch))
+    }
+  }
+  let dist: list[int] = repeat(-1, n)
+  let heap: list[int] = []
+  if start >= 0 {
+    dist[start] = 0
+    heap_push(heap, start)
+  }
+  let dr: list[int] = [-1, 1, 0, 0]
+  let dc: list[int] = [0, 0, -1, 1]
+  while len(heap) > 0 {
+    let top: int = heap_pop(heap)
+    let d: int = top / 10000
+    let cell: int = top % 10000
+    if d > dist[cell] {
+      continue
+    }
+    let r: int = cell / cols
+    let c: int = cell % cols
+    for k in 0..4 {
+      let nr: int = r + dr[k]
+      let nc: int = c + dc[k]
+      if nr >= 0 && nr < rows && nc >= 0 && nc < cols {
+        let nb: int = nr * cols + nc
+        if costs[nb] >= 0 {
+          let nd: int = d + costs[nb]
+          if dist[nb] < 0 || nd < dist[nb] {
+            dist[nb] = nd
+            heap_push(heap, nd * 10000 + nb)
+          }
+        }
+      }
+    }
+  }
+  if goal >= 0 && dist[goal] >= 0 {
+    print("COST " + str(dist[goal]))
+  } else {
+    print("NO PATH")
+  }
+  var reach: int = 0
+  for i in 0..n {
+    if dist[i] >= 0 {
+      reach = reach + 1
+    }
+  }
+  print("REACHABLE " + str(reach))
+  for li in rows + 1..len(lines) {
+    let parts: list[text] = fields(lines[li], " ")
+    if len(parts) == 0 {
+      continue
+    }
+    var ok: bool = len(parts) == 2
+    var qr: int = -1
+    var qc: int = -1
+    if ok {
+      qr = parse_field(parts[0])
+      qc = parse_field(parts[1])
+      ok = qr >= 0 && qc >= 0 && qr < rows && qc < cols
+    }
+    if !ok {
+      print("BAD " + str(li + 1))
+    } else {
+      let d: int = dist[qr * cols + qc]
+      if d >= 0 {
+        print("DIST " + str(qr) + " " + str(qc) + " " + str(d))
+      } else {
+        print("UNREACHABLE " + str(qr) + " " + str(qc))
+      }
+    }
+  }
+}
+
+// Parse a query field: 1 to 4 decimal digits, else -1.
+fn parse_field(t: text) -> int {
+  if len(t) < 1 || len(t) > 4 || !is_digits(t) {
+    return -1
+  }
+  return parse_int(t)
+}

@@ -70,7 +70,9 @@ fn main() {
 - There are no global variables. Pass state as arguments; a struct or list
   passed to a function is shared, not copied, so the function can change it.
 - A definition may have the same name as a built-in function and then takes
-  its place in calls. Write `@name(...)` to call the built-in regardless.
+  its place in calls. Write `@name(...)` to call the built-in regardless. This
+  includes the stored names listed at the end, such as `sort_ints`; `tern ls`
+  marks every definition that does this.
 - Comments inside a function body are accepted but not stored.
 
 ## Types
