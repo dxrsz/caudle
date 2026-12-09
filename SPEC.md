@@ -20,6 +20,7 @@ directory is `$TERN_DB`, or `./tern.db`.
 | `tern rm NAME...` | Remove definitions (`SCOPE::` for a whole scope). Refused while anything else uses them. |
 | `tern mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `tern mv OLD:: NEW::` moves a whole scope. |
 | `tern add-param 'NAME: TYPE' FN...` | Give functions a new last parameter and make every caller supply it, through as many levels of callers as it takes. See "Changing many definitions at once". |
+| `tern add-field STRUCT 'NAME: TYPE' --default EXPR` | Give a struct a new last field and set it to the default everywhere one is made (`Struct { ... }`), as one checked write. `--dry-run` to look first. |
 | `tern replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. |
 | `tern test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test. |
 | `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
@@ -199,6 +200,11 @@ or refused with nothing changed and the reasons listed.
 - It is refused if a function that would gain the parameter is passed as a
   value (to `sort_by`, or as a `fn(...)` argument), since its type would
   change, or if the name is already a variable in a function on the way.
+
+A struct that gains a field needs every `Struct { ... }` that makes one to
+set it. `tern add-field Basket 'note: text' --default '""'` adds the field and
+does that in one write; then change the places that should set something
+else.
 
 For the same small edit in many places, `tern replace OLD NEW` changes the
 text in every definition that has it, as `tern show` prints them:
