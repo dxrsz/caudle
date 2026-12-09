@@ -365,6 +365,10 @@ printf 'fn f() -> int {\n  return 1\n}\ntest t { expect f() == 1 }\n' | a3 7 put
 printf 'fn f() -> int {\n  return 1\n}\n' | a3 7 put | grep -q 't is passing again' && cp -R "$YD/7.db" "$YD/8.db" && a3 8 test --list | grep -q '^pass    t'; reg $? "a result restored by putting code back is announced; a copied database keeps its results"
 a3 7 mv f f 2>&1 | grep -q 'already called that' && a3 7 replace x x 2>&1 | grep -q 'nothing to replace'; reg $? "no-op renames and replacements are refused"
 
+# Two functions with the same text in different scopes are compiled apart.
+printf 'fn a::twice(x: int) -> int {\n  return x * 2\n}\nfn b::twice(x: int) -> int {\n  return x * 2\n}\nfn main() {\n  print(a::twice(2) + b::twice(3))\n}\n' | "$T" --db "$W/twins.db" put > /dev/null
+"$T" --db "$W/twins.db" warm > "$W/o" 2>&1 && "$T" --db "$W/twins.db" run --no-warm --stats 2> "$W/e" | grep -q '^10$' && grep -q '3 compiled, 0 interpreted' "$W/e"; reg $? "identical functions in different scopes both compile and link"
+
 # Small things a developer trips on.
 UD="$W/ux.db"; ux() { "$T" --db "$UD" "$@"; }
 printf 'struct Doc { text: text, list: list[int] }\nfn first(d: Doc) -> int {\n  let map = {"a": 1}\n  let text = d.text\n  return d.list[0] + map["a"] + len(text)\n}\nfn main() {\n  print(first(Doc { text: "ab", list: [5] }))\n}\n' | ux put > /dev/null && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "text, list and map can be the names of variables and fields"

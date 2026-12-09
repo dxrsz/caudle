@@ -756,7 +756,9 @@ impl Db {
         let namer = self.id_namer();
         let pr = Pr { namer: &namer, py: false, doc: false, sugar: false, user: &|_| false };
         let d = &self.defs[&id];
-        let mut s = format!("{salt}\n{}\n", d.own);
+        // The id is part of it: two functions with the same text are still
+        // two functions, each compiled under its own symbol.
+        let mut s = format!("{salt}\n{id}\n{}\n", d.own);
         let mut deps: Vec<usize> = d.deps.iter().filter_map(|n| self.names.get(n).copied()).collect();
         deps.sort();
         for dep in deps {
