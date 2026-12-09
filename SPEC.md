@@ -207,7 +207,7 @@ Output and input:
 | Call | Result |
 |---|---|
 | `print(x)` | Prints an int, bool or text, then a line break. |
-| `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line; a last line without one is still returned; a `\r` directly before a line break is removed (any other `\r` is kept). Empty input gives an empty list. |
+| `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line (input of just one line break is one empty line); a last line without one is still returned; a `\r` directly before a line break is removed (any other `\r` is kept). Empty input gives an empty list. |
 | `fault(t)` | Stops the program with the message `t`. |
 
 Text (positions count bytes, from 0):
@@ -250,7 +250,6 @@ Lists:
 | `repeat(v, n)` | A new list of `n` copies of `v`. A list or struct `v` is shared by all positions, not copied: build a grid by pushing a fresh `repeat(0, cols)` for each row. |
 | `sort(xs)` | Sorts a `list[int]` or `list[text]` in place, ascending (text in byte order). |
 | `order(xs)` | For a `list[int]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
-
 | `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the **name** of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`. Stable. |
 | `heap_push(h, v)`, `heap_pop(h)` | Treat a `list[int]` as a priority queue: `heap_pop` removes and returns the smallest value. To queue pairs, pack them into one int, such as `cost * 100000 + cell`. |
 
