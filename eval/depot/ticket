@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""The ticket queue, as a developer sees it. See CHARTER.md."""
+import base64, json, os, shutil, subprocess, sys, time, zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LANG = os.path.basename(HERE)
+QUEUE = os.path.join(HERE, "..", "queue")
+STATE = os.path.join(QUEUE, LANG + ".json")
+SKIP = {"target", "cache", "examples", "__pycache__", "tern", "ticket", ".git", "build.log", "SPEC.md", "CHARTER.md"}
+
+
+def tickets():
+    return json.loads(zlib.decompress(base64.b64decode(open(os.path.join(QUEUE, "tickets.bin")).read())))
+
+
+def state():
+    if os.path.exists(STATE):
+        return json.load(open(STATE))
+    return {"current": 1, "started": {}, "closed": {}, "lines": {}}
+
+
+def save(s):
+    json.dump(s, open(STATE + ".tmp", "w"), indent=1)
+    os.replace(STATE + ".tmp", STATE)
+
+
+def expected(k, j):
+    """Reference output for example j once ticket k is done, if there is one."""
+    p = os.path.join(QUEUE, "ref", "%02d" % k, "%02d.out" % j)
+    return open(p).read() if os.path.exists(p) else None
+
+
+def lay_out(all_tickets, k):
+    """Writes examples/ for a developer on ticket k."""
+    d = os.path.join(HERE, "examples")
+    os.makedirs(d, exist_ok=True)
+    for t in all_tickets[:k]:
+        j = t["n"]
+        open(os.path.join(d, "%02d.in" % j), "w").write(t["example"])
+        out = expected(k, j)
+        if out is not None:
+            open(os.path.join(d, "%02d.out" % j), "w").write(out)
+
+
+def run(j):
+    try:
+        r = subprocess.run([os.path.join(HERE, "run")], stdin=open(os.path.join(HERE, "examples", "%02d.in" % j)),
+                           capture_output=True, text=True, timeout=600)
+        return r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        return "", "timed out after 600 seconds"
+
+
+def count_lines():
+    if LANG == "tern":
+        r = subprocess.run([os.path.join(HERE, "tern"), "--db", os.path.join(HERE, "work.db"), "show", "--all"], capture_output=True, text=True)
+        return len(r.stdout.splitlines())
+    ext = {"python": ".py", "rust": ".rs"}.get(LANG, "")
+    n = 0
+    for root, dirs, files in os.walk(HERE):
+        dirs[:] = [d for d in dirs if d not in SKIP]
+        for f in files:
+            if f.endswith(ext) and ext:
+                n += sum(1 for _ in open(os.path.join(root, f), errors="replace"))
+    return n
+
+
+def main():
+    all_tickets = tickets()
+    s = state()
+    k = s["current"]
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "show"
+    if k > len(all_tickets):
+        print("No tickets remain. The queue is empty: you are done.")
+        return
+    t = all_tickets[k - 1]
+    left = len(all_tickets) - k
+    if cmd == "show":
+        if str(k) not in s["started"]:
+            s["started"][str(k)] = time.time()
+            save(s)
+        lay_out(all_tickets, k)
+        print("TICKET %02d: %s" % (k, t["title"]))
+        print("(%d more after this one)\n" % left)
+        print(t["body"].rstrip())
+        print("\nExample script (examples/%02d.in):\n" % k)
+        print(t["example"].rstrip())
+        out = expected(k, k)
+        if out is not None:
+            lines = out.splitlines()
+            print("\nExpected output (examples/%02d.out):\n" % k)
+            print("\n".join(lines[:200]))
+            if len(lines) > 200:
+                print("... (%d more lines in the file)" % (len(lines) - 200))
+        print("\nWhen it is finished: ./ticket done")
+    elif cmd == "check":
+        lay_out(all_tickets, k)
+        which = range(1, k + 1) if "all" in sys.argv[2:] else [k]
+        bad = []
+        for j in which:
+            out, err = run(j)
+            want = expected(k, j)
+            if want is None:
+                if len(which) == 1:
+                    sys.stdout.write(out)
+                    if err.strip():
+                        print("--- standard error ---\n" + err.rstrip())
+                continue
+            if out != want:
+                bad.append(j)
+                if len(which) == 1:
+                    got, exp = out.splitlines(), want.splitlines()
+                    print("examples/%02d: output differs from examples/%02d.out" % (j, j))
+                    shown = 0
+                    for i in range(max(len(got), len(exp))):
+                        g = got[i] if i < len(got) else "(nothing)"
+                        e = exp[i] if i < len(exp) else "(nothing)"
+                        if g != e:
+                            print("  line %d\n    expected: %s\n    got:      %s" % (i + 1, e, g))
+                            shown += 1
+                            if shown == 8:
+                                print("  ... (compare the files for the rest)")
+                                break
+                    if err.strip():
+                        print("--- standard error ---\n" + err.rstrip()[:2000])
+        if any(expected(k, j) is not None for j in which):
+            if bad:
+                print("differs: " + " ".join("%02d" % j for j in bad))
+            print("%d of %d examples match" % (len([j for j in which if expected(k, j) is not None]) - len(bad),
+                                                len([j for j in which if expected(k, j) is not None])))
+    elif cmd == "done":
+        snap = os.path.join(HERE, "..", "snap", LANG, "%02d" % k)
+        if os.path.exists(snap):
+            shutil.rmtree(snap)
+        shutil.copytree(HERE, snap, ignore=lambda d, names: [n for n in names if n in SKIP], symlinks=True)
+        s["closed"][str(k)] = time.time()
+        s["lines"][str(k)] = count_lines()
+        s["current"] = k + 1
+        save(s)
+        if left == 0:
+            print("Closed ticket %02d. No tickets remain: you are done." % k)
+        else:
+            print("Closed ticket %02d. %d remain. Run ./ticket for the next." % (k, left))
+    else:
+        print("usage: ./ticket | ./ticket check [all] | ./ticket done")
+
+
+main()

@@ -1,0 +1,698 @@
+=== 01 Command loop
+Get the program running. It reads commands and answers them.
+
+- `echo WORDS...` prints its words joined by single spaces.
+- `version` prints `depot 0.1`.
+- An unknown command prints `error: unknown command NAME`.
+- A line with a quote that is never closed prints `error: unterminated quote`.
+- A known command given the wrong number of words prints
+  `error: usage: ` followed by how it should be written, for example
+  `error: usage: version`. Do this for every command from now on.
+--- example
+# first script
+echo hello   world
+echo "two  spaces" kept
+
+version
+version now
+frobnicate 1 2
+echo "oops
+echo done
+
+=== 02 Products
+We sell products. Each has a code (the SKU), a name and a price.
+
+- `product add SKU NAME PRICE` adds one and prints `added SKU`. A SKU is 1 to
+  12 characters, each a capital letter, a digit or `-`. Adding a SKU that
+  exists is an error, as is a bad SKU, an empty name, or a price that is
+  negative or not money.
+- `product show SKU` prints its details, one `field: value` per line.
+- `product price SKU PRICE` changes the price and prints `SKU price OLD -> NEW`.
+- `product remove SKU` removes it and prints `removed SKU`.
+- `product list` prints every product in SKU order, one per line: SKU, name
+  and price.
+- Naming a product that does not exist is `error: no product SKU`.
+--- example
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+product add wid-2 "lower case" 1
+product add WID-1 "Again" 3
+product add CHEAP "Free sample" 0
+product add BAD Thing 1.999
+product add BAD Thing -1
+product show GAD-7
+product price GAD-7 21
+product show NOPE
+product list
+product remove CHEAP
+product remove CHEAP
+product list
+
+=== 03 Tables
+Lists are hard to read. From now on every list the system prints, this one
+and all future ones, is a table:
+
+- a header line with the column names in capitals;
+- a line of dashes, one run per column, as wide as the column;
+- one line per row.
+
+Columns are separated by two spaces. A column is as wide as its widest cell,
+header included. Text is left-aligned; quantities and money are
+right-aligned, and so are their headers. No line ends in spaces. A list with
+nothing in it prints `(none)` and no header.
+
+`product list` becomes a table with columns SKU, NAME, PRICE.
+--- example
+product list
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 1199.99
+product add A "A product with quite a long name" 0.05
+product list
+
+=== 04 Customers
+- `customer add NAME [CITY]` adds a customer and prints `added ID`. Ids are
+  given out in order: `C001`, `C002`, ... An id is never reused.
+- `customer show ID` prints `field: value` lines. A customer with no city
+  shows `city: -`.
+- `customer set ID name|city VALUE` changes a field and prints
+  `ID FIELD OLD -> NEW`.
+- `customer remove ID`.
+- `customer list` is a table: ID, NAME, CITY, in id order.
+- Naming a customer that does not exist is `error: no customer ID`.
+--- example
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut"
+customer add ""
+customer show C002
+customer set C002 city York
+customer set C002 colour red
+customer set C009 city York
+customer remove C001
+customer add "Cog Works" Hull
+customer list
+
+=== 05 Warehouses and stock
+- `warehouse add CODE NAME`: the code is 2 to 6 capital letters.
+  `warehouse list` is a table: CODE, NAME.
+- `stock receive WH SKU QTY` adds stock and prints `WH SKU on hand N`.
+- `stock adjust WH SKU CHANGE REASON` adds or takes away (`+5`, `-2`) and
+  prints the same line. Stock cannot go below zero: `error: only N on hand`.
+- `stock move FROM TO SKU QTY` moves stock between warehouses and prints one
+  line showing both new amounts.
+- `stock list [WH]` is a table: WH, SKU, ON HAND, in warehouse then SKU order,
+  leaving out anything with none on hand.
+- A product with stock anywhere cannot be removed.
+- Quantities must be whole numbers greater than zero (a change may be
+  negative but not zero).
+--- example
+warehouse add MAIN "Main depot"
+warehouse add nor "North"
+warehouse add NORTH "North store"
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 100
+stock receive MAIN GAD-7 12
+stock receive MAIN NOPE 1
+stock receive EAST WID-1 1
+stock receive MAIN WID-1 0
+stock adjust MAIN GAD-7 -2 damaged
+stock adjust MAIN GAD-7 -20 lost
+stock move MAIN NORTH WID-1 30
+stock move MAIN NORTH WID-1 300
+stock list
+stock list NORTH
+product remove WID-1
+warehouse list
+
+=== 06 Orders
+A customer orders products.
+
+- `order new CUSTOMER` starts an order and prints `added ID`: `O0001`, ...
+- `order add ORDER SKU QTY` puts a product on it at the product's price at
+  that moment. Adding a SKU already on the order raises that line's quantity.
+- `order remove ORDER SKU` takes the line off.
+- `order show ORDER` prints the order's id and customer (id and name), then
+  a table of lines (SKU, NAME, QTY, PRICE, AMOUNT) in the order they were
+  first added, then `total: AMOUNT`.
+- `order list [CUSTOMER]` is a table: ORDER, CUSTOMER (the id), LINES, TOTAL.
+- A customer with orders cannot be removed; a product on any order cannot be
+  removed.
+--- example
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+order new C001
+order new C404
+order add O0001 WID-1 10
+order add O0001 GAD-7 1
+order add O0001 WID-1 5
+product price WID-1 3
+order add O0001 NOPE 1
+order add O0009 WID-1 1
+order show O0001
+order remove O0001 GAD-7
+order remove O0001 GAD-7
+order new C001
+order list
+order list C001
+customer remove C001
+product remove WID-1
+
+=== 07 Order lifecycle
+An order is `draft` when made. It then moves on:
+
+- `order confirm ORDER WH` reserves its stock at that warehouse and makes it
+  `confirmed`. Every line must be available there (on hand less what other
+  orders have reserved). If any is not, nothing is reserved:
+  `error: short of SKU at WH: need N, available M` for the first such line.
+  An order with no lines cannot be confirmed.
+- `order ship ORDER` sends a confirmed order: the stock leaves and the order
+  is `shipped`.
+- `order cancel ORDER` cancels a draft or confirmed order, giving back
+  anything reserved. A shipped order cannot be cancelled.
+- Lines can only be changed while the order is a draft.
+- `order show` gains a `status:` line and, once confirmed, `warehouse:`.
+  `order list` gains a STATUS column.
+- `stock list` gains RESERVED and AVAILABLE columns. Reserved stock cannot be
+  adjusted away or moved.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 20
+stock receive MAIN GAD-7 2
+order new C001
+order confirm O0001 MAIN
+order add O0001 WID-1 15
+order add O0001 GAD-7 3
+order confirm O0001 MAIN
+order remove O0001 GAD-7
+order add O0001 GAD-7 2
+order confirm O0001 MAIN
+order add O0001 WID-1 1
+stock list
+stock adjust MAIN WID-1 -10 count
+order new C001
+order add O0002 WID-1 6
+order confirm O0002 MAIN
+order ship O0001
+order ship O0002
+order cancel O0001
+order cancel O0002
+order show O0001
+order list
+stock list
+
+=== 08 The business date
+The system has a business date. It starts at 2025-01-01.
+
+- `date` prints it with the day of the week: `2025-01-01 Wed`.
+- `date set YYYY-MM-DD` moves it. It cannot move backwards, and the date must
+  be a real one.
+- `date advance N` moves it on N days.
+- An order remembers the date it was made, confirmed and shipped; `order show`
+  prints `created:`, and `confirmed:` and `shipped:` once they have happened.
+  `order list` gains a CREATED column.
+- A customer remembers the date it was added (`since:` in `customer show`).
+--- example
+date
+date set 2025-02-28
+date advance 1
+date
+date set 2025-02-30
+date set 2024-12-31
+date set 2028-02-28
+date advance 2
+date
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 20
+order new C001
+order add O0001 WID-1 5
+date advance 3
+order confirm O0001 MAIN
+date advance 10
+order ship O0001
+order show O0001
+customer show C001
+order list
+
+=== 09 Categories and units
+- `category add CODE NAME [PARENT]` adds a category, optionally inside
+  another. Codes are lower-case letters. `category tree` prints them all,
+  children indented two spaces under their parent, in code order at each
+  level, as `code  Name`.
+- `product set SKU category CODE` files a product; `product set SKU unit UNIT`
+  sets how it is sold: `each` (the default), `box`, `kg` or `m`.
+- `product show` prints both. `product list` gains CATEGORY and UNIT columns
+  (`-` for no category).
+- `product list CATEGORY` lists the products in that category or any category
+  inside it.
+- A category with products or sub-categories cannot be removed
+  (`category remove CODE`).
+--- example
+category add hardware Hardware
+category add fixings "Nuts and bolts" hardware
+category add tools Tools hardware
+category add garden Garden
+category add power "Power tools" tools
+category add orphan Orphan nowhere
+product add BOLT-8 "M8 bolt" 0.12
+product add DRILL "Cordless drill" 89
+product add SPADE Spade 14.5
+product add ROPE "Rope" 1.2
+product set BOLT-8 category fixings
+product set BOLT-8 unit box
+product set DRILL category power
+product set SPADE category garden
+product set ROPE unit m
+product set ROPE unit mile
+category tree
+product list
+product list hardware
+product list tools
+category remove tools
+category remove fixings
+product show BOLT-8
+
+=== 10 Price lists
+Different customers pay different prices.
+
+- A customer has a tier: `retail` (the default), `trade` or `key`.
+  `customer set ID tier TIER`. `customer list` gains a TIER column.
+- `price set SKU TIER PRICE` gives a product a price for a tier.
+- `price break SKU MINQTY PRICE` gives a price for anyone buying at least
+  that many on one order line.
+- `price show SKU` is a table of everything set for the product: KIND
+  (`base`, `tier` or `break`), FOR (the tier or the quantity, `-` for base),
+  PRICE.
+- `price clear SKU` removes all tier prices and breaks.
+- An order line is priced at the lowest of: the product's price, the price
+  for the customer's tier, and any break its quantity reaches. When a line's
+  quantity goes up, it is priced again.
+--- example
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+customer set C002 tier trade
+customer set C002 tier platinum
+product add WID-1 "Blue widget" 2.50
+price set WID-1 trade 2.20
+price set WID-1 key 2.00
+price break WID-1 50 2.30
+price break WID-1 200 1.90
+price show WID-1
+order new C001
+order add O0001 WID-1 10
+order show O0001
+order add O0001 WID-1 45
+order show O0001
+order new C002
+order add O0002 WID-1 60
+order add O0002 WID-1 150
+order show O0002
+customer list
+price clear WID-1
+price show WID-1
+
+=== 11 Discounts
+- `discount add CODE percent N` and `discount add CODE amount MONEY` define
+  discount codes. Either may end `min MONEY`: the order's lines must come to
+  at least that much for the code to apply.
+- `order discount ORDER CODE` puts a code on a draft order (replacing any
+  other); `order discount ORDER none` takes it off. A code whose minimum the
+  order does not reach still goes on, but gives nothing until it does.
+- `order linediscount ORDER SKU PERCENT` discounts one line (0 removes it).
+  The line's AMOUNT is then shown after its discount, and the table gains a
+  DISC column showing the percentage, or `-`.
+- A percentage of money is rounded to the nearest cent, halves up.
+- An order's discount can never be more than its lines come to.
+- `order show` now ends with `subtotal:`, `discount:` (with the code in
+  brackets, only when a code is on the order) and `total:`.
+- `discount list` is a table: CODE, KIND, VALUE, MIN.
+--- example
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+discount add TEN percent 10
+discount add FIVER amount 5 min 40
+discount add HUGE amount 500
+discount add BAD percent 120
+discount list
+order new C001
+order add O0001 WID-1 7
+order discount O0001 TEN
+order show O0001
+order discount O0001 FIVER
+order show O0001
+order add O0001 GAD-7 2
+order linediscount O0001 GAD-7 15
+order show O0001
+order discount O0001 HUGE
+order show O0001
+order discount O0001 none
+order discount O0001 NOPE
+order show O0001
+
+=== 12 Tax
+- `taxclass add CODE PERCENT` defines a tax class, for example
+  `taxclass add standard 20`. `taxclass list` is a table.
+- `product set SKU taxclass CODE`. A product with no class is not taxed.
+- `customer set ID exempt yes|no`: an exempt customer pays no tax.
+- Tax is worked out line by line, on the line's amount after its own discount
+  and after its share of the order's discount. The order's discount is shared
+  between lines in proportion to their amounts, in whole cents; cents left
+  over go one each to the lines with the largest remainders (earliest line
+  first on a tie). Each line's tax is rounded to the nearest cent, halves up.
+- `order show` now ends: `subtotal:`, `discount:` (if any), `net:`, one
+  `tax CODE PERCENT%:` line per class that has tax, in code order, and
+  `total:`.
+- `order list` shows the total including tax.
+--- example
+customer add "Acme Ltd" Leeds
+customer add "Charity Shop" York
+customer set C002 exempt yes
+taxclass add standard 20
+taxclass add reduced 5
+taxclass add silly -1
+taxclass list
+product add WID-1 "Blue widget" 2.50
+product add BOOK "Manual" 7.99
+product add SEED "Seeds" 1.33
+product set WID-1 taxclass standard
+product set SEED taxclass reduced
+product set BOOK taxclass none
+discount add THREE amount 3
+order new C001
+order add O0001 WID-1 3
+order add O0001 BOOK 1
+order add O0001 SEED 7
+order show O0001
+order discount O0001 THREE
+order show O0001
+order new C002
+order add O0002 WID-1 3
+order show O0002
+order list
+
+=== 13 Invoices
+Shipping an order raises an invoice.
+
+- When an order ships, an invoice is made for it: `INV-00001`, ... Shipping
+  prints the invoice id as well. The invoice keeps its own copy of the lines
+  and amounts, so later changes to products or prices do not alter it.
+- A customer has payment terms in days: `customer set ID terms N` (default
+  30). An invoice is due that many days after its date.
+- `invoice show ID` prints id, order, customer, date, due date, the lines
+  table and the same closing lines as the order.
+- `invoice list [CUSTOMER]` is a table: INVOICE, ORDER, CUSTOMER, DATE, DUE,
+  TOTAL, STATUS. Status is `open`, or `overdue` once the business date is
+  past the due date.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+customer set C002 terms 7
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+stock receive MAIN WID-1 100
+order new C001
+order add O0001 WID-1 10
+order confirm O0001 MAIN
+order ship O0001
+order new C002
+order add O0002 WID-1 4
+order confirm O0002 MAIN
+date advance 2
+order ship O0002
+product price WID-1 9.99
+invoice show INV-00001
+invoice list
+date advance 6
+invoice list
+date advance 30
+invoice list C001
+invoice show INV-00009
+
+=== 14 Payments
+- `payment receive CUSTOMER AMOUNT [INVOICE]` records money received and
+  prints its id (`PAY-0001`, ...) and where it went. With an invoice named,
+  it pays that invoice. Otherwise it pays the customer's unpaid invoices,
+  earliest due date first, until it runs out.
+- Money left over once the invoices are paid stays as the customer's credit,
+  and is used automatically against their next invoices as they are raised.
+- An invoice's status is `paid` once nothing is owed on it; `invoice show`
+  gains `paid:` and `balance:` lines; `invoice list` gains a BALANCE column.
+- `payment list [CUSTOMER]` is a table: PAYMENT, CUSTOMER, DATE, AMOUNT.
+- `customer balance ID` prints what the customer owes, and their credit.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 500
+order new C001
+order add O0001 WID-1 10
+order confirm O0001 MAIN
+order ship O0001
+date advance 5
+order new C001
+order add O0002 WID-1 20
+order confirm O0002 MAIN
+order ship O0002
+payment receive C001 30
+invoice list
+payment receive C001 10 INV-00002
+payment receive C001 0
+payment receive C001 100
+customer balance C001
+order new C001
+order add O0003 WID-1 40
+order confirm O0003 MAIN
+order ship O0003
+invoice show INV-00003
+customer balance C001
+payment list
+payment receive C001 5 INV-00001
+
+=== 15 Aged debt report
+`report aging` shows who owes what and for how long: a table with a row per
+customer that owes anything, in id order, with columns CUSTOMER, NAME,
+CURRENT, 1-30, 31-60, 61-90, OVER 90 and TOTAL. Each unpaid invoice's balance
+goes in the column for how many days past its due date it is today
+(`CURRENT` if it is not yet due). A last row, `TOTAL`, adds up each column.
+`report aging CUSTOMER` shows one customer's unpaid invoices instead:
+INVOICE, DUE, DAYS LATE, BALANCE.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+customer set C002 terms 10
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 500
+report aging
+order new C001
+order add O0001 WID-1 10
+order confirm O0001 MAIN
+order ship O0001
+order new C002
+order add O0002 WID-1 8
+order confirm O0002 MAIN
+order ship O0002
+date advance 45
+order new C002
+order add O0003 WID-1 3
+order confirm O0003 MAIN
+order ship O0003
+payment receive C001 5
+report aging
+date advance 70
+report aging
+report aging C002
+
+=== 16 Credit control
+- `customer set ID limit MONEY` sets a credit limit (0, the default, means no
+  limit). An order cannot be confirmed if what the customer already owes,
+  plus their other confirmed orders not yet shipped, plus this order, less
+  their credit, would be over the limit:
+  `error: credit limit exceeded: C001 limit L, exposure E`.
+- `customer hold ID on|off`: no order can be confirmed for a customer on hold.
+- `report credit` is a table of customers with a limit or on hold: CUSTOMER,
+  NAME, LIMIT, OWED, ON ORDER, HEADROOM, HOLD.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+customer set C001 limit 100
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 500
+order new C001
+order add O0001 WID-1 30
+order confirm O0001 MAIN
+order new C001
+order add O0002 WID-1 20
+order confirm O0002 MAIN
+order ship O0001
+payment receive C001 60
+order confirm O0002 MAIN
+customer hold C002 on
+order new C002
+order add O0003 WID-1 1
+order confirm O0003 MAIN
+customer hold C002 off
+order confirm O0003 MAIN
+report credit
+
+=== 17 Returns and credit notes
+- `return create ORDER SKU QTY REASON` takes back goods from a shipped order:
+  no more than were shipped on that line, less any already returned. The
+  reason is `unwanted`, `faulty` or `damaged`. Goods go back into stock at
+  the warehouse they came from unless the reason is `damaged`.
+- It raises a credit note (`CN-00001`, ...) for the value of what came back:
+  the same share of the line's net amount and tax as the share of the line's
+  quantity returned, each rounded to the nearest cent, halves up.
+- The credit first reduces what is owed on the order's invoice; anything
+  beyond that becomes the customer's credit.
+- `return list [CUSTOMER]` is a table: RETURN (the credit note id), ORDER,
+  SKU, QTY, REASON, DATE, VALUE.
+- `invoice show` gains a `credited:` line when anything has been credited.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+stock receive MAIN WID-1 50
+order new C001
+order add O0001 WID-1 12
+return create O0001 WID-1 1 unwanted
+order confirm O0001 MAIN
+order ship O0001
+return create O0001 WID-1 5 unwanted
+return create O0001 WID-1 4 damaged
+return create O0001 WID-1 4 bored
+return create O0001 WID-1 4 faulty
+stock list
+invoice show INV-00001
+payment receive C001 30
+customer balance C001
+return create O0001 WID-1 3 faulty
+customer balance C001
+return list
+
+=== 18 Backorders
+- `order confirm ORDER WH partial` reserves what is available of each line
+  and leaves the rest on backorder. It fails only if nothing at all can be
+  reserved.
+- `order ship` sends what is reserved. If anything is still on backorder the
+  order becomes `part-shipped` and can be shipped again later; each shipment
+  raises its own invoice for what went.
+- When stock arrives at a warehouse (received, moved in, adjusted up or
+  returned), backorders waiting there are reserved automatically, oldest
+  confirmed order first, lines in order. Each prints
+  `backorder filled: ORDER SKU QTY`.
+- `order show` gains RESERVED, BACKORDER and SHIPPED columns once confirmed.
+- `report backorders` is a table: ORDER, CUSTOMER, WH, SKU, WAITING.
+- Cancelling a part-shipped order cancels only what has not shipped.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 10
+order new C001
+order add O0001 WID-1 25
+order add O0001 GAD-7 2
+order confirm O0001 MAIN
+order confirm O0001 MAIN partial
+order new C002
+order add O0002 WID-1 5
+order confirm O0002 MAIN partial
+order show O0001
+order ship O0001
+report backorders
+stock receive MAIN WID-1 12
+stock receive MAIN GAD-7 5
+stock receive MAIN WID-1 20
+order show O0001
+order ship O0001
+order ship O0002
+invoice list
+report backorders
+
+=== 19 Suppliers and purchase orders
+- `supplier add NAME` (`S001`, ...); `supplier list`.
+- `po new SUPPLIER WH` starts a purchase order (`PO0001`, ...) for delivery
+  to a warehouse. `po add PO SKU QTY COST` adds a line at a cost each.
+- `po send PO` sends it (it must have lines; lines cannot change afterwards).
+- `po receive PO SKU QTY` takes delivery of part or all of a line into stock.
+  No more can be received than was ordered. When every line is fully
+  received the order is `received`; until then, once anything has arrived,
+  it is `part-received`.
+- `po cancel PO` cancels what has not arrived.
+- `po show PO` prints the header and a table: SKU, ORDERED, RECEIVED, COST,
+  AMOUNT, and a total. `po list` is a table: PO, SUPPLIER, WH, STATUS, TOTAL.
+--- example
+warehouse add MAIN "Main depot"
+supplier add "Widget Works"
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+po new S001 MAIN
+po send PO0001
+po add PO0001 WID-1 100 1.10
+po add PO0001 GAD-7 10 12
+po receive PO0001 WID-1 10
+po send PO0001
+po add PO0001 WID-1 1 1
+po receive PO0001 WID-1 60
+po receive PO0001 WID-1 60
+po show PO0001
+po receive PO0001 WID-1 40
+po receive PO0001 GAD-7 10
+po list
+stock list
+po cancel PO0001
+supplier list
+
+=== 20 Stock cost and margin
+- Each product has an average cost. When stock arrives on a purchase order,
+  the average becomes the cost of all stock now held (old stock at the old
+  average, new stock at its purchase cost) divided by the quantity, rounded
+  to the nearest cent, halves up.
+- `stock receive WH SKU QTY [COST]` may now give a cost, treated the same
+  way; without one the stock comes in at the current average.
+- `product show` prints `cost:`.
+- `report valuation` is a table: WH, SKU, ON HAND, COST, VALUE, with a total.
+- When an order ships, each line remembers the average cost at that moment.
+  `order margin ORDER` prints, for what has shipped, a table: SKU, QTY, NET
+  (after all discounts, before tax), COST, MARGIN, and then totals with the
+  margin as a percentage of net to one decimal place.
+--- example
+warehouse add MAIN "Main depot"
+supplier add "Widget Works"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+po new S001 MAIN
+po add PO0001 WID-1 100 1.00
+po add PO0001 GAD-7 10 12.50
+po send PO0001
+po receive PO0001 WID-1 100
+po receive PO0001 GAD-7 10
+stock receive MAIN WID-1 50 1.30
+stock receive MAIN WID-1 7
+product show WID-1
+report valuation
+discount add TEN percent 10
+order new C001
+order add O0001 WID-1 20
+order add O0001 GAD-7 2
+order discount O0001 TEN
+order confirm O0001 MAIN
+order ship O0001
+order margin O0001
+stock receive MAIN WID-1 100 2.00
+order margin O0001
+report valuation

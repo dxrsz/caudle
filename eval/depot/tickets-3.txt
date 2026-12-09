@@ -1,0 +1,813 @@
+=== 41 Users and roles
+- `user add NAME ROLE` adds a user. Roles: `admin`, `sales`, `warehouse`,
+  `accounts`, `viewer`. `user list` is a table.
+- `login NAME` makes that user the one typing. Scripts start as the built-in
+  user `system`, an admin.
+- What each role may do:
+  - `viewer`: only commands that show things;
+  - `sales`: also customers, orders, discounts, promotions, returns;
+  - `warehouse`: also stock, warehouses, purchase orders, shipping orders;
+  - `accounts`: also invoices, payments, the ledger, periods, credit limits
+    and holds;
+  - `admin`: everything, including users, products, prices, tax classes and
+    undo.
+- Anything else is `error: permission denied: USER (ROLE) may not COMMAND`
+  where COMMAND is the first two words typed.
+- The audit log gains a USER column.
+--- example
+warehouse add MAIN "Main depot"
+product add WID-1 "Blue widget" 2.50
+customer add "Acme Ltd" Leeds
+user add sam sales
+user add wes warehouse
+user add ann accounts
+user add vic viewer
+user add bob boss
+user list
+login nobody
+login vic
+product list
+customer add "Bolt & Nut" York
+login sam
+customer add "Bolt & Nut" York
+order new C001
+order add O0001 WID-1 5
+stock receive MAIN WID-1 50
+login wes
+stock receive MAIN WID-1 50
+order confirm O0001 MAIN
+login sam
+order confirm O0001 MAIN
+order ship O0001
+login wes
+order ship O0001
+payment receive C001 5
+login ann
+payment receive C001 5
+product price WID-1 3
+undo
+login system
+undo
+audit list
+
+=== 42 Settings
+`config set KEY VALUE`, `config get KEY` and `config list` (a table: KEY,
+VALUE, DEFAULT). Only an admin may set. The settings:
+
+- `rounding` (`half-up`, the default; `half-even`; `down`): how every
+  calculation that rounds to the cent does so: percentages, discounts, tax,
+  shares of a discount, average cost, currency conversion, credit notes.
+- `terms.default` (30): payment terms for new customers.
+- `order.prefix` (`O`), `invoice.prefix` (`INV-`): the prefix on new ids.
+- `stock.negative` (`no`; `yes` lets `stock adjust` take stock below zero).
+- `date.format` (`iso`, giving 2025-01-31; `uk`, giving 31/01/2025): how
+  dates are printed everywhere. Dates are always typed the iso way.
+
+An unknown key or a value that does not fit is an error.
+--- example
+config list
+config set rounding half-even
+config set rounding sideways
+config set colour blue
+config get rounding
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+taxclass add standard 20
+product add ODD "Odd price" 0.25
+product set ODD taxclass standard
+stock receive MAIN ODD 100
+discount add HALF percent 50
+order new C001
+order add O0001 ODD 1
+order discount O0001 HALF
+order show O0001
+config set rounding down
+order new C001
+order add O0002 ODD 3
+order discount O0002 HALF
+order show O0002
+config set terms.default 14
+config set order.prefix SO
+config set date.format uk
+customer add "Bolt & Nut" York
+customer show C002
+order new C002
+order add $last ODD 10
+order confirm $last MAIN
+order ship $last
+invoice list
+date
+config set stock.negative yes
+stock adjust MAIN ODD -500 writeoff
+stock list
+config list
+
+=== 43 Approvals
+Large orders need a second pair of eyes.
+
+- `config set approval.threshold MONEY` (default 0: no approvals). A draft
+  order whose total is over the threshold cannot be confirmed until it is
+  approved.
+- `order submit ORDER` asks for approval: the order becomes `pending`.
+- `order approve ORDER` (accounts or admin, and not the user who submitted
+  it) makes it `approved`; it can then be confirmed.
+- `order reject ORDER REASON` sends it back to `draft` with the reason kept
+  and shown in `order show`.
+- Changing the lines of an approved order sends it back to `draft`.
+- `report approvals` is a table of pending orders: ORDER, CUSTOMER, TOTAL,
+  SUBMITTED BY, DATE.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add GAD-7 Gadget 19.99
+stock receive MAIN GAD-7 500
+user add sam sales
+user add ann accounts
+config set approval.threshold 100
+login sam
+order new C001
+order add O0001 GAD-7 2
+order confirm O0001 MAIN
+order new C001
+order add O0002 GAD-7 10
+order confirm O0002 MAIN
+order approve O0002
+order submit O0002
+order approve O0002
+report approvals
+login ann
+order reject O0002 "check with customer"
+order show O0002
+login sam
+order submit O0002
+login ann
+order approve O0002
+login sam
+order add O0002 GAD-7 1
+order confirm O0002 MAIN
+order submit O0002
+login system
+order approve O0002
+order confirm O0002 MAIN
+order list
+
+=== 44 Notifications
+Things that happen should tell people.
+
+- Events: `order.confirmed`, `order.shipped`, `invoice.raised`,
+  `payment.received`, `backorder.filled`, `return.created`,
+  `stock.low` (a product's available stock at a warehouse falls below its
+  reorder point; `product set SKU reorder N`).
+- `notify add EVENT TO TEXT` adds a rule: when the event happens, a message
+  to TO is put in the outbox. In TEXT, `{{...}}` works as in templates, with
+  the fields of whatever the event is about (the order, invoice, payment and
+  so on, plus `sku` and `available` for `stock.low`).
+- `notify add EVENT TO TEXT when EXPRESSION` only fires when the expression
+  is true.
+- `outbox list` is a table: NO, DATE, TO, EVENT; `outbox show N` prints one
+  message; `outbox clear` empties it.
+- `notify list`; `notify remove N`.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product set WID-1 reorder 20
+stock receive MAIN WID-1 50
+notify add order.shipped sales "Order {{id}} for {{customer.name}} has gone, total {{total}}"
+notify add invoice.raised accounts "Big invoice {{id}}: {{total}}" when total > 50
+notify add stock.low buyer "{{sku}} is down to {{available}}"
+notify add order.exploded nobody "never"
+notify list
+order new C001
+order add O0001 WID-1 10
+order confirm O0001 MAIN
+order ship O0001
+order new C001
+order add O0002 WID-1 25
+order confirm O0002 MAIN
+order ship O0002
+outbox list
+outbox show 1
+outbox show 3
+outbox show 9
+notify remove 1
+outbox clear
+outbox list
+
+=== 45 Scheduled jobs
+- `job add NAME every N days COMMAND...` runs a command every N days,
+  starting N days from today. `job add NAME monthly DAY COMMAND...` runs it
+  on that day of each month (the last day, in a month too short).
+- Jobs run when the business date moves onto or past the day they are due:
+  moving several days runs each day's jobs in date order, in the order the
+  jobs were added. Each run first prints `job NAME (DATE):`. While a job
+  runs, the business date is the day it was due.
+- Jobs run as the user who added them.
+- `job list` is a table: NAME, SCHEDULE, NEXT, COMMAND. `job remove NAME`.
+--- example
+warehouse add MAIN "Main depot"
+product add WID-1 "Blue widget" 2.50
+job add restock every 3 days stock receive MAIN WID-1 10
+job add count every 7 days echo weekly count due
+job add month monthly 31 report valuation
+job add bad never echo no
+job list
+date advance 2
+date advance 1
+date advance 6
+stock list
+date set 2025-03-01
+job list
+job remove count
+job remove count
+date advance 7
+stock list
+
+=== 46 Dunning
+Overdue invoices are chased by `dunning run`:
+
+- an invoice 7 or more days overdue gets a first reminder;
+- at 21 days, a second reminder, and a late fee is charged: a new invoice to
+  the customer for the fee, with one line `late fee for INVOICE`, credited to
+  a new account 4300 Late fees, not taxed. The fee is the setting `late.fee`
+  (default 12.00);
+- at 35 days, the customer is put on hold.
+
+Each invoice gets each step once. `dunning run` prints a line for each thing
+it does and `nothing to do` otherwise. Reminders go to the outbox, to the
+customer's id, as event `dunning.reminder`. `invoice show` prints
+`dunning level:` when it is above 0. `report dunning` is a table of overdue
+invoices: INVOICE, CUSTOMER, DAYS, LEVEL, BALANCE.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+customer set C001 terms 10
+customer set C002 terms 10
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 500
+order new C001
+order add O0001 WID-1 10
+order confirm O0001 MAIN
+order ship O0001
+order new C002
+order add O0002 WID-1 4
+order confirm O0002 MAIN
+order ship O0002
+dunning run
+date advance 18
+dunning run
+dunning run
+payment receive C002 10
+date advance 14
+dunning run
+report dunning
+date advance 14
+dunning run
+invoice list
+customer show C001
+outbox list
+ledger trial
+job add chase every 7 days dunning run
+date advance 7
+
+=== 47 Standing orders
+- `standing add CUSTOMER WH every N days SKU:QTY ...` sets up an order that
+  repeats, first due N days from today. It prints an id (`SO-001`, ...).
+- When one falls due (as the date moves, like a job, after that day's jobs),
+  an order is made, confirmed at the warehouse and shipped, printing
+  `standing SO-001: shipped ORDER INVOICE`. If it cannot be confirmed in
+  full, it is confirmed with whatever is available and the rest backordered;
+  if nothing is available, or the customer cannot have it confirmed, no
+  order is made and it prints `standing SO-001: skipped: ` and the reason.
+- `standing list` is a table: ID, CUSTOMER, WH, EVERY, NEXT, ITEMS.
+  `standing stop ID`.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+product add MILK "Milk 1l" 0.90
+product add EGGS "Eggs dozen" 2.40
+stock receive MAIN MILK 30
+stock receive MAIN EGGS 4
+standing add C001 MAIN every 7 days MILK:12 EGGS:2
+standing add C002 MAIN every 10 days EGGS:3
+standing add C009 MAIN every 7 days MILK:1
+standing list
+date advance 7
+date advance 14
+order list
+report backorders
+customer hold C002 on
+date advance 10
+standing stop SO-002
+standing stop SO-002
+standing list
+invoice list
+
+=== 48 Sales reps and commission
+- `rep add NAME` (`R01`, ...); `customer set ID rep REP`.
+- `commission plan UPTO:PERCENT ... rest:PERCENT` sets the plan for all reps:
+  each slice of a rep's monthly sales earns its own percentage. For example
+  `1000:2 5000:4 rest:6` pays 2% on the first 1000.00, 4% on the next
+  4000.00 and 6% beyond.
+- A rep's sales for a month are the net amounts of invoices dated in it for
+  their customers, less the net of credit notes dated in it.
+- `report commission YYYY-MM` is a table: REP, NAME, SALES, COMMISSION, with
+  a total; `report commission YYYY-MM REP` lists that rep's invoices and
+  credit notes for the month.
+--- example
+warehouse add MAIN "Main depot"
+rep add "Rita Rep"
+rep add "Ron Rep"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+customer add "Cog Works" Hull
+customer set C001 rep R01
+customer set C002 rep R01
+customer set C003 rep R02
+customer set C003 rep R09
+commission plan 100:2 300:4 rest:6
+product add GAD-7 Gadget 20
+stock receive MAIN GAD-7 500
+define sell cust qty
+  order new $cust
+  order add $last GAD-7 $qty
+  order confirm $last MAIN
+  order ship $last
+end
+sell C001 4
+sell C002 20
+sell C003 3
+return create O0002 GAD-7 2 faulty
+date set 2025-02-03
+sell C001 1
+report commission 2025-01
+report commission 2025-01 R01
+report commission 2025-02
+report commission 2025-03
+
+=== 49 Search
+`search TEXT` looks for the words of TEXT among products (SKU, name,
+category name) and customers (id, name, city), ignoring case and
+punctuation.
+
+- A word matches a word of a record if they are the same, or the record's
+  word starts with it, or (for words of five letters or more) they differ by
+  one letter added, removed or changed.
+- A record must match every word typed. Its score is 3 for each exact match,
+  2 for each start-of-word match and 1 for each near match.
+- The result is a table: KIND, ID, NAME, SCORE, best score first, then
+  products before customers, then by id.
+--- example
+category add tools "Hand tools"
+product add HAM-1 "Claw hammer" 9.50
+product add HAM-2 "Sledge hammer, large" 24
+product add SAW "Tenon saw" 14
+product add WID-1 "Blue widget" 2.50
+product set HAM-1 category tools
+product set SAW category tools
+customer add "Hammer & Tongs Ltd" Leeds
+customer add "Acme Ltd" Hammersmith
+customer add "Widget World" York
+search hammer
+search hamer
+search ham
+search tools
+search blue widgit
+search claw saw
+search LEEDS
+search w
+search zzz
+
+=== 50 Stock counts
+- `count start WH` begins a count: the system notes what it believes is on
+  hand at that warehouse. Only one count per warehouse at a time. While a
+  count is open, stock at that warehouse cannot be received, moved, adjusted
+  or shipped.
+- `count enter WH SKU QTY` records what was found (entering again replaces).
+- `count show WH` is a table: SKU, EXPECTED, COUNTED, VARIANCE, with
+  `-` for anything not yet entered.
+- `count finish WH` needs every SKU with stock there to have been entered. It
+  adjusts stock to what was counted (as a `stock adjust` with reason
+  `count`, posting to the ledger), prints each variance, and closes the
+  count. Stock reserved for orders cannot be counted away: if a count is
+  below what is reserved, it fails and the count stays open.
+- `count cancel WH`.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+product add SAW "Tenon saw" 14
+stock receive MAIN WID-1 100 1.00
+stock receive MAIN GAD-7 10 12.00
+order new C001
+order add O0001 GAD-7 6
+order confirm O0001 MAIN
+count start MAIN
+count start MAIN
+stock receive MAIN WID-1 5
+order ship O0001
+count enter MAIN WID-1 97
+count show MAIN
+count finish MAIN
+count enter MAIN GAD-7 4
+count finish MAIN
+count enter MAIN GAD-7 11
+count enter MAIN SAW 2
+count show MAIN
+count finish MAIN
+stock list
+ledger journal 5100
+count show MAIN
+
+=== 51 Bins and pick lists
+- `bin add WH BIN` adds a storage bin, named like `A-03-2` (aisle, bay,
+  level). `stock put WH SKU BIN QTY` says that many of what is on hand are in
+  that bin (no more than is on hand and not yet binned).
+- `stock bins WH` is a table: BIN, SKU, QTY, in bin order, then a line for
+  stock that is in no bin, if any.
+- `picklist ORDER` prints, for a confirmed order, what to fetch: a table of
+  BIN, SKU, NAME, QTY in the order a picker walks: aisles in order, with
+  aisles A, C, E... walked bays ascending and aisles B, D, F... walked bays
+  descending. Stock in no bin comes
+  last with BIN `-`. A line is picked from bins in walking order until
+  filled.
+- Shipping the order takes the stock out of those bins.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+product add SAW "Tenon saw" 14
+stock receive MAIN WID-1 100
+stock receive MAIN GAD-7 10
+stock receive MAIN SAW 5
+bin add MAIN A-01-1
+bin add MAIN A-07-1
+bin add MAIN B-02-1
+bin add MAIN B-09-1
+bin add MAIN nonsense
+stock put MAIN WID-1 A-07-1 40
+stock put MAIN WID-1 B-02-1 30
+stock put MAIN WID-1 B-09-1 30
+stock put MAIN WID-1 A-01-1 1
+stock put MAIN GAD-7 A-01-1 6
+stock bins MAIN
+order new C001
+order add O0001 WID-1 60
+order add O0001 GAD-7 8
+order add O0001 SAW 1
+picklist O0001
+order confirm O0001 MAIN
+picklist O0001
+order ship O0001
+stock bins MAIN
+
+=== 52 Packing
+- `carton add CODE LENGTH WIDTH HEIGHT MAXGRAMS` defines a carton (sizes in
+  millimetres). `product set SKU size LENGTH WIDTH HEIGHT` gives a product's
+  size.
+- `order pack ORDER` works out cartons for a confirmed order: items are
+  taken largest volume first (then heaviest, then by SKU) and each goes in
+  the first carton already started that has room for it by volume and
+  weight; otherwise a new carton is started, the smallest by volume that can
+  hold the item at all. An item fits a carton only if its three sizes, sorted,
+  each fit the carton's three sizes, sorted.
+- It prints each carton: its number, code, what is in it (SKU and quantity),
+  its weight and how full it is by volume as a whole percentage, rounded
+  down; then the number of cartons and total weight.
+- An item that fits no carton is an error naming it.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+product add POLE "Curtain pole" 12
+product set WID-1 weight 150
+product set WID-1 size 100 80 50
+product set GAD-7 weight 900
+product set GAD-7 size 300 200 150
+product set POLE weight 700
+product set POLE size 1800 40 40
+stock receive MAIN WID-1 100
+stock receive MAIN GAD-7 10
+stock receive MAIN POLE 5
+carton add SMALL 300 200 150 5000
+carton add LARGE 600 400 300 20000
+carton list
+order new C001
+order add O0001 WID-1 30
+order add O0001 GAD-7 3
+order confirm O0001 MAIN
+order pack O0001
+order new C001
+order add O0002 POLE 1
+order confirm O0002 MAIN
+order pack O0002
+carton add TUBE 2000 100 100 10000
+order pack O0002
+
+=== 53 Reordering
+- `product set SKU reorder N` (the level below which to buy more),
+  `product set SKU leadtime DAYS` and `product set SKU supplier SUPPLIER`.
+- `report demand SKU` is a table of the last six whole months before the
+  current one: MONTH and QTY shipped, less returned, and the average of the
+  last three as `forecast per month` (rounded down).
+- `report reorder` is a table of products whose available stock across all
+  warehouses, plus what is on purchase orders not yet received, is below
+  their reorder level: SKU, AVAILABLE, ON ORDER, REORDER, FORECAST, SUGGEST,
+  SUPPLIER. SUGGEST is enough to reach the reorder level plus the forecast
+  for the lead time (forecast per month × lead time days ÷ 30, rounded up),
+  rounded up to whole cases for products with a pack.
+- `report reorder create WH` raises a draft purchase order per supplier for
+  what is suggested, at the product's average cost.
+--- example
+warehouse add MAIN "Main depot"
+supplier add "Widget Works"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+product set WID-1 reorder 50
+product set WID-1 leadtime 15
+product set WID-1 supplier S001
+product set WID-1 pack 24
+product set GAD-7 reorder 5
+stock receive MAIN WID-1 400 1.00
+stock receive MAIN GAD-7 8 12.00
+define sell qty
+  order new C001
+  order add $last WID-1 $qty
+  order confirm $last MAIN
+  order ship $last
+end
+sell 100
+date set 2025-02-10
+sell 90
+date set 2025-03-10
+sell 120
+return create O0003 WID-1 10 unwanted
+date set 2025-04-02
+sell 70
+report demand WID-1
+report reorder
+report reorder create MAIN
+po list
+po show PO0001
+report reorder
+
+=== 54 Price history
+- `price set` and `product price` may end `from DATE`: the price takes
+  effect on that date (today or later). Several future prices may be set.
+- An order line is priced as at the order's creation date.
+- `price history SKU` is a table of every price the product has had or will
+  have: KIND, FOR, PRICE, FROM, TO (`-` while it has no end).
+- `price show` shows what applies today.
+- `report pricechanges DAYS` lists prices due to change in the next DAYS
+  days: SKU, KIND, FOR, OLD, NEW, FROM, CHANGE (a percentage to one decimal
+  place, with a sign).
+--- example
+customer add "Acme Ltd" Leeds
+customer set C001 tier trade
+product add WID-1 "Blue widget" 2.50
+price set WID-1 trade 2.20
+product price WID-1 2.80 from 2025-02-01
+price set WID-1 trade 2.40 from 2025-02-01
+price set WID-1 trade 2.60 from 2025-03-01
+product price WID-1 9 from 2024-12-01
+order new C001
+order add O0001 WID-1 10
+report pricechanges 40
+date set 2025-02-10
+order add O0001 WID-1 10
+order show O0001
+order new C001
+order add O0002 WID-1 10
+order show O0002
+price show WID-1
+price history WID-1
+report pricechanges 30
+
+=== 55 Snapshots
+- `snapshot save NAME` keeps a copy of everything as it is now.
+  `snapshot list` is a table: NAME, DATE, RECORDS (how many products,
+  customers, orders, invoices and journal entries it holds in all).
+- `snapshot restore NAME` puts everything back as it was, including the
+  business date. Snapshots themselves, and the audit log, are not rolled
+  back: the restore is recorded in the audit log.
+- `snapshot diff NAME` compares now with the snapshot: a table of KIND,
+  ADDED, REMOVED, CHANGED for products, customers, orders, invoices, stock
+  lines and journal entries, leaving out kinds with no difference, or
+  `no differences`.
+- `snapshot drop NAME`.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 50 1.00
+snapshot save start
+snapshot diff start
+order new C001
+order add O0001 WID-1 5
+order confirm O0001 MAIN
+order ship O0001
+product price WID-1 3
+customer add "Bolt & Nut" York
+date advance 5
+snapshot diff start
+snapshot save later
+snapshot list
+snapshot restore start
+date
+order list
+stock list
+snapshot diff later
+snapshot restore nope
+snapshot drop later
+snapshot list
+audit list
+
+=== 56 Transactions
+- `begin` starts a transaction; `commit` ends it. If every command between
+  succeeded, they stand. If any failed, everything the transaction did is
+  taken back and `commit` prints
+  `error: transaction rolled back: N of M commands failed`.
+- `rollback` ends a transaction and takes everything back regardless.
+- Commands inside print their output as they run, as usual.
+- Transactions do not nest, and a script that ends inside one is rolled back
+  with an error.
+- A committed transaction is one step for `undo`.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 10
+begin
+order new C001
+order add O0001 WID-1 4
+order confirm O0001 MAIN
+commit
+begin
+order new C001
+order add O0002 WID-1 40
+order confirm O0002 MAIN
+order ship O0002
+commit
+order list
+stock list
+begin
+begin
+stock receive MAIN WID-1 5
+rollback
+commit
+stock list
+undo
+order list
+begin
+stock receive MAIN WID-1 99
+
+=== 57 Integrity check
+`check` verifies that the books agree with themselves, and prints `ok` or one
+line per problem found:
+
+- no stock line is below zero (unless the setting allows it), and reserved
+  never exceeds on hand;
+- what is reserved at each warehouse equals what confirmed orders there are
+  waiting to ship;
+- every journal entry balances, and so does the ledger overall;
+- Receivables equals the sum of unpaid invoice balances (in base currency),
+  and Customer credit equals the sum of customers' credit;
+- Inventory equals the stock valuation;
+- every order, invoice, payment and return refers to things that exist.
+
+`check` never changes anything. To let support look into reports of bad
+data, `debug poke WHAT ID FIELD VALUE` (admin only) overwrites a stored
+number directly, with no other effect: `debug poke stock MAIN:WID-1 onhand 3`,
+`debug poke invoice INV-00001 balance 1.00`.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+stock receive MAIN WID-1 50 1.00
+order new C001
+order add O0001 WID-1 5
+order confirm O0001 MAIN
+order ship O0001
+order new C001
+order add O0002 WID-1 10
+order confirm O0002 MAIN
+payment receive C001 20
+return create O0001 WID-1 2 faulty
+check
+debug poke stock MAIN:WID-1 onhand 3
+check
+debug poke stock MAIN:WID-1 onhand 47
+check
+debug poke invoice INV-00001 balance 1.00
+check
+debug poke widget X y 1
+
+=== 58 Merging and renaming
+Data gets entered twice, and codes change.
+
+- `customer merge FROM INTO` folds one customer into another: orders,
+  invoices, payments, returns, credit, standing orders and everything else
+  that named FROM now names INTO; FROM is removed. Settings on INTO win.
+  Both must use the same currency.
+- `product rename OLD NEW` changes a SKU everywhere it appears: stock, lots,
+  bins, price lists, kits, promotions, orders, invoices, purchase orders,
+  returns, standing orders.
+- Both are single steps for `undo`, and `check` must still say `ok`
+  afterwards.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "ACME Limited" Leeds
+customer set C002 limit 500
+product add WID-1 "Blue widget" 2.50
+product add PACK "Widget pack" 20
+kit define PACK WID-1:10
+stock receive MAIN WID-1 200 1.00
+price break WID-1 50 2.30
+order new C001
+order add O0001 WID-1 5
+order confirm O0001 MAIN
+order ship O0001
+order new C002
+order add O0002 PACK 2
+order confirm O0002 MAIN
+payment receive C002 10
+customer merge C002 C001
+customer merge C002 C001
+customer list
+order list
+customer balance C001
+product rename WID-1 WIDGET-BLUE
+product rename GONE X
+product rename PACK WIDGET-BLUE
+order show O0001
+kit show PACK
+stock list
+price show WIDGET-BLUE
+check
+undo
+undo
+customer list
+check
+
+=== 59 Error codes
+Support wants errors they can look up. Every error the system can print now
+carries a code:
+
+    error[E2041]: no product NOPE
+
+- Codes are `E` and four digits. The first digit groups them: 1 commands and
+  scripts, 2 products and prices, 3 customers, 4 stock and warehouses,
+  5 orders, 6 invoices, payments and the ledger, 7 purchasing, 8 everything
+  else. The same kind of error always has the same code, and different kinds
+  have different codes.
+- `errors list` is a table of every code: CODE, MESSAGE (the message with
+  the changing parts written as `...`), in code order. `errors list N` shows
+  one group.
+- `errors explain CODE` prints a sentence or two on what causes the error
+  and what to do.
+- `errors count` prints how many errors this script has printed so far, by
+  code, as a table: CODE, COUNT.
+--- example
+frobnicate
+product add WID-1 "Blue widget" 2.50
+product add WID-1 "Blue widget" 2.50
+product show NOPE
+product add bad "x" 1
+customer show C404
+stock receive NOPE WID-1 1
+order new C404
+order show O0404
+invoice show INV-00404
+po show PO0404
+print 1 / 0
+product show NOPE
+errors count
+errors list 2
+errors explain E0000
+
+=== 60 Help
+- `help` lists every command group (the first word) with a line on what it
+  is for, as a table: COMMAND, PURPOSE.
+- `help WORD` lists every command that starts with that word: its usage line
+  (the same text `error: usage:` gives) and a one-line description.
+- `help WORD WORD` shows one command: usage, description, and an example.
+- `help search TEXT` lists commands whose usage or description contains the
+  text.
+- Every command in the system must be covered.
+--- example
+help
+help product
+help order confirm
+help stock
+help search invoice
+help nonsense
+help order nonsense

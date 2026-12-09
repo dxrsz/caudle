@@ -1,0 +1,447 @@
+=== 61 Statements
+`statement CUSTOMER [FROM TO]` prints a statement of account for a customer
+(dates inclusive; default everything): a heading with the customer and the
+period, an opening balance line when FROM is given, then a table of every
+invoice, payment, credit note and late fee in date order (and in the order
+they happened within a day): DATE, REF, DETAIL, CHARGE, PAYMENT, BALANCE,
+with the balance running; then what is owed now and how much of it is
+overdue. Charges raise the balance; payments and credits lower it; a
+customer in credit shows a negative balance.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer set C001 terms 10
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+stock receive MAIN WID-1 500
+define sell qty
+  order new C001
+  order add $last WID-1 $qty
+  order confirm $last MAIN
+  order ship $last
+end
+sell 10
+date advance 3
+payment receive C001 20
+date advance 4
+sell 30
+return create O0001 WID-1 2 faulty
+date advance 30
+dunning run
+payment receive C001 200
+statement C001
+statement C001 2025-01-05 2025-01-31
+statement C404
+
+=== 62 Prices including tax
+Shops that sell to the public want prices that include tax.
+
+- `config set tax.inclusive yes`: prices typed and shown are then the price
+  the customer pays. Tax is worked out backwards from each line's amount
+  (amount × rate ÷ (100 + rate), rounded by the rounding setting), and the
+  net is the amount less that tax.
+- `order show` and invoices then end with `total:` first, then
+  `includes tax CODE PERCENT%:` lines, then `net:`.
+- Discounts and promotions work on the tax-inclusive amounts.
+- The ledger still posts net to Sales and tax to Tax payable.
+- Orders already made keep the way they were priced.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+taxclass add standard 20
+taxclass add reduced 5
+product add WID-1 "Blue widget" 2.50
+product add SEED Seeds 1.33
+product set WID-1 taxclass standard
+product set SEED taxclass reduced
+stock receive MAIN WID-1 100 1.00
+stock receive MAIN SEED 100 0.40
+order new C001
+order add O0001 WID-1 3
+config set tax.inclusive yes
+order new C001
+order add O0002 WID-1 3
+order add O0002 SEED 7
+discount add ONE amount 1
+order discount O0002 ONE
+order show O0001
+order show O0002
+order confirm O0002 MAIN
+order ship O0002
+invoice show INV-00001
+ledger journal
+
+=== 63 Dashboard
+`dashboard` prints the state of the business at a glance, as labelled lines
+in this order: the business date; orders by status (a count of each status
+that has any); sales this month and last month (net of invoices dated in
+them, less credit notes); the amount owed by customers and how much of it is
+overdue; the stock valuation; the number of products below their reorder
+level; backorder lines waiting; orders awaiting approval; cash (the Cash
+account's balance); and the five customers who owe most (a table: CUSTOMER,
+NAME, OWED).
+--- example
+dashboard
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+product add WID-1 "Blue widget" 2.50
+product set WID-1 reorder 30
+stock receive MAIN WID-1 60 1.00
+order new C001
+order add O0001 WID-1 20
+order confirm O0001 MAIN
+order ship O0001
+date set 2025-02-12
+order new C002
+order add O0002 WID-1 50
+order confirm O0002 MAIN partial
+order ship O0002
+order new C001
+order add O0003 WID-1 1
+payment receive C001 10
+dashboard
+
+=== 64 Budgets
+- `budget set ACCOUNT YYYY-MM AMOUNT` sets a budget for an income or expense
+  account for a month. `budget copy YYYY-MM YYYY-MM` copies every budget from
+  one month to another.
+- `report budget YYYY-MM` is a table of accounts with a budget or any
+  activity that month: ACCOUNT, NAME, BUDGET, ACTUAL, VARIANCE, PCT (actual
+  as a percentage of budget to the nearest whole number, halves up; `-` with
+  no budget). Variance is favourable when positive: income above budget, or
+  expense below it. A TOTAL row for income and one for expenses.
+- `report budget FROM TO` does the same over several months, adding them.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 500 1.00
+ledger account add 6000 Rent
+budget set 4000 2025-01 100
+budget set 5000 2025-01 30
+budget set 6000 2025-01 20
+budget set 1000 2025-01 5
+budget set 4000 2025-13 5
+order new C001
+order add O0001 WID-1 50
+order confirm O0001 MAIN
+order ship O0001
+ledger post 6000 1000 25 "rent"
+report budget 2025-01
+budget copy 2025-01 2025-02
+date set 2025-02-05
+order new C001
+order add O0002 WID-1 20
+order confirm O0002 MAIN
+order ship O0002
+report budget 2025-02
+report budget 2025-01 2025-02
+
+=== 65 Quotations
+- `quote new CUSTOMER [DAYS]` starts a quotation (`Q0001`, ...), valid for
+  that many days (default 14). `quote add QUOTE SKU QTY`, `quote remove`,
+  and `quote discount QUOTE CODE` work as for orders, and a quotation is
+  priced the same way, promotions and tax included.
+- `quote show` and `quote list` (QUOTE, CUSTOMER, EXPIRES, TOTAL, STATUS).
+  Status is `open`, `expired` (past its last day), `accepted` or `lost`.
+- `quote accept QUOTE` turns an open quotation into a draft order at exactly
+  the quoted prices, whatever prices are now, and prints the order id.
+- `quote lose QUOTE REASON`.
+- `report quotes` prints how many quotations were accepted, lost, expired
+  and are open, and the conversion rate: accepted as a percentage of all
+  that are no longer open, to one decimal place.
+--- example
+customer add "Acme Ltd" Leeds
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+price break WID-1 100 2.00
+quote new C001
+quote add Q0001 WID-1 120
+quote show Q0001
+quote new C001 5
+quote add Q0002 WID-1 10
+quote new C001
+quote add Q0003 WID-1 1
+quote lose Q0003 "too dear"
+product price WID-1 4
+price clear WID-1
+date advance 7
+quote list
+quote accept Q0001
+quote accept Q0002
+quote accept Q0001
+order show O0001
+report quotes
+
+=== 66 Filling orders from several warehouses
+- `order confirm ORDER any` reserves each line from whichever warehouses
+  have it: the warehouse nearest the customer first (by route distance, where
+  both have places; otherwise warehouses in code order), taking as much as
+  it has, then the next. It fails if the whole order cannot be found.
+- `order show` then prints the lines per warehouse.
+- `order ship ORDER [WH]` ships one warehouse's part (or all of them), each
+  raising its own invoice. The delivery charge, if any, goes on the first.
+- `stock list`, backorders and returns keep working warehouse by warehouse:
+  a return goes back to the warehouse that line shipped from, and with more
+  than one, `return create` takes a last word naming it.
+--- example
+warehouse add MAIN "Main depot"
+warehouse add NORTH "North store"
+place add LDS Leeds
+place add YRK York
+place add HUL Hull
+road add LDS YRK 40
+road add YRK HUL 60
+warehouse set MAIN place LDS
+warehouse set NORTH place HUL
+customer add "York Tools" York
+customer set C001 place YRK
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 10
+stock receive NORTH WID-1 30
+stock receive NORTH GAD-7 2
+order new C001
+order add O0001 WID-1 25
+order add O0001 GAD-7 2
+order confirm O0001 any
+order show O0001
+stock list
+order ship O0001 MAIN
+order ship O0001
+invoice list
+return create O0001 WID-1 3 unwanted
+return create O0001 WID-1 3 unwanted NORTH
+order new C001
+order add O0002 WID-1 999
+order confirm O0002 any
+
+=== 67 Transfers
+Moving stock between warehouses takes time.
+
+- `transfer new FROM TO` starts a transfer (`T0001`, ...);
+  `transfer add TRANSFER SKU QTY`.
+- `transfer send TRANSFER` takes the stock out of FROM (it must be
+  available). It is then in transit: in neither warehouse, but still owned,
+  so the stock valuation and the Inventory account do not change.
+- `transfer receive TRANSFER [SKU QTY]` books it into TO, all of it or part.
+  Stock arriving fills backorders as usual.
+- `transfer show`, `transfer list` (TRANSFER, FROM, TO, STATUS, SENT), and
+  `report valuation` gains a row per SKU in transit, with WH `(transit)`.
+- `stock move` still exists and is immediate.
+--- example
+warehouse add MAIN "Main depot"
+warehouse add NORTH "North store"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 100 1.00
+order new C001
+order add O0001 WID-1 30
+order confirm O0001 NORTH partial
+order confirm O0001 NORTH
+transfer new MAIN NORTH
+transfer send T0001
+transfer add T0001 WID-1 400
+transfer add T0001 WID-1 40
+transfer send T0001
+transfer send T0001
+stock list
+report valuation
+transfer receive T0001 WID-1 10
+date advance 2
+transfer receive T0001
+transfer list
+transfer show T0001
+stock list
+check
+
+=== 68 Tables as CSV
+Any command that prints a table can have `| csv` after it, and the table is
+then printed as CSV instead (quoted as in `export csv`), header first, with
+the header in lower case and spaces in it turned to `_`. Lines that are not
+part of a table are printed as they are. `| count` prints just the number of
+rows instead, and `| first N` only the first N rows of the table.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt, Nut & Co" York
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 100
+stock receive MAIN GAD-7 5
+order new C001
+order add O0001 WID-1 10
+customer list | csv
+stock list | csv
+order show O0001 | csv
+product list | count
+product list | first 1
+find customers where city == "York" | csv
+report aging | csv
+echo hello | csv
+product list | sideways
+
+=== 69 Notes and tags
+- `note add KIND ID TEXT` attaches a note to a product, customer, order,
+  invoice or purchase order, recording the date and the user.
+  `note list KIND ID` is a table: NO, DATE, USER, NOTE. `note remove KIND ID NO`.
+- `tag add KIND ID TAG` and `tag remove KIND ID TAG`; tags are lower-case
+  words. `tag list` is a table of every tag and how many records carry it;
+  `tag show TAG` is a table of the records: KIND, ID, NAME.
+- `find` gains a field `tags` for those kinds, and the function
+  `has(tags, "TAG")` for use in expressions.
+- The `show` command for each kind prints `tags:` and the number of notes
+  when there are any.
+- Merging customers and renaming products carry notes and tags along.
+--- example
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+product add WID-1 "Blue widget" 2.50
+order new C001
+note add customer C001 "Prefers morning deliveries"
+note add customer C001 "Ask for Jo"
+note add order O0001 "Gift wrap"
+note add widget X "nope"
+note list customer C001
+note remove customer C001 1
+note list customer C001
+tag add customer C001 vip
+tag add customer C002 vip
+tag add customer C002 slow-payer
+tag add product WID-1 seasonal
+tag add product WID-1 Seasonal
+tag list
+tag show vip
+find customers where has(tags, "slow-payer") show id,name,tags
+customer show C001
+customer merge C002 C001
+tag show vip
+note list customer C001
+
+=== 70 Speed
+A customer's month-end script has 20,000 orders in it and takes too long.
+The whole of the script below must finish in a few seconds, and reports and
+`find` over that much data must stay quick. Nothing about what is printed
+may change. One addition for scripts like it: the function `pad(n, width)`
+gives a whole number as text with leading zeros, so `pad(7, 3)` is `007`.
+--- example
+warehouse add MAIN "Main depot"
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+product set WID-1 taxclass standard
+stock receive MAIN WID-1 9000000 1.00
+stock receive MAIN GAD-7 9000000 12.00
+repeat 200
+  customer add "Customer $i" Leeds
+end
+let n = 0
+while n < 20000
+  let n = n + 1
+  let c = n % 200 + 1
+  let id = "C" + pad(c, 3)
+  order new $id
+  order add $last WID-1 3
+  order add $last GAD-7 1
+  order confirm $last MAIN
+  order ship $last
+  if n % 4 == 0
+    payment receive $id 20
+  end
+end
+summarize invoices by status count,sum(balance)
+find customers where owed > 3000 sort owed desc limit 3 show id,owed
+report aging | count
+ledger trial
+check
+audit count
+
+=== 71 Purchase invoices and paying suppliers
+- When goods arrive on a purchase order, Payables goes up, as now. A
+  supplier's bill is then matched against it: `bill add SUPPLIER PO REF AMOUNT`
+  records the supplier's invoice (`BILL-0001`, ...) for a purchase order. The
+  amount should equal the cost of what has been received on that order and
+  not yet billed. If it differs by more than the setting `bill.tolerance`
+  (default 0.50) the bill is put `on hold`; otherwise it is `approved`, and
+  any small difference is posted to a new account 5200 Purchase price
+  variance.
+- `bill release BILL` (accounts or admin) approves a bill on hold, posting
+  the whole difference to 5200.
+- `bill pay BILL` pays an approved bill: debit Payables, credit Cash.
+- `bill list [SUPPLIER]` is a table: BILL, SUPPLIER, PO, REF, AMOUNT, STATUS.
+  `supplier balance SUPPLIER` prints what is owed to them.
+--- example
+warehouse add MAIN "Main depot"
+supplier add "Widget Works"
+product add WID-1 "Blue widget" 2.50
+po new S001 MAIN
+po add PO0001 WID-1 100 1.10
+po send PO0001
+po receive PO0001 WID-1 60
+bill add S001 PO0001 WW-881 66.20
+bill add S001 PO0001 WW-882 10
+po receive PO0001 WID-1 40
+bill add S001 PO0001 WW-883 50
+bill list
+bill pay BILL-0002
+bill release BILL-0002
+bill pay BILL-0002
+bill pay BILL-0001
+bill pay BILL-0001
+supplier balance S001
+ledger trial
+check
+
+=== 72 Year end
+- `year close YYYY` closes a financial year (January to December): every
+  month in it must be closed. It posts one entry dated 31 December moving
+  each income and expense account's balance for the year to a new account
+  3000 Retained earnings, so that those accounts start the next year at
+  zero.
+- `report pnl` for months in a closed year still shows the year's figures as
+  they were before closing.
+- `report balance` shows Retained earnings, plus the profit since the last
+  year end as `profit this year`.
+- `year list` is a table: YEAR, STATUS, PROFIT.
+- A closed year cannot be undone past: `undo` stops at a year close with an
+  error.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 500 1.00
+order new C001
+order add O0001 WID-1 100
+order confirm O0001 MAIN
+order ship O0001
+payment receive C001 250
+date set 2025-12-20
+order new C001
+order add O0002 WID-1 40
+order confirm O0002 MAIN
+order ship O0002
+date set 2026-01-10
+year close 2025
+repeat 12
+  let m = pad($i, 2)
+  period close 2025-$m
+end
+period list
+year close 2025
+year list
+order new C001
+order add O0003 WID-1 10
+order confirm O0003 MAIN
+order ship O0003
+report pnl 2025-01 2025-12
+report pnl 2026-01 2026-01
+report balance
+ledger trial
+undo
+undo
+undo
+undo
+undo

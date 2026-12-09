@@ -1,0 +1,853 @@
+=== 21 The ledger
+Accounts wants double-entry books kept automatically.
+
+The chart of accounts starts as: 1000 Cash, 1100 Receivables, 1200 Inventory,
+2000 Payables, 2100 Tax payable, 2200 Customer credit, 4000 Sales,
+4100 Sales returns, 5000 Cost of sales, 5100 Stock adjustments.
+
+Every event posts a balanced journal entry dated the business date:
+
+- stock arriving at a cost (purchase order or `stock receive`): debit
+  Inventory; credit Payables for a purchase order, Stock adjustments
+  otherwise;
+- `stock adjust`: Inventory against Stock adjustments, at average cost;
+- a shipment: debit Cost of sales, credit Inventory, at average cost;
+- an invoice: debit Receivables with the total, credit Sales with the net,
+  credit Tax payable with the tax;
+- a payment: debit Cash; credit Receivables for what went against invoices
+  and Customer credit for what was left over;
+- customer credit used against an invoice: debit Customer credit, credit
+  Receivables;
+- a credit note: debit Sales returns with its net and Tax payable with its
+  tax; credit Receivables for what came off the invoice and Customer credit
+  for the rest; and, if the goods went back into stock, debit Inventory and
+  credit Cost of sales at the cost they shipped at.
+
+Commands:
+
+- `ledger journal [ACCOUNT]` is a table of entries in order: ENTRY (`J00001`,
+  ...), DATE, ACCOUNT, DEBIT, CREDIT, MEMO, one row per account in an entry;
+  the memo says what caused it (for example `invoice INV-00001`).
+- `ledger trial` is a table of accounts that have been used: ACCOUNT, NAME,
+  DEBIT, CREDIT (each account's balance in the column it falls in), and a
+  TOTAL row.
+- `ledger account add CODE NAME` adds an account (a four-digit code).
+- `ledger post DEBIT_ACCOUNT CREDIT_ACCOUNT AMOUNT MEMO` posts by hand.
+--- example
+warehouse add MAIN "Main depot"
+supplier add "Widget Works"
+customer add "Acme Ltd" Leeds
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+po new S001 MAIN
+po add PO0001 WID-1 100 1.00
+po send PO0001
+po receive PO0001 WID-1 100
+stock adjust MAIN WID-1 -4 damaged
+order new C001
+order add O0001 WID-1 20
+order confirm O0001 MAIN
+order ship O0001
+payment receive C001 70
+return create O0001 WID-1 5 faulty
+ledger account add 6000 "Bank charges"
+ledger post 6000 1000 1.50 "card fee"
+ledger post 6000 9999 1 "nope"
+ledger journal
+ledger journal 1100
+ledger trial
+
+=== 22 Periods and statements
+- Accounts are of a kind by their first digit: 1 asset, 2 liability,
+  3 equity, 4 income, 5 and 6 expense.
+- A period is a calendar month. `period close YYYY-MM` closes one; every
+  earlier month that has entries must already be closed, and the month must
+  be over (the business date is past its last day). `period list` is a table
+  of months with entries: PERIOD, ENTRIES, STATUS.
+- `report pnl [FROM TO]` (months, inclusive; default everything) prints
+  income accounts, a `total income` line, expense accounts, `total expenses`,
+  and `profit`. Sales returns reduce income.
+- `report balance` prints assets, liabilities, and equity as at today, where
+  equity is the profit to date (shown as `retained profit`), with totals;
+  assets must equal liabilities plus equity.
+- `ledger post` may give a date as a last word, to post into any month that
+  is not closed.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+stock receive MAIN WID-1 100 1.00
+order new C001
+order add O0001 WID-1 20
+order confirm O0001 MAIN
+order ship O0001
+date set 2025-02-10
+order new C001
+order add O0002 WID-1 10
+order confirm O0002 MAIN
+order ship O0002
+payment receive C001 50
+period close 2025-02
+period close 2025-01
+period list
+ledger account add 6000 Rent
+ledger post 6000 1000 20 "January rent" 2025-01-31
+ledger post 6000 1000 20 "February rent" 2025-02-01
+report pnl
+report pnl 2025-01 2025-01
+report balance
+
+=== 23 Audit log
+Every command that changes anything is recorded: a sequence number, the
+business date, and the command as it was typed. Commands that fail, and
+commands that only show things, are not recorded.
+
+- `audit list` is a table: SEQ, DATE, COMMAND.
+- `audit list last N` shows the most recent N; `audit list match TEXT` shows
+  those whose command contains the text. Both may be given.
+- `audit count` prints how many entries there are.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add WID-1 "Blue widget" 2.50
+product list
+stock receive MAIN WID-1 10
+date advance 2
+order new C001
+order add O0001 WID-1 4
+order show O0001
+order confirm O0001 NOPE
+audit list
+audit list last 2
+audit list match WID-1 last 2
+audit count
+
+=== 24 Undo
+- `undo` reverses the most recent recorded command completely, as if it had
+  never been typed: stock, orders, invoices, the ledger, ids that were given
+  out, the business date. It prints `undone: ` and the command. The command's
+  audit entry is removed.
+- `undo` can be repeated to go further back. With nothing to undo it is an
+  error.
+- `redo` puts back the last thing undone, and can be repeated. Any new change
+  discards what could have been redone.
+- Automatic effects belong to the command that caused them: undoing a stock
+  receipt that filled backorders undoes those too.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 10 1.00
+order new C001
+order add O0001 WID-1 4
+order confirm O0001 MAIN
+order ship O0001
+undo
+order show O0001
+invoice list
+stock list
+undo
+undo
+order show O0001
+redo
+redo
+redo
+redo
+order show O0001
+customer add "Bolt & Nut" York
+undo
+customer add "Cog Works" Hull
+redo
+customer list
+ledger trial
+audit list
+
+=== 25 Variables and expressions
+Scripts need to calculate.
+
+- `let NAME = EXPRESSION` sets a variable. `print EXPRESSION` prints a value.
+- Before a command runs, each `$NAME` in it is replaced by the variable's
+  value; `${NAME}` does the same where a letter or digit follows. An unknown
+  variable is an error.
+- Values are whole numbers, money (two decimals), text and true/false.
+  Operators, loosest first: `or`, `and`, `not`, comparisons
+  (`== != < <= > >=`), `+ -`, `* / %`, unary `-`, and brackets.
+- A whole number with money gives money. Money times money is an error.
+  Dividing two whole numbers drops the remainder; dividing money rounds to
+  the nearest cent, halves up. Dividing by zero is an error. `+` joins texts.
+- Functions: `min(a, b)`, `max(a, b)`, `abs(a)`, `len(text)`,
+  `onhand("WH", "SKU")`, `available("WH", "SKU")`, `price("SKU")`,
+  `owed("CUSTOMER")`, `total("ORDER")`.
+- Text is written in double quotes inside an expression.
+- A command that makes something also sets `$last` to its id.
+--- example
+let n = 3 + 4 * 2
+print n
+print (3 + 4) * 2
+let unit = 2.50
+print unit * n
+print unit * unit
+print 7 / 2
+print 7.00 / 2
+print 10 % 4
+print 1 / 0
+print "a" + "b" + "c"
+print n > 10 and not (n == 11)
+print min(3, 9) + max(1.50, 2) + abs(-4)
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" $unit
+stock receive MAIN WID-1 ${n}0
+print onhand("MAIN", "WID-1")
+order new C001
+order add $last WID-1 $n
+print total($last)
+let o = last
+echo order $o has ${n} widgets
+print $missing
+print price("WID-1") * 3 == 7.50
+print len("depot") + 1
+
+=== 26 Conditions and loops
+- `if EXPRESSION` ... `else` ... `end` runs one branch (the `else` part is
+  optional).
+- `repeat N` ... `end` runs its lines N times. Inside, `$i` counts from 1.
+- `while EXPRESSION` ... `end` runs while the expression is true. A loop that
+  goes round more than 10000 times stops with an error.
+- Blocks nest. A block whose `end` is missing, or an `end` or `else` with no
+  block, is an error.
+- Commands inside blocks behave exactly as they do outside, including what
+  the audit log records: each command run is its own entry.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+repeat 3
+  stock receive MAIN WID-1 $i
+end
+print onhand("MAIN", "WID-1")
+if onhand("MAIN", "WID-1") >= 6
+  echo plenty
+else
+  echo short
+end
+let n = 0
+while n < 4
+  let n = n + 1
+  if n % 2 == 0
+    echo $n is even
+  end
+end
+repeat 2
+  order new C001
+  repeat 2
+    order add $last WID-1 $i
+  end
+end
+order list
+while true
+end
+else
+end
+audit count
+
+=== 27 Macros
+- `define NAME PARAMETERS...` ... `end` defines a macro: a new command.
+  Calling it runs its lines with `$PARAMETER` replaced by what was passed.
+- A macro may call other macros, and itself, up to 50 deep.
+- A macro cannot take the name of a built-in command. Defining one again
+  replaces it. The wrong number of words when calling is the usual
+  `error: usage:`.
+- `macro list` is a table: NAME, PARAMETERS, LINES.
+- Variables set inside a macro are still set afterwards.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+define stockup sku name price qty
+  product add $sku "$name" $price
+  stock receive MAIN $sku $qty
+end
+stockup WID-1 "Blue widget" 2.50 40
+stockup GAD-7 Gadget 19.99 5
+stockup NOPE
+define quick sku qty
+  order new C001
+  order add $last $sku $qty
+  order confirm $last MAIN
+end
+quick WID-1 10
+quick GAD-7 9
+define echo x
+end
+define count n
+  if $n > 0
+    echo $n
+    let m = $n - 1
+    count $m
+  end
+end
+count 3
+define forever
+  forever
+end
+forever
+macro list
+stock list
+
+=== 28 Find
+`find` searches records:
+
+    find WHAT [where EXPRESSION] [sort FIELD [desc]] [limit N] [show FIELD,...]
+
+WHAT is `products`, `customers`, `orders`, `invoices` or `stock`. The
+expression may use the record's fields by name. The result is a table of the
+fields in `show`, or a sensible default set.
+
+- products: sku, name, price, cost, category, unit, taxclass
+- customers: id, name, city, tier, owed, credit, limit, hold
+- orders: id, customer, status, created, lines, total
+- invoices: id, order, customer, date, due, total, balance, status
+- stock: wh, sku, onhand, reserved, available
+
+Rows come in the order the list for that kind uses, unless sorted. Dates
+compare as dates and may be written in an expression as text.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+customer add "Cog Works" Leeds
+customer set C003 tier trade
+product add WID-1 "Blue widget" 2.50
+product add WID-2 "Red widget" 2.75
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 100
+stock receive MAIN WID-2 8
+stock receive MAIN GAD-7 3
+order new C001
+order add O0001 WID-1 10
+order new C003
+order add O0002 GAD-7 2
+order confirm O0002 MAIN
+order ship O0002
+date advance 40
+find products
+find products where price < 3 sort price desc
+find products where price > 100
+find customers where city == "Leeds" show id,name,tier
+find orders where status == "shipped" or total > 20 show id,total
+find invoices where due < "2025-02-15" show id,due,balance,status
+find stock where available < 10 sort available
+find products sort name limit 2 show sku,name
+find widgets
+find products where colour == 1
+
+=== 29 Summaries
+    summarize WHAT by FIELD[,FIELD] AGGREGATE,... [where EXPRESSION]
+
+groups records (the same kinds and fields as `find`) and prints a table: the
+grouping fields, then one column per aggregate. An aggregate is `count`, or
+`sum`, `avg`, `min` or `max` of a field, written `sum(total)`. Rows are in
+order of the grouping fields. `avg` of money rounds to the nearest cent,
+halves up; of whole numbers it drops the remainder. A last `TOTAL` row
+aggregates everything.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+customer add "Cog Works" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 100
+stock receive MAIN GAD-7 30
+repeat 3
+  order new C001
+  order add $last WID-1 $i
+end
+order new C002
+order add O0004 GAD-7 2
+order confirm O0004 MAIN
+order new C003
+order add O0005 GAD-7 1
+order add O0005 WID-1 4
+summarize orders by customer count,sum(total)
+summarize orders by status count,avg(total),max(total)
+summarize customers by city count
+summarize orders by customer,status count where total > 5
+summarize orders by colour count
+summarize products by unit min(price),max(price),avg(price)
+
+=== 30 CSV
+- `export csv WHAT` prints the records as CSV (the kinds `find` knows): a
+  header line of field names, then a line per record. A value containing a
+  comma, a double quote or a leading or trailing space is put in double
+  quotes, with any double quote inside doubled.
+- `import csv products` and `import csv customers` read CSV from the lines
+  that follow, up to a line that is just `.`. The first line is the header;
+  columns may be in any order; `sku`, `name` and `price` are needed for
+  products and `name` for customers; other known fields are optional and
+  unknown ones are an error for the whole import.
+- Each bad row is reported as `row N: ` and the reason, and skipped; the rest
+  are imported. It ends with `imported N, skipped M`.
+- `import csv products strict` imports nothing if any row is bad.
+- An import is one entry in the audit log.
+--- example
+category add tools Tools
+import csv products
+sku,name,price,category
+WID-1,"Blue widget, large",2.50,
+GAD-7,Gadget,19.99,tools
+bad sku,Thing,1.00,
+SAW,"12"" saw",14,tools
+WID-1,Again,1,
+DEAR,Costly,abc,
+.
+product list
+import csv customers
+name,city
+"Acme Ltd",Leeds
+,York
+"Bolt & Nut",
+.
+import csv products strict
+sku,name,price
+NEW-1,One,1
+NEW-2,Two,-2
+.
+import csv products
+sku,name,colour
+X,Y,red
+.
+export csv products
+export csv customers
+audit list
+
+=== 31 JSON export
+`export json KIND ID` prints one record as JSON, and `export json KIND` all of
+that kind as an array. KIND is `product`, `customer`, `order` or `invoice`.
+
+- Two spaces of indentation per level, one member per line, keys in a fixed,
+  sensible order.
+- Money is a string (`"12.50"`); quantities are numbers; missing values are
+  `null`; yes/no values are `true`/`false`.
+- An order includes its lines as an array of objects, and its totals. An
+  invoice likewise, with what has been paid and credited.
+- Text is escaped as JSON requires.
+- An empty array is `[]`.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme \ Ltd" Leeds
+customer add "Bolt & Nut"
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 100
+order new C001
+order add O0001 WID-1 10
+order add O0001 GAD-7 1
+order confirm O0001 MAIN
+export json order O0001
+export json customer
+export json product GAD-7
+export json invoice
+order ship O0001
+payment receive C001 5
+export json invoice INV-00001
+export json order O0404
+export json widget
+
+=== 32 Document templates
+Documents sent to customers are made from templates.
+
+- `template define NAME` ... `end` stores the lines between as a template.
+- `print invoice ID [using NAME]` and `print order ID [using NAME]` print the
+  document through a template. Without `using`, a built-in template is used
+  (one for invoices, one for orders) that sets the document out neatly:
+  customer, dates, lines and totals.
+- In a template, `{{field}}` is replaced by that field of the document.
+  Fields: for both, `id`, `customer.id`, `customer.name`, `customer.city`,
+  `date`, `subtotal`, `discount`, `net`, `tax`, `total`; for invoices also
+  `order`, `due`, `paid`, `balance`, `status`.
+- `{{#each lines}}` ... `{{/each}}` repeats the lines between once per line,
+  where `sku`, `name`, `qty`, `price` and `amount` are that line's.
+- `{{#if EXPRESSION}}` ... `{{/if}}` keeps its lines only when the expression,
+  over the same fields, is true.
+- A value may be passed through filters: `{{name|upper}}`,
+  `{{total|pad:12}}` (right-aligned in 12 characters), `{{name|left:20}}`.
+- An unknown field or filter is an error when the document is printed.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product set WID-1 taxclass standard
+product add GAD-7 Gadget 19.99
+stock receive MAIN WID-1 100
+stock receive MAIN GAD-7 100
+order new C001
+order add O0001 WID-1 10
+order add O0001 GAD-7 1
+order confirm O0001 MAIN
+order ship O0001
+template define slip
+INVOICE {{id}} for {{customer.name|upper}} ({{customer.city}})
+{{#each lines}}
+  {{sku|left:8}} x{{qty|pad:4}} {{amount|pad:10}}
+{{/each}}
+{{#if tax > 0}}
+  includes tax {{tax}}
+{{/if}}
+{{#if balance == 0}}
+  PAID IN FULL
+{{/if}}
+TOTAL {{total|pad:10}}
+end
+print invoice INV-00001 using slip
+payment receive C001 100
+print invoice INV-00001 using slip
+print invoice INV-00001
+print order O0001
+template define broken
+{{colour}}
+end
+print invoice INV-00001 using broken
+print invoice INV-00001 using nope
+
+=== 33 Packs
+Some products are bought and sold by the case.
+
+- `product set SKU pack N` says a case holds N (1, the default, means it is
+  not sold in cases).
+- Anywhere a quantity of a product is typed, it may be written `3cs` (three
+  cases) or `2cs+5` (two cases and five). Stock is always kept in single
+  units.
+- Wherever a quantity of a product with a pack is shown (order lines, stock,
+  purchase orders, returns), it is shown the same way: `2cs+5`, `3cs`, or
+  just `5` when less than a case.
+- `price break` quantities are in single units as before.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add BOLT-8 "M8 bolt" 0.12
+product add WID-1 "Blue widget" 2.50
+product set BOLT-8 pack 100
+product set BOLT-8 pack 0
+stock receive MAIN BOLT-8 12cs
+stock receive MAIN BOLT-8 250
+stock receive MAIN WID-1 3cs
+stock list
+price break BOLT-8 500 0.10
+order new C001
+order add O0001 BOLT-8 4cs+50
+order add O0001 BOLT-8 1cs
+order add O0001 WID-1 5
+order show O0001
+order confirm O0001 MAIN
+order ship O0001
+stock list
+return create O0001 BOLT-8 1cs+1 unwanted
+return list
+print onhand("MAIN", "BOLT-8")
+
+=== 34 Lots and expiry
+Some stock is perishable.
+
+- `stock receive WH SKU QTY [COST] lot LOT [expires DATE]` receives stock as
+  a named lot. Stock received without a lot is in no lot.
+- When an order is confirmed, stock is reserved from lots that expire
+  soonest first (no-expiry and no-lot stock last), and those are the lots
+  that ship.
+- Stock past its expiry date is not available to orders; it stays on hand
+  until adjusted away with `stock adjust WH SKU -N expired lot LOT`.
+- `stock lots [WH]` is a table: WH, SKU, LOT, EXPIRES, ON HAND, RESERVED.
+- `report expiring DAYS` lists lots expiring within that many days, soonest
+  first, and those already expired.
+- `lot trace LOT` shows where a lot went: a table of ORDER, CUSTOMER, QTY,
+  SHIPPED.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Bolt & Nut" York
+product add MILK "Milk 1l" 0.90
+stock receive MAIN MILK 10 0.50 lot L1 expires 2025-01-10
+stock receive MAIN MILK 10 0.50 lot L2 expires 2025-01-05
+stock receive MAIN MILK 5
+stock lots
+order new C001
+order add O0001 MILK 14
+order confirm O0001 MAIN
+stock lots
+order ship O0001
+date set 2025-01-08
+report expiring 7
+order new C002
+order add O0002 MILK 8
+order confirm O0002 MAIN
+order ship O0002
+lot trace L1
+lot trace L2
+date set 2025-01-20
+stock list
+stock adjust MAIN MILK -3 expired lot L1
+stock lots
+report expiring 0
+
+=== 35 Kits
+A kit is a product made up of other products.
+
+- `kit define SKU COMPONENT:QTY ...` makes an existing product a kit. A kit
+  cannot contain itself, directly or through other kits.
+- A kit holds no stock of its own. What is available is how many complete
+  kits its components could make. `stock list` shows kits after ordinary
+  stock, with ON HAND `-`.
+- Ordering a kit reserves and ships its components. The order line and the
+  invoice show the kit, at the kit's price.
+- A kit's cost is the cost of its components.
+- `kit show SKU` is a table: COMPONENT, NAME, QTY, AVAILABLE, and how many
+  kits can be made. `kit list` lists kits.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+product add BOLT-8 "M8 bolt" 0.12
+product add NUT-8 "M8 nut" 0.05
+product add PACK "Fixing pack" 3.50
+product add CRATE "Crate of packs" 30
+stock receive MAIN BOLT-8 100 0.06
+stock receive MAIN NUT-8 150 0.02
+kit define PACK BOLT-8:10 NUT-8:20
+kit define CRATE PACK:10
+kit define PACK CRATE:1
+kit define BOLT-8 BOLT-8:1
+kit show PACK
+kit list
+stock list
+order new C001
+order add O0001 PACK 5
+order add O0001 CRATE 1
+order confirm O0001 MAIN
+order remove O0001 CRATE
+order new C001
+order add O0002 PACK 5
+order confirm O0002 MAIN
+order ship O0002
+stock list
+order margin O0002
+product show PACK
+
+=== 36 Promotions
+- `promo add NAME buy SKU N get M free` gives M free with every N bought of
+  the same product (buy 10 get 2: an order line of 24 pays for 20).
+- `promo add NAME spend MONEY percent P` takes P percent off an order whose
+  lines come to at least that much.
+- Either may end `from DATE to DATE`; outside those dates it does nothing.
+  The date that counts is the order's.
+- Promotions apply by themselves when an order is priced. A line gets at
+  most one `buy` promotion (the one worth most); an order gets at most one
+  `spend` promotion (the one worth most), and not at all if it has a
+  discount code worth more.
+- `order show` names each promotion applied, after the lines.
+- `promo list` is a table; `promo remove NAME`.
+--- example
+customer add "Acme Ltd" Leeds
+product add WID-1 "Blue widget" 2.50
+product add GAD-7 Gadget 19.99
+promo add dozen buy WID-1 10 get 2 free
+promo add bulk buy WID-1 30 get 9 free
+promo add big spend 100 percent 5
+promo add jan spend 50 percent 3 from 2025-01-01 to 2025-01-31
+promo list
+order new C001
+order add O0001 WID-1 24
+order show O0001
+order add O0001 WID-1 15
+order show O0001
+order add O0001 GAD-7 2
+order show O0001
+order add O0001 GAD-7 3
+order show O0001
+discount add TEN percent 10
+order discount O0001 TEN
+order show O0001
+date set 2025-02-01
+order new C001
+order add O0002 GAD-7 3
+order show O0002
+promo remove dozen
+promo remove dozen
+
+=== 37 Delivery charges
+- `product set SKU weight GRAMS` (default 0).
+- `carrier add CODE NAME`; `carrier rate CODE ZONE UPTO_GRAMS PRICE` gives
+  the price for a parcel up to that weight to that zone.
+- `customer set ID zone ZONE` (default `local`).
+- `order carrier ORDER CODE` chooses a carrier for a draft order. When the
+  order is confirmed, a delivery charge is added: the price of the lightest
+  band that takes the order's weight in the customer's zone. If the carrier
+  has no band heavy enough, the order cannot be confirmed.
+- Delivery is shown after the lines as `delivery (NAME): PRICE`, is taxed at
+  the `standard` class if there is one, and is not discounted.
+- `order quote ORDER` is a table of every carrier that could take it:
+  CARRIER, NAME, WEIGHT, PRICE, cheapest first.
+--- example
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer add "Far Away" Lerwick
+customer set C002 zone islands
+taxclass add standard 20
+product add WID-1 "Blue widget" 2.50
+product add ANVIL Anvil 80
+product set WID-1 weight 150
+product set ANVIL weight 25000
+stock receive MAIN WID-1 100
+stock receive MAIN ANVIL 3
+carrier add POST "Royal Post"
+carrier add VAN "Man with van"
+carrier rate POST local 2000 3.95
+carrier rate POST local 10000 8.50
+carrier rate POST islands 2000 9.95
+carrier rate VAN local 100000 25
+order new C001
+order add O0001 WID-1 20
+order quote O0001
+order carrier O0001 POST
+order confirm O0001 MAIN
+order show O0001
+order new C002
+order add O0002 ANVIL 1
+order quote O0002
+order carrier O0002 POST
+order confirm O0002 MAIN
+order new C001
+order add O0003 ANVIL 1
+order add O0003 WID-1 1
+order carrier O0003 VAN
+order confirm O0003 MAIN
+order ship O0003
+invoice show INV-00001
+
+=== 38 Working days
+- Saturdays and Sundays are not working days. `holiday add DATE NAME` adds
+  another; `holiday list` is a table.
+- An invoice's due date, if it falls on a day that is not a working day,
+  moves to the next working day. This applies to invoices raised from now
+  on.
+- `date advance N working` moves the business date on N working days.
+- `calendar YYYY-MM` prints the month: a title line, a line of day names
+  starting with Monday, and the days in a grid, each in a 3-character
+  column, with holidays and weekends marked by a `*` after the number.
+- In expressions, `workdays("DATE1", "DATE2")` counts working days after the
+  first date up to and including the second.
+--- example
+holiday add 2025-01-01 "New Year"
+holiday add 2025-04-18 "Good Friday"
+holiday add 2025-04-21 "Easter Monday"
+holiday add 2025-13-01 Nope
+holiday list
+calendar 2025-04
+date
+date advance 3 working
+date
+warehouse add MAIN "Main depot"
+customer add "Acme Ltd" Leeds
+customer set C001 terms 14
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 100
+date set 2025-04-04
+order new C001
+order add O0001 WID-1 4
+order confirm O0001 MAIN
+order ship O0001
+invoice list
+print workdays("2025-04-14", "2025-04-25")
+calendar 2025-02
+
+=== 39 Routes
+- `place add CODE NAME` adds a place; `road add A B KM` joins two places
+  (usable both ways).
+- `warehouse set CODE place PLACE` and `customer set ID place PLACE` say
+  where they are.
+- `route FROM TO` (places) prints the shortest way as the places in order
+  and the distance. Of equally short ways, the one through fewest places
+  wins, then the one earliest alphabetically place by place.
+- `order eta ORDER` prints, for a confirmed order, the route from its
+  warehouse to its customer and the delivery date: one working day for every
+  400 km or part, counted from the next working day after today.
+- `place list` and `road list` are tables.
+--- example
+place add LDS Leeds
+place add YRK York
+place add HUL Hull
+place add SHF Sheffield
+place add LIN Lincoln
+place add ABZ Aberdeen
+road add LDS YRK 40
+road add YRK HUL 60
+road add LDS SHF 55
+road add SHF LIN 70
+road add HUL LIN 65
+road add LDS HUL 100
+road add LDS NOPE 5
+route LDS HUL
+route LDS LIN
+route LIN LDS
+route LDS ABZ
+road add YRK ABZ 500
+route SHF ABZ
+warehouse add MAIN "Main depot"
+warehouse set MAIN place SHF
+customer add "Granite Co" Aberdeen
+customer set C001 place ABZ
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 100
+date set 2025-01-03
+order new C001
+order add O0001 WID-1 4
+order eta O0001
+order confirm O0001 MAIN
+order eta O0001
+road list
+
+=== 40 Currencies
+- The books are kept in the base currency, `GBP`. `currency add CODE` adds
+  another; `currency rate CODE RATE [DATE]` says how much base currency one
+  unit is worth from that date on (four decimals; default today).
+- `customer set ID currency CODE`. A customer's orders, invoices and payments
+  are in their currency: product prices are converted when a line is priced,
+  rounded to the nearest cent, halves up. Amounts show the currency code
+  after them when it is not the base currency.
+- The ledger stays in base currency, converting at the rate on the date of
+  each entry. When a payment is worth more or less in base currency than the
+  part of the invoice it pays was, the difference is posted to a new account,
+  7000 Exchange differences.
+- `currency list` is a table: CODE, RATE, SINCE.
+--- example
+warehouse add MAIN "Main depot"
+currency add EUR
+currency rate EUR 0.8500
+currency add GBP
+customer add "Acme Ltd" Leeds
+customer add "Dupont SA" Lyon
+customer set C002 currency EUR
+customer set C002 currency XXX
+product add WID-1 "Blue widget" 2.50
+stock receive MAIN WID-1 100 1.00
+order new C002
+order add O0001 WID-1 20
+order show O0001
+order confirm O0001 MAIN
+order ship O0001
+invoice show INV-00001
+date advance 10
+currency rate EUR 0.9000
+payment receive C002 30
+date advance 10
+currency rate EUR 0.8000
+payment receive C002 28.80
+customer balance C002
+currency list
+ledger journal
+ledger trial
