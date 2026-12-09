@@ -317,6 +317,23 @@ impl<'a> Pr<'a> {
         }
     }
 
+    /// The right-hand side of a statement. A list too long for one line is
+    /// written one item to a line, so that a table of data can be read, and
+    /// changed a line at a time.
+    fn rhs(&self, e: &Expr, pad: &str, before: usize) -> String {
+        let flat = self.expr(e, 1);
+        let EK::ListLit(items) = &e.kind else { return flat };
+        if self.py || items.len() < 2 || pad.len() + before + flat.len() <= 100 {
+            return flat;
+        }
+        let mut out = String::from("[\n");
+        for item in items {
+            out.push_str(&format!("{pad}  {},\n", self.expr(item, 1)));
+        }
+        out.push_str(&format!("{pad}]"));
+        out
+    }
+
     fn block(&self, body: &[Stmt], ind: usize, out: &mut String) {
         let pad = if self.py { "    " } else { "  " }.repeat(ind);
         if self.py && body.is_empty() {
@@ -332,7 +349,7 @@ impl<'a> Pr<'a> {
         let (open, close) = if py { (":", String::new()) } else { (" {", format!("{pad}}}\n")) };
         match &s.kind {
             SK::Let { name, mutable, ty, init, .. } => {
-                let v = self.expr(init, 1);
+                let v = self.rhs(init, &pad, name.len() + 12);
                 if py {
                     out.push_str(&format!("{pad}{name} = {v}\n"));
                 } else {
@@ -341,7 +358,10 @@ impl<'a> Pr<'a> {
                     out.push_str(&format!("{pad}{kw} {name}{t} = {v}\n"));
                 }
             }
-            SK::Assign(t, v) => out.push_str(&format!("{pad}{} = {}\n", self.expr(t, 1), self.expr(v, 1))),
+            SK::Assign(t, v) => {
+                let t = self.expr(t, 1);
+                out.push_str(&format!("{pad}{t} = {}\n", self.rhs(v, &pad, t.len() + 3)));
+            }
             SK::If(..) => {
                 let mut cur = s;
                 let mut first = true;
@@ -426,7 +446,7 @@ impl<'a> Pr<'a> {
                 self.block(body, ind + 1, out);
                 out.push_str(&close);
             }
-            SK::Return(Some(v)) => out.push_str(&format!("{pad}return {}\n", self.expr(v, 1))),
+            SK::Return(Some(v)) => out.push_str(&format!("{pad}return {}\n", self.rhs(v, &pad, 7))),
             SK::Return(None) => out.push_str(&format!("{pad}return\n")),
             SK::Break => out.push_str(&format!("{pad}break\n")),
             SK::Continue => out.push_str(&format!("{pad}continue\n")),

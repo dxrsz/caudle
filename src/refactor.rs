@@ -328,3 +328,16 @@ pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>
     }
     Ok((text, makers, literals))
 }
+
+/// How many times a definition writes `target { ... }`.
+pub fn makes(item: &Item, target: &str) -> usize {
+    let mut item = item.clone();
+    let (ItemKind::Fn(f) | ItemKind::Test(f)) = &mut item.kind else { return 0 };
+    let mut n = 0;
+    each_expr(&mut f.body, &mut |e| {
+        if matches!(&e.kind, EK::StructLit(name, _) if name == target) {
+            n += 1;
+        }
+    });
+    n
+}

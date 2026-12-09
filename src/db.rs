@@ -405,9 +405,26 @@ impl Db {
 
     /// Adds or replaces definitions. All or nothing.
     pub fn put(&mut self, text: &str) -> R<Vec<String>> {
-        let items = parse_items(text).map_err(|e| format!("syntax error, {e}\nnothing was changed"))?;
+        let mut items = parse_items(text).map_err(|e| format!("syntax error, {e}\nnothing was changed"))?;
         if items.is_empty() {
             return Err("no definitions found in the input".into());
+        }
+        // Names as written are relative to the definition's scope. From here
+        // on every name is the full path, which is what the checker, the
+        // stored form and every other command work with. This comes first:
+        // whether an interface has changed is a question about full names.
+        let mut all: std::collections::HashSet<String> = self.names.keys().cloned().collect();
+        all.extend(items.iter().map(|i| i.name.clone()));
+        for item in items.iter_mut() {
+            let scope = scope_of(&item.name).to_string();
+            let locals = locals_of(item);
+            let resolve = |n: &str| {
+                if locals.iter().any(|l| l == n) {
+                    return None;
+                }
+                lookup(&all, &scope, n).filter(|full| full != n)
+            };
+            map_names(item, &resolve, false, None);
         }
         let total = self.defs.len();
         let mut next = self.defs.keys().next_back().map_or(0, |m| m + 1);
@@ -439,22 +456,6 @@ impl Db {
                     next += 1;
                 }
             }
-        }
-        // Names as written are relative to the definition's scope. From here
-        // on every name is the full path, which is what the checker, the
-        // stored form and every other command work with.
-        let all: std::collections::HashSet<String> = self.names.keys().cloned().collect();
-        for (id, _) in &submitted {
-            let item = &mut self.defs.get_mut(id).unwrap().item;
-            let scope = scope_of(&item.name).to_string();
-            let locals = locals_of(item);
-            let resolve = |n: &str| {
-                if locals.iter().any(|l| l == n) {
-                    return None;
-                }
-                lookup(&all, &scope, n).filter(|full| full != n)
-            };
-            map_names(item, &resolve, false, None);
         }
         let mut todo: BTreeSet<usize> = submitted.iter().map(|s| s.0).collect();
         let mut rechecked = BTreeSet::new();

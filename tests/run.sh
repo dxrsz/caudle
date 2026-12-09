@@ -292,6 +292,18 @@ sleep 1; rr warm > /dev/null 2>&1
 i=0; while [ $i -lt 60 ] && [ ! -f "$W/piped" ]; do sleep 1; i=$((i + 1)); done
 [ -f "$W/piped" ]; reg $? "show piped into put never deadlocks"
 
+# Found by developers working in a large program.
+ID="$W/iface.db"; it() { "$T" --db "$ID" "$@"; }
+printf 'struct s::K { a: int }\nfn s::mk(n: int) -> K {\n  print("making " + str(n))\n  return K { a: n }\n}\nfn s::user() -> int {\n  return mk(1).a\n}\ntest s::made { expect mk(5).a == 6 }\n' | it put > "$W/o"
+grep -q 'left:  5' "$W/o" && [ "$(grep -c 'making 5' "$W/o")" = 1 ] && grep -q 'printed before failing' "$W/o"; reg $? "a failing test shows what it printed, apart from why it failed, with each side evaluated once"
+printf 'fn s::mk(n: int) -> K {\n  print("making " + str(n))\n  return K { a: n + 1 }\n}\n' | it put > "$W/o"; grep -q 'interface unchanged' "$W/o" && ! grep -q rechecked "$W/o"; reg $? "a body edit in a scope is not taken for an interface change"
+it show s::mk | it put > "$W/o"; grep -q 'same as stored' "$W/o" && ! grep -q 'rechecked\|rerun' "$W/o"; reg $? "putting back what show printed rechecks and reruns nothing"
+it test --list | grep -q '^pass    s::made$'; reg $? "test --list says where each test stands"
+it find --makes s::K | grep -q '3 | return K { a: n + 1 }'; reg $? "find --makes lists where a struct is constructed"
+it replace '  return K { a: n + 1 }' '  let m = n + 1
+  return K { a: m }' --dry-run > "$W/o"; grep -q '+ let m = n + 1' "$W/o" && grep -q '+ return K { a: m }' "$W/o"; reg $? "replace shows every line that goes and comes"
+printf 'fn table() -> list[(text, int)] {\n  return [("alpha alpha alpha alpha alpha", 1), ("beta beta beta beta beta beta", 2), ("gamma gamma gamma gamma gamma", 3)]\n}\n' | it put > /dev/null && [ "$(it show table | wc -l | tr -d ' ')" = 7 ] && it show table | it put | grep -q 'same as stored'; reg $? "a long list is shown one item to a line and reads back"
+
 # Small things a developer trips on.
 UD="$W/ux.db"; ux() { "$T" --db "$UD" "$@"; }
 printf 'struct Doc { text: text, list: list[int] }\nfn first(d: Doc) -> int {\n  let map = {"a": 1}\n  let text = d.text\n  return d.list[0] + map["a"] + len(text)\n}\nfn main() {\n  print(first(Doc { text: "ab", list: [5] }))\n}\n' | ux put > /dev/null && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "text, list and map can be the names of variables and fields"

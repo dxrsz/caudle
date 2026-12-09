@@ -37,7 +37,7 @@ read
                       the scopes as a tree with each definition's signature;
                       a large database shows its scopes only, to descend into
   find [--in SCOPE] [--name PATTERN] [--sig TEXT] [--text TEXT]
-       [--uses NAME] [--reaches NAME]
+       [--uses NAME] [--reaches NAME] [--makes STRUCT]
                       definitions by name (`*` matches anything), by text in
                       the signature or the body, by what they use directly, or
                       by what they reach through any chain of uses
@@ -67,6 +67,7 @@ run
                       rewritten after every put, rm and mv; an interpreted page
                       loads it and picks up changes (--remove FILE; no
                       arguments lists them)
+  test --list         every test: pass, FAIL or pending
   test [NAME|SCOPE...] [--all]
                       run the tests whose results could have changed since
                       they last ran (every write does this too, for up to a
@@ -403,6 +404,7 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
     };
     let mut cover = vec![0u8; slots];
     let mut out = Vec::new();
+    let printed_path = db.dir.join("cache").join(format!("test-output-{}", std::process::id()));
     // Getting ready (the first time, building the runtime) is not the tests' time.
     let start = Instant::now();
     unsafe {
@@ -421,15 +423,20 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
                 return Err("cannot run tests: no pipes".into());
             }
             native::flush_c_stdout();
+            // Made here, empty, and handed to the test as its standard output.
+            let printed_file = std::fs::File::create(&printed_path).ok();
             let pid = fork();
             if pid < 0 {
                 return Err("cannot run tests: fork failed".into());
             }
             if pid == 0 {
                 // The test. What it prints, and any fault, go to the parent.
+                // What the test prints is kept apart from why it failed.
                 close(text[0]);
                 close(seen[0]);
-                dup2(text[1], 1);
+                if let Some(file) = &printed_file {
+                    dup2(std::os::fd::AsRawFd::as_raw_fd(file), 1);
+                }
                 dup2(text[1], 2);
                 close(text[1]);
                 close(0);
@@ -463,11 +470,24 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
             } else if !pass && msg.is_empty() {
                 msg = "stopped without saying why".into();
             }
+            if !pass {
+                // The last of what it printed, after the reason.
+                let said = std::fs::read_to_string(&printed_path).unwrap_or_default();
+                let lines: Vec<&str> = said.lines().collect();
+                if !lines.is_empty() {
+                    let from = lines.len().saturating_sub(5);
+                    msg.push_str(&format!("\nprinted before failing{}:", if from > 0 { " (last 5 lines)" } else { "" }));
+                    for l in &lines[from..] {
+                        msg.push_str(&format!("\n  {}", clip(l)));
+                    }
+                }
+            }
             let executed = if pass { called.iter().enumerate().filter(|(_, b)| **b != 0).map(|(i, _)| i).collect() } else { Vec::new() };
             out.push((*t, pass, began.elapsed().as_millis() as u64, msg, executed));
         }
         interp::MACHINE = std::ptr::null();
     }
+    let _ = std::fs::remove_file(&printed_path);
     Ok(out)
 }
 
@@ -527,7 +547,7 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
         let again = if ran_ids.contains(id) { "FAIL" } else { "still failing" };
         let mut lines = r.msg.lines();
         println!("  {again} {}: {}", db.defs[id].item.name, lines.next().unwrap_or("").trim_start_matches("fault: "));
-        for l in lines.take(6) {
+        for l in lines.take(12) {
             println!("    {}", l.trim_end());
         }
     }
@@ -803,13 +823,28 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
             continue;
         }
         defs += 1;
-        for l in shown.lines().filter(|l| l.contains(old.as_str())) {
-            lines += 1;
-            if sample.len() < 5 {
-                sample.push(format!("  {}:\n    - {}\n    + {}", item.name, l.trim(), l.trim().replace(old.as_str(), new)));
+        // What goes and what comes, as whole lines: the text may span
+        // several, in either direction.
+        let after = shown.replace(old.as_str(), new);
+        let (a, b): (Vec<&str>, Vec<&str>) = (shown.lines().collect(), after.lines().collect());
+        let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+        let (gone, come) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+        lines += gone.len().max(come.len());
+        if sample.len() < 5 {
+            let mut s = format!("  {}:", item.name);
+            for l in gone.iter().take(6) {
+                s.push_str(&format!("\n    - {}", clip(l.trim())));
             }
+            for l in come.iter().take(6) {
+                s.push_str(&format!("\n    + {}", clip(l.trim())));
+            }
+            if gone.len() > 6 || come.len() > 6 {
+                s.push_str("\n    ...");
+            }
+            sample.push(s);
         }
-        text.push_str(&shown.replace(old.as_str(), new));
+        text.push_str(&after);
         text.push('\n');
     }
     if defs == 0 {
@@ -820,8 +855,8 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
     for s in &sample {
         println!("{s}");
     }
-    if lines > sample.len() {
-        println!("  ... and {} more line(s)", lines - sample.len());
+    if defs > sample.len() {
+        println!("  ... and {} more definition(s)", defs - sample.len());
     }
     if dry {
         println!("dry run: nothing was changed");
@@ -832,11 +867,22 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
     Ok(())
 }
 
+/// A line cut to a length that can be read: definitions that hold tables of
+/// data can have lines of thousands of characters.
+fn clip(line: &str) -> String {
+    if line.chars().count() <= 160 {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(150).collect();
+    format!("{cut} ... ({} characters)", line.chars().count())
+}
+
 /// `tern find`: definitions by name, signature, body text or what they use.
 fn find(db: &mut Db, rest: &[String]) -> R<()> {
-    const USAGE: &str = "usage: tern find [--in SCOPE] [--name PATTERN] [--sig TEXT] [--text TEXT] [--uses NAME] [--reaches NAME]";
+    const USAGE: &str = "usage: tern find [--in SCOPE] [--name PATTERN] [--sig TEXT] [--text TEXT] [--uses NAME] [--reaches NAME] [--makes STRUCT]";
     let mut scope = String::new();
     let (mut name, mut sig, mut text, mut uses, mut reaches) = (None, None, None, None, None);
+    let mut makes: Option<String> = None;
     let mut i = 0;
     while i < rest.len() {
         let value = rest.get(i + 1).ok_or(USAGE)?.clone();
@@ -847,14 +893,27 @@ fn find(db: &mut Db, rest: &[String]) -> R<()> {
             "--text" => text = Some(value),
             "--uses" => uses = Some(value),
             "--reaches" => reaches = Some(value),
+            "--makes" => makes = Some(value),
             _ => return Err(USAGE.into()),
         }
         i += 2;
     }
-    if name.is_none() && sig.is_none() && text.is_none() && uses.is_none() && reaches.is_none() {
+    if name.is_none() && sig.is_none() && text.is_none() && uses.is_none() && reaches.is_none() && makes.is_none() {
         return Err(USAGE.into());
     }
     let mut names = db.in_scope(&scope);
+    // `--makes Order`: where an `Order { ... }` is written. Shown as text
+    // lines, so it becomes a search for the struct's name before a brace.
+    if let Some(target) = &makes {
+        let ItemKind::Struct(_) = &db.get(target)?.item.kind else { return Err(format!("`{target}` is not a struct")) };
+        names.retain(|n| db.defs[&db.names[n]].deps.contains(target));
+        let ids: Vec<usize> = names.iter().map(|n| db.names[n]).collect();
+        db.load(&ids)?;
+        names.retain(|n| refactor::makes(&db.defs[&db.names[n]].item, target) > 0);
+        if text.is_none() {
+            text = Some(format!("{} {{", syntax::leaf(target)));
+        }
+    }
     if let Some(pattern) = &name {
         names.retain(|n| glob(pattern, n) || glob(pattern, syntax::leaf(n)));
     }
@@ -894,7 +953,11 @@ fn find(db: &mut Db, rest: &[String]) -> R<()> {
                 count += 1;
                 println!("{}", print::stored().sig(&db.defs[&id].item));
                 for (line, src) in hits {
-                    println!("    {} | {}", line + 1, src.trim());
+                    // For `--makes`, the signature line names the type but makes nothing.
+                    if makes.is_some() && line == db.defs[&id].item.doc.len() {
+                        continue;
+                    }
+                    println!("    {} | {}", line + 1, clip(src.trim()));
                 }
             }
         }
@@ -1086,6 +1149,30 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "index" => index(db, rest)?,
+        "test" if has("--list") => {
+            // Every test and where it stands, without running anything.
+            let recs = tests::load(&db.dir);
+            let mut rows: Vec<(String, &str)> = db
+                .defs
+                .values()
+                .filter(|d| matches!(d.item.kind, ItemKind::Test(_)))
+                .map(|d| {
+                    let state = match recs.get(&d.id).and_then(|rs| rs.iter().find(|r| tests::current(db, d.id, r))) {
+                        Some(r) if r.pass => "pass",
+                        Some(_) => "FAIL",
+                        None => "pending",
+                    };
+                    (d.item.name.clone(), state)
+                })
+                .collect();
+            rows.sort();
+            for (name, state) in &rows {
+                println!("{state:8}{name}");
+            }
+            if rows.is_empty() {
+                println!("no tests; a test is written `test name {{ expect ... }}`");
+            }
+        }
         "test" => {
             let all = has("--all");
             let names: Vec<String> = rest.iter().filter(|a| *a != "--all").cloned().collect();

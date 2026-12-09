@@ -51,6 +51,21 @@ pub struct Machine<'a> {
 /// The machine running, for calls that come back in from C.
 pub static mut MACHINE: *const Machine<'static> = std::ptr::null();
 /// The function `sort_by` is currently ordering with.
+/// A value as text, for a failed `expect`: numbers, true/false and text.
+fn render(v: i64, ty: &Ty) -> Option<String> {
+    Some(match ty {
+        Ty::Int => v.to_string(),
+        Ty::Bool => (v != 0).to_string(),
+        Ty::Float => format!("{:?}", f64::from_bits(v as u64)),
+        Ty::Text => unsafe {
+            let len = *(v as *const i64) as usize;
+            let bytes = std::slice::from_raw_parts((v as *const u8).add(8), len);
+            format!("{:?}", String::from_utf8_lossy(bytes))
+        },
+        _ => return None,
+    })
+}
+
 /// At statement level: if an `expr?` in what was just evaluated met an
 /// error, return it from the function now.
 macro_rules! stop {
@@ -207,22 +222,6 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// A value as text, for a failed `expect`: numbers, true/false and text.
-    fn render(&self, e: &Expr, f: &mut [i64]) -> Option<String> {
-        let v = self.eval(e, f);
-        Some(match &e.ty {
-            Ty::Int => v.to_string(),
-            Ty::Bool => (v != 0).to_string(),
-            Ty::Float => format!("{}", f64::from_bits(v as u64)),
-            Ty::Text => unsafe {
-                let len = *(v as *const i64) as usize;
-                let bytes = std::slice::from_raw_parts((v as *const u8).add(8), len);
-                format!("{:?}", String::from_utf8_lossy(bytes))
-            },
-            _ => return None,
-        })
-    }
-
     fn rt(&self, i: usize, args: &[i64]) -> i64 {
         unsafe { call_ptr(self.rt[i], args) }
     }
@@ -281,22 +280,38 @@ impl<'a> Machine<'a> {
                     }
                 }
                 SK::Expect(c) => {
-                    let held = self.eval(c, f);
-                    stop!(self);
-                    if held == 0 {
-                        // Say what the two sides were, where that can be shown.
+                    // A comparison has its two sides evaluated once each and
+                    // kept, so that a failure can say what they were.
+                    let cmp = |op: &Op| matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge);
+                    let (held, sides) = match &c.kind {
+                        EK::Bin(op, l, r) if cmp(op) => {
+                            let (a, b) = (self.eval(l, f), self.eval(r, f));
+                            stop!(self);
+                            let held = match op {
+                                Op::Eq => a == b,
+                                Op::Ne => a != b,
+                                Op::Lt => a < b,
+                                Op::Le => a <= b,
+                                Op::Gt => a > b,
+                                _ => a >= b,
+                            };
+                            (held, Some(((a, &l.ty), (b, &r.ty))))
+                        }
+                        EK::Call(_, args, Callee::Rt(i)) if args.len() == 2 && *i != self.sort_by => {
+                            let (a, b) = (self.eval(&args[0], f), self.eval(&args[1], f));
+                            stop!(self);
+                            (self.rt(*i, &[a, b]) != 0, Some(((a, &args[0].ty), (b, &args[1].ty))))
+                        }
+                        _ => {
+                            let v = self.eval(c, f);
+                            stop!(self);
+                            (v != 0, None)
+                        }
+                    };
+                    if !held {
                         let mut msg = format!("expect failed: {}", crate::print::short().expr(c, 1));
-                        let sides = match &c.kind {
-                            EK::Bin(_, l, r) => Some((&**l, &**r)),
-                            EK::Call(_, args, _) if args.len() == 2 => Some((&args[0], &args[1])),
-                            EK::Not(inner) => match &inner.kind {
-                                EK::Call(_, args, _) if args.len() == 2 => Some((&args[0], &args[1])),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        if let Some((l, r)) = sides {
-                            if let (Some(a), Some(b)) = (self.render(l, f), self.render(r, f)) {
+                        if let Some(((a, ta), (b, tb))) = sides {
+                            if let (Some(a), Some(b)) = (render(a, ta), render(b, tb)) {
                                 msg.push_str(&format!("\n  left:  {a}\n  right: {b}"));
                             }
                         }
