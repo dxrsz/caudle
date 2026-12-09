@@ -1166,6 +1166,32 @@ API int64_t tr_pad_left(int64_t tw, int64_t width, int64_t fw) {
   return (int64_t)o;
 }
 
+API int64_t tr_pad_right(int64_t tw, int64_t width, int64_t fw) {
+  tr_text *t = (tr_text *)tw, *f = (tr_text *)fw;
+  if (f->len != 1) tr_die("pad_right: the fill must be one byte");
+  if (t->len >= width) return tw;
+  tr_text *o = tr_mem_bytes(sizeof(tr_text) + (size_t)width);
+  o->len = width;
+  memcpy(o->d, t->d, (size_t)t->len);
+  memset(o->d + t->len, f->d[0], (size_t)(width - t->len));
+  return (int64_t)o;
+}
+
+/* Everything left on standard input, byte for byte. */
+API int64_t tr_read_all(void) {
+  size_t cap = 4096, len = 0;
+  char *buf = tr_mem_bytes(cap);
+  int c;
+  while ((c = getchar()) != EOF) {
+    if (len == cap) {
+      cap *= 2;
+      buf = tr_grow(buf, cap);
+    }
+    buf[len++] = (char)c;
+  }
+  return tr_text_new((int64_t)buf, (int64_t)len);
+}
+
 /* The longest runs of ASCII letters. */
 API int64_t tr_words(int64_t tw) {
   tr_text *t = (tr_text *)tw;

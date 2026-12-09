@@ -257,12 +257,12 @@ test off_the_end {
 test wrong { expect label(Order { qty: 200, price: 1 }) == "bulk" }
 XEOF
 xt put "$W/tests.tn" > "$W/o"; grep -q 'tests: 0 unaffected, 5 rerun in .* ms: 3 pass, 2 FAIL' "$W/o" && grep -q 'FAIL off_the_end: list index 5 is out of range' "$W/o" && grep -q 'left:  "bulk 200"' "$W/o"; reg $? "a write runs new tests and reports failures with both sides of the comparison"
-printf 'fn total(o: Order) -> int {\n  return o.qty * o.price + 0\n}\n' | xt put | grep -q 'tests: 4 unaffected, 1 rerun in .* ms: 1 pass'; reg $? "a change reruns only the test that ran the changed function"
-printf 'fn label(o: Order) -> text {\n  if o.qty > 100 { return "bulk" }\n  return "x" + str(o.qty)\n}\n' | xt put > "$W/o"; grep -q 'tests: 3 unaffected, 2 rerun in .* ms: 2 pass' "$W/o" && grep -q 'still failing off_the_end' "$W/o"; reg $? "a fix turns a failing test green and names what still fails"
-printf 'fn main() {\n  print(fee(200))\n}\n' | xt put | grep -q 'tests: 5 unaffected$'; reg $? "a change nothing tests reruns nothing"
+printf 'fn total(o: Order) -> int {\n  return o.qty * o.price + 0\n}\n' | xt put | grep -q 'tests: 4 unaffected.*, 1 rerun in .* ms: 1 pass'; reg $? "a change reruns only the test that ran the changed function"
+printf 'fn label(o: Order) -> text {\n  if o.qty > 100 { return "bulk" }\n  return "x" + str(o.qty)\n}\n' | xt put > "$W/o"; grep -q 'tests: 3 unaffected.*, 2 rerun in .* ms: 2 pass' "$W/o" && grep -q 'still failing off_the_end' "$W/o"; reg $? "a fix turns a failing test green and names what still fails"
+printf 'fn main() {\n  print(fee(200))\n}\n' | xt put | grep -q 'tests: 5 unaffected'; reg $? "a change nothing tests reruns nothing"
 printf 'context rounding: int = 1\n' | xt put | grep -q '2 rerun in .* ms: 0 pass, 2 FAIL'; reg $? "changing a context reruns the tests that read it"
 printf 'context rounding: int = 0\n' | xt put > /dev/null; xt mv percent pct | grep -q 'tests: 5 unaffected'; reg $? "a rename reruns nothing"
-xt show total > "$W/total.tn"; printf 'fn total(o: Order) -> int {\n  return o.qty * o.price * 1\n}\n' | xt put | grep -q '1 rerun' && xt put "$W/total.tn" | grep -q 'tests: 5 unaffected$'; reg $? "putting a change back finds the earlier results and runs nothing"
+xt show total > "$W/total.tn"; printf 'fn total(o: Order) -> int {\n  return o.qty * o.price * 1\n}\n' | xt put | grep -q '1 rerun' && xt put "$W/total.tn" | grep -q 'tests: 5 unaffected'; reg $? "putting a change back finds the earlier results and runs nothing"
 xt test > "$W/o" 2>&1; [ $? = 1 ] && grep -q 'tests are failing' "$W/o"; reg $? "tern test exits non-zero while a test fails"
 xt test --all 2>&1 | grep -q '0 unaffected, 5 rerun'; reg $? "tern test --all reruns everything"
 printf 'fn f() -> int {\n  expect 1 == 1\n  return 1\n}\n' | xt put 2>&1 | grep -q 'belongs in a test'; reg $? "expect outside a test is refused"
@@ -304,6 +304,20 @@ it replace '  return K { a: n + 1 }' '  let m = n + 1
   return K { a: m }' --dry-run > "$W/o"; grep -q '+ let m = n + 1' "$W/o" && grep -q '+ return K { a: m }' "$W/o"; reg $? "replace shows every line that goes and comes"
 printf 'fn table() -> list[(text, int)] {\n  return [("alpha alpha alpha alpha alpha", 1), ("beta beta beta beta beta beta", 2), ("gamma gamma gamma gamma gamma", 3)]\n}\n' | it put > /dev/null && [ "$(it show table | wc -l | tr -d ' ')" = 7 ] && it show table | it put | grep -q 'same as stored'; reg $? "a long list is shown one item to a line and reads back"
 
+# Habits from other languages, and what the second round of developers hit.
+HD="$W/habits.db"; hb() { "$T" --db "$HD" "$@"; }
+printf 'fn half(n: int) -> int {\n  return n // 2\n}\n' | hb put 2>&1 | grep -q 'whole-number division is written'; reg $? "a Python floor division is not silently taken for a comment"
+printf 'fn half(n: int) -> int {\n  return n / 2 // rounds down\n}\n' | hb put > /dev/null 2>&1; reg $? "a real trailing comment is still accepted"
+printf 'fn last(xs: list[int]) -> int {\n  return xs[-1]\n}\n' | hb put 2>&1 | grep -q 'cannot be negative'; reg $? "a negative literal index is refused when written"
+printf 'fn f(a: bool, b: bool) -> bool {\n  return a and not b\n}\n' | hb put 2>&1 | grep -q '`and` is written `&&`'; reg $? "and/or/not are explained"
+printf 'fn f(t: text) -> list[text] {\n  return t.split(" ")\n}\n' | hb put 2>&1 | grep -q 'values have no methods'; reg $? "a method call is explained"
+printf 'fn num(t: text) -> result[int] {\n  if !is_digits(t) { return err("not a number: " + t) }\n  return ok(parse_int(t))\n}\nscope lex\nfn a() -> text {\n  return pad_right("ab", 5, ".") + "\\x01\\0|"\n}\nfn b() -> int {\n  return 1\n}\ntest lex::good { expect num("12")? == 12 }\ntest bad { expect num("x")? == 12 }\nscope\nfn main() {\n  print(lex::a())\n  print(len(read_all()))\n}\n' | hb put > "$W/o" 2>&1
+grep -q 'FAIL lex::bad: `?` met an error: not a number: x' "$W/o" && grep -q 'reran: lex::bad, lex::good' "$W/o"; reg $? "? in a test fails the test with the error, and the tests rerun are named"
+[ "$(printf 'ab\r\ncd' | hb run --interp --no-warm | od -c | head -1 | tr -s ' ')" = "0000000 a b . . . 001 \\0 | \\n 6 \\n " ] && hb show lex::a | hb put | grep -q 'same as stored'; reg $? "read_all keeps every byte; pad_right and the new escapes work and read back"
+hb mv lex::a lex::b util:: | grep -q 'moved 2 definition(s) into `util`' && hb mv util::a util::render | grep -q '1 definition(s) that use it'; reg $? "several definitions move into a scope at once, and a rename says how many users it has"
+hb test --help | grep -q 'every test: pass, FAIL or pending'; reg $? "a command explains itself with --help"
+( mkdir "$W/nodb" && cd "$W/nodb" && "$T" --version > /dev/null 2>&1; [ -z "$(ls)" ] ); reg $? "an unknown command creates nothing"
+
 # Small things a developer trips on.
 UD="$W/ux.db"; ux() { "$T" --db "$UD" "$@"; }
 printf 'struct Doc { text: text, list: list[int] }\nfn first(d: Doc) -> int {\n  let map = {"a": 1}\n  let text = d.text\n  return d.list[0] + map["a"] + len(text)\n}\nfn main() {\n  print(first(Doc { text: "ab", list: [5] }))\n}\n' | ux put > /dev/null && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "text, list and map can be the names of variables and fields"
@@ -324,7 +338,7 @@ t run --mix 2 > "$W/o" 2>&1; grep -q 'does not take' "$W/o"; reg $? "an unknown 
 D="$W/ids.db"; t put tests/orderbook.tn > /dev/null
 order=$(grep -l '^struct Order' "$D"/defs/*.tn); before=$(cat $(ls "$D"/defs/*.tn | grep -v "$order") | cksum)
 t mv Order RestingOrder > "$W/o"; after=$(cat $(ls "$D"/defs/*.tn | grep -v "$order") | cksum)
-[ "$before" = "$after" ] && grep -q 'rewrote 1 stored definition' "$W/o" && t show place | grep -q 'RestingOrder' && t check > /dev/null
+[ "$before" = "$after" ] && grep -q 'one file was rewritten' "$W/o" && t show place | grep -q 'RestingOrder' && t check > /dev/null
 reg $? "a rename rewrites only the renamed definition"
 rm "$D/index"; t check > /dev/null 2>&1 && t run --interp --no-warm < tests/orderbook/t3_small.in | cmp -s - tests/orderbook/t3_small.out
 reg $? "the index is rebuilt from files that refer by id"

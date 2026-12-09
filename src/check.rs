@@ -118,6 +118,8 @@ pub const RT: &[(&str, usize)] = &[
     ("big_abs", 1),
     ("big_pow", 2),
     ("is_ok", 1),
+    ("pad_right", 3),
+    ("read_all", 0),
     // For the interpreter and the Rust glue; no source spelling reaches them.
     ("free", 1),
     ("gc_pin", 1),
@@ -493,7 +495,8 @@ impl<'a> Ck<'a> {
         let Ty::Result(t) = inner.ty.clone() else {
             return e(line, format!("`?` needs a result[...], found {}", inner.ty));
         };
-        if !matches!(self.ret, Ty::Result(_)) {
+        // In a test, `?` on an error fails the test with that error.
+        if !matches!(self.ret, Ty::Result(_)) && !self.in_test {
             return e(line, "`?` returns the error from this function, so the function must itself return a result[...]".into());
         }
         x.ty = *t;
@@ -864,6 +867,15 @@ impl<'a> Ck<'a> {
             match l.ty.clone() {
                 Ty::List(t) => {
                     self.want(i, &Ty::Int, "a list index")?;
+                    // Positions count from 0 and never from the end.
+                    let negative = match &i.kind {
+                        EK::Int(n) => *n < 0,
+                        EK::Neg(v) => matches!(v.kind, EK::Int(n) if n > 0),
+                        _ => false,
+                    };
+                    if negative {
+                        return e(line, "a list index cannot be negative; the last item of `xs` is `xs[len(xs) - 1]`".into());
+                    }
                     x.ty = *t;
                 }
                 Ty::Map(k, v) => {
@@ -1212,6 +1224,8 @@ impl<'a> Ck<'a> {
             ("heap_push", [List(t), Int]) if **t == Int => ("heap_push", Unit),
             ("heap_pop", [List(t)]) if **t == Int => ("heap_pop", Int),
             ("pad_left", [Text, Int, Text]) => ("pad_left", Text),
+            ("pad_right", [Text, Int, Text]) => ("pad_right", Text),
+            ("read_all", []) => ("read_all", Text),
             ("words", [Text]) => ("words", List(Box::new(Text))),
             ("is_digits", [Text]) => ("is_digits", Bool),
             ("is_digit", [Int]) => ("is_digit", Bool),
@@ -1284,6 +1298,8 @@ fn usage(name: &str) -> &'static str {
         "heap_push" => "heap_push(list[int], int)",
         "heap_pop" => "heap_pop(list[int]) -> int",
         "pad_left" => "pad_left(text, width, fill text) -> text",
+        "pad_right" => "pad_right(text, width, fill text) -> text",
+        "read_all" => "read_all() -> text",
         "words" => "words(text) -> list[text]",
         "is_digit" | "is_alpha" | "is_space" => "(int) -> bool, for one byte such as ord(t, i)",
         "join" => "join(list[text], separator text) -> text",

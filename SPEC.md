@@ -18,15 +18,15 @@ directory is `$TERN_DB`, or `./tern.db`.
 | `tern show NAME...` | The text of definitions, ready to edit and `put` back. A scope's name (`money` or `money::`) shows everything in it; `--all` shows everything. |
 | `tern put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). |
 | `tern rm NAME...` | Remove definitions (`SCOPE::` for a whole scope). Refused while anything else uses them. |
-| `tern mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `tern mv OLD:: NEW::` moves a whole scope. |
+| `tern mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `tern mv NAME... SCOPE::` moves several into a scope, keeping their names; `tern mv OLD:: NEW::` moves a whole scope. |
 | `tern add-param 'NAME: TYPE' FN...` | Give functions a new last parameter and make every caller supply it, through as many levels of callers as it takes. See "Changing many definitions at once". |
 | `tern add-field STRUCT 'NAME: TYPE' --default EXPR` | Give a struct a new last field and set it to the default everywhere one is made (`Struct { ... }`), as one checked write. `--dry-run` to look first. |
 | `tern replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. |
-| `tern test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test. |
+| `tern test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test; `--list` says where each stands. |
 | `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
 | `tern run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
 
-Other commands exist (`view`, `check`, `status`, `warm`, `build -o FILE`,
+`tern COMMAND --help` prints that command's options. Other commands exist (`view`, `check`, `status`, `warm`, `build -o FILE`,
 `reindex`; see `tern help`) but are not needed to write programs.
 
 Rules for `put`:
@@ -127,6 +127,10 @@ test money::percent_rounds_down {
   `tern run` runs or `tern build` builds. `tern find --reaches NAME` lists
   the tests that cover a definition.
 - `expect` is only for tests. In a function, use `if` and `fault`.
+- In a test, `?` on a result that is an error fails the test with that
+  error: `expect parse("B12")?.row == 12`.
+- A test is named like any definition: under a `scope cell` line,
+  `test parses { ... }` is `cell::parses`.
 
 ### Contexts
 
@@ -510,7 +514,7 @@ continue
 
 ## Expressions
 
-- Literals: `42`, `true`, `false`, `"text"` with escapes `\n \r \t \" \\`, and
+- Literals: `42`, `true`, `false`, `"text"` with escapes `\n \r \t \" \\ \0` and `\x1f` (two hex digits below 80; for any other byte use `chr(n)`), and
   characters `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\''`, `'\\'`, `'\0'`. A character is an `int`:
   the byte value. `ord(line, i) == '#'`.
 - Arithmetic on ints: `+ - * / %`. Division truncates toward zero and the
@@ -552,6 +556,8 @@ Text (positions count bytes, from 0):
 | `fields(t)` | The pieces of `t` separated by runs of spaces, tabs and line ends (`\r`, `\n`), with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
 | `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. A text of only separators gives an empty list. |
 | `words(t)` | The longest runs of ASCII letters: `words("Don't stop9now")` is `["Don", "t", "stop", "now"]`. |
+| `pad_right(t, width, fill)` | The same, with the fill added on the right. |
+| `read_all()` | Everything on standard input as one text, byte for byte: nothing removed, nothing split. Use it instead of `input()` when line ends or a missing last line break matter. |
 | `pad_left(t, width, fill)` | `t` with the one-byte text `fill` added on the left until it is `width` bytes long: `pad_left(str(7), 3, "0")` is `"007"`. Longer text is returned unchanged. |
 | `join(parts, sep)` | The texts of a `list[text]` with `sep` between them. |
 | `trim(t)` | Without leading and trailing spaces, tabs and line ends. |

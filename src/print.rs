@@ -43,6 +43,8 @@ fn quote(s: &str) -> String {
             '\t' => o.push_str("\\t"),
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
+            '\0' => o.push_str("\\0"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => o.push_str(&format!("\\x{:02x}", c as u32)),
             c => o.push(c),
         }
     }

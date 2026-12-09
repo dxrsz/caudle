@@ -18,6 +18,7 @@ write
   rm NAME...          remove definitions nothing else uses (`SCOPE::` for all in a scope)
   mv OLD NEW          rename a definition and every reference to it; the new
                       name may be in another scope
+  mv NAME... SCOPE::  move definitions into a scope, keeping their names
   mv OLD:: NEW::      move a whole scope (`::` alone is the top level)
   add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]
                       give the functions a new last parameter and make every
@@ -446,8 +447,16 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
                 alarm(left);
                 interp::COVER = cover.as_mut_ptr();
                 interp::COVER_LEN = cover.len();
-                machine.call(*t, &[]);
+                let ended = machine.call(*t, &[]);
                 native::flush_c_stdout();
+                if ended != 0 {
+                    // A `?` in the test met an error and returned it: a
+                    // result that is an error is a tag and then its message.
+                    let message = *(ended as *const i64).add(1) as *const i64;
+                    let bytes = std::slice::from_raw_parts((message as *const u8).add(8), *message as usize);
+                    eprintln!("fault: `?` met an error: {}", String::from_utf8_lossy(bytes));
+                    _exit(2);
+                }
                 close(1);
                 close(2);
                 write(seen[1], cover.as_ptr(), cover.len());
@@ -530,7 +539,11 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
     let passed = ran.iter().filter(|r| r.1).count();
     let failing: Vec<usize> = ids.iter().copied().filter(|id| !stale.contains(id) || ran_ids.contains(id)).filter(|id| recs.get(id).is_some_and(|r| !r[0].pass)).collect();
     let unaffected = ids.len() - stale.len();
+    let old_failures = failing.iter().filter(|id| !ran_ids.contains(id)).count();
     let mut line = format!("tests: {unaffected} unaffected");
+    if old_failures > 0 {
+        line.push_str(&format!(" ({old_failures} of them failing as before)"));
+    }
     if !ran.is_empty() {
         let ms: u64 = ran.iter().map(|r| r.2).sum();
         line.push_str(&format!(", {} rerun in {ms} ms: {passed} pass", ran.len()));
@@ -542,6 +555,13 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
         line.push_str(&format!(", {pending} pending (run `tern test` to finish them)"));
     }
     println!("{line}");
+    // Which were rerun, so that the selection can be seen to be right.
+    if !ran.is_empty() {
+        let mut names: Vec<&str> = ran_ids.iter().map(|id| db.defs[id].item.name.as_str()).collect();
+        names.sort();
+        let more = if names.len() > 8 { format!(", and {} more", names.len() - 8) } else { String::new() };
+        println!("  reran: {}{more}", names[..names.len().min(8)].join(", "));
+    }
     for id in &failing {
         let r = &recs[id][0];
         let again = if ran_ids.contains(id) { "FAIL" } else { "still failing" };
@@ -570,7 +590,8 @@ fn build(db: &mut Db, out: &Path) -> R<()> {
     let unit = cgen::release_unit(db, Some(main), native::RUNTIME, &rust_fns, None, false);
     std::fs::write(&src, unit).map_err(|e| format!("{}: {e}", src.display()))?;
     native::executable(&src, out, &extra)?;
-    println!("built {} from {} definitions in {} ms", out.display(), ids.len(), start.elapsed().as_millis());
+    let built = ids.iter().filter(|id| !matches!(db.defs[id].item.kind, ItemKind::Test(_))).count();
+    println!("built {} from {built} definitions in {} ms", out.display(), start.elapsed().as_millis());
     Ok(())
 }
 
@@ -1014,6 +1035,35 @@ fn real_main() -> R<()> {
         return Ok(());
     };
     let rest = &args[1..];
+    const COMMANDS: &[&str] = &[
+        "put", "rm", "mv", "add-param", "add-field", "replace", "index", "find", "ls", "show", "view", "deps", "users", "check", "reindex", "test",
+        "run", "warm", "build", "bundle", "status", "help", "--help", "-h",
+    ];
+    // Checked before the database is opened, which would create it.
+    if !COMMANDS.contains(&cmd.as_str()) {
+        return Err(format!("unknown command `{cmd}`; run `tern help`"));
+    }
+    // `tern CMD --help`: that command's part of `tern help`.
+    if cmd != "help" && rest.iter().any(|a| a == "--help" || a == "-h") {
+        let mut on = false;
+        let mut found = false;
+        for line in USAGE.lines() {
+            let starts = line.starts_with("  ") && !line.starts_with("   ");
+            if starts {
+                on = line[2..].split(' ').next() == Some(cmd.as_str());
+            } else if !line.starts_with("   ") {
+                on = false;
+            }
+            if on {
+                println!("{line}");
+                found = true;
+            }
+        }
+        if !found {
+            print!("{USAGE}");
+        }
+        return Ok(());
+    }
     // `tern help rust`, `tern help browser`: the parts of the reference
     // that most programs do not need.
     if cmd == "help" && args.len() > 1 {
@@ -1233,6 +1283,19 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
             println!("moved scope `{from}` to `{}`: {n} definitions renamed, recompiled none", if to.is_empty() { "the top level" } else { to });
         }
+        // `tern mv a b c dest::` moves definitions into a scope, names kept.
+        "mv" if rest.len() >= 2 && rest[rest.len() - 1].ends_with("::") && !rest[0].ends_with("::") => {
+            let to = rest[rest.len() - 1].trim_end_matches("::");
+            if !to.is_empty() {
+                syntax::check_path(to, false)?;
+            }
+            let pairs: Vec<(String, String)> = rest[..rest.len() - 1]
+                .iter()
+                .map(|n| (n.clone(), if to.is_empty() { syntax::leaf(n).to_string() } else { format!("{to}::{}", syntax::leaf(n)) }))
+                .collect();
+            let n = db.mv_many(&pairs)?;
+            println!("moved {n} definition(s) into `{}`: {}", if to.is_empty() { "the top level" } else { to }, pairs.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
+        }
         "mv" => {
             let [old, new] = rest else { return Err("usage: tern mv OLD NEW   |   tern mv OLDSCOPE:: NEWSCOPE::".into()) };
             let n = db.mv(old, new)?;
@@ -1248,7 +1311,9 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                     .collect();
                 std::fs::write(db.dir.join("bundles"), text).map_err(|e| e.to_string())?;
             }
-            println!("renamed `{old}` to `{new}`; rewrote {n} stored definition, recompiled none");
+            let _ = n;
+            let users = db.dependents(new).len();
+            println!("renamed `{old}` to `{new}`; {users} definition(s) that use it now show the new name (they refer to it by id, so one file was rewritten and nothing recompiled)");
         }
         "ls" => {
             let mut lines: Vec<String> = db

@@ -371,7 +371,19 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                             Some(b't') => b'\t',
                             Some(b'"') => b'"',
                             Some(b'\\') => b'\\',
-                            _ => return Err(format!("line {line}: unknown escape (use \\n \\t \\\" \\\\)")),
+                            Some(b'0') => 0,
+                            // `\x41`: one byte, below 80 (a text is UTF-8).
+                            Some(b'x') => {
+                                let hex = src.get(i + 2..i + 4).and_then(|h| u8::from_str_radix(h, 16).ok()).filter(|v| *v < 0x80);
+                                match hex {
+                                    Some(v) => {
+                                        i += 2;
+                                        v
+                                    }
+                                    None => return Err(format!("line {line}: `\\x` takes two hex digits below 80, like `\\x1f`; for any byte use `chr(n)`")),
+                                }
+                            }
+                            _ => return Err(format!("line {line}: unknown escape (use \\n \\r \\t \\\" \\\\ \\0 \\x1f; for any other byte, `chr(n)`)")),
                         };
                         s.push(e);
                         i += 2;
@@ -546,6 +558,9 @@ impl Parser {
             Tok::Ident(w) if w == "not" => "; `not x` is written `!x`",
             Tok::Ident(w) if w == "elif" || w == "elsif" => "; write `else if`",
             Tok::Ident(w) if w == "then" || w == "do" => "; a block starts with `{`",
+            Tok::Ident(w) if w == "in" && want.contains("end of the statement") => "; there is no `in` operator: for a map use `has(m, key)`, for a text `find(t, part) >= 0`, for a list a loop",
+            Tok::Ident(w) if w == "if" && want.contains("end of the statement") => "; a value chosen by a condition is written `if c { a } else { b }`",
+            Tok::Sym("(") if want.contains("end of the statement") => "; values have no methods: `x.f(y)` is written `f(x, y)`",
             Tok::Sym(":") if want == "`{`" => "; a block is written `{ ... }`, not with `:`",
             _ => "",
         };
@@ -597,7 +612,9 @@ impl Parser {
         if s.starts_with("::") || s.starts_with('@') || s.starts_with('#') {
             return Err(format!("line {line}: expected {what}, found `{s}`"));
         }
-        let full = if self.scope.is_empty() { s } else { format!("{}::{s}", self.scope) };
+        // Under `scope a::b`, a name already written `a::b::x` means that,
+        // not `a::b::a::b::x`.
+        let full = if self.scope.is_empty() || within(&s, &self.scope) { s } else { format!("{}::{s}", self.scope) };
         check_path(&full, true).map_err(|e| format!("line {line}: {e}"))?;
         Ok(full)
     }
@@ -1292,6 +1309,21 @@ fn has_call(e: &Expr) -> bool {
 /// definition are kept as its documentation.
 pub fn parse_items(src: &str) -> R<Vec<Item>> {
     let mut p = Parser { toks: lex(src)?, p: 0, scope: String::new() };
+    // `n // 2` is integer division in Python and a comment here, which
+    // would quietly store `n`. A comment after code that is just a number is
+    // taken to be that mistake.
+    for w in p.toks.windows(2) {
+        if let ((before, l1), (Tok::Comment(c), l2)) = (&w[0], &w[1]) {
+            let c = c.trim();
+            // Only a number: `// last` after a field is an ordinary comment.
+            let bare = !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+            if l1 == l2 && bare && !matches!(before, Tok::Nl | Tok::Comment(_) | Tok::Sym("{") | Tok::Sym("}") | Tok::Sym(",")) {
+                return Err(format!(
+                    "line {l2}: `// {c}` after code is a comment, so the line would end before it; whole-number division is written `/`. (If a comment is meant, put a word in it.)"
+                ));
+            }
+        }
+    }
     let mut items = Vec::new();
     // The line the previous definition ended on: a comment there trails that
     // definition and is not documentation for the next.

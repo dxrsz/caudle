@@ -79,5 +79,9 @@ printf 'fn numbers(re: Regex, line: text) -> int {\n  return len(find_all(re, li
 [ "$before" = "$(ls "$D/cache" | grep -c '^rust-')" ] && [ "$("$T" --db "$D" run --no-warm < /dev/null | sed -n 4p)" = 3 ] \
   && echo "ok   editing Tern code leaves the Rust library alone" || { echo "FAIL rust rebuilt"; fail=1; }
 
+# A Rust body that never returns (exit, panic) builds.
+printf 'rust fn quit(code: int) {\n    std::process::exit(code as i32)\n}\nfn main() {\n  print("before")\n  quit(3)\n}\n' | "$T" --db "$W/never.db" put > "$W/o" 2>&1; "$T" --db "$W/never.db" run --no-warm > "$W/o2" 2>&1
+[ $? = 3 ] && grep -q before "$W/o2" && echo "ok   a rust fn that never returns builds and runs" || { echo "FAIL diverging rust fn"; head -5 "$W/o"; fail=1; }
+
 rm -rf "$W"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
