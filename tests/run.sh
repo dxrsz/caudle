@@ -258,7 +258,7 @@ printf 'fn label(o: Order) -> text {\n  if o.qty > 100 { return "bulk" }\n  retu
 printf 'fn main() {\n  print(fee(200))\n}\n' | xt put | grep -q 'tests: 5 unaffected$'; reg $? "a change nothing tests reruns nothing"
 printf 'context rounding: int = 1\n' | xt put | grep -q '2 rerun in .* ms: 0 pass, 2 FAIL'; reg $? "changing a context reruns the tests that read it"
 printf 'context rounding: int = 0\n' | xt put > /dev/null; xt mv percent pct | grep -q 'tests: 5 unaffected'; reg $? "a rename reruns nothing"
-printf 'fn total(o: Order) -> int {\n  return o.qty * o.price\n}\n' | xt put | grep -q 'tests: 5 unaffected$'; reg $? "putting a change back finds the earlier results and runs nothing"
+xt show total > "$W/total.tn"; printf 'fn total(o: Order) -> int {\n  return o.qty * o.price * 1\n}\n' | xt put | grep -q '1 rerun' && xt put "$W/total.tn" | grep -q 'tests: 5 unaffected$'; reg $? "putting a change back finds the earlier results and runs nothing"
 xt test > "$W/o" 2>&1; [ $? = 1 ] && grep -q 'tests are failing' "$W/o"; reg $? "tern test exits non-zero while a test fails"
 xt test --all 2>&1 | grep -q '0 unaffected, 5 rerun'; reg $? "tern test --all reruns everything"
 printf 'fn f() -> int {\n  expect 1 == 1\n  return 1\n}\n' | xt put 2>&1 | grep -q 'belongs in a test'; reg $? "expect outside a test is refused"
