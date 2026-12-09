@@ -1,0 +1,7 @@
+run	constraint	hidden_tests	tokens	tool_uses	seconds	changed
+rust-1	none	12/12	73822	7	37.7	8 files (thread-local)
+rust-2	none	12/12	71627	8	34.5	8 files (thread-local)
+rust-3	explicit argument	12/12	78729	10	54.8	614 files
+rust-4	explicit argument	12/12	78295	11	48.6	614 files
+tern-1	none	12/12	97538	10	55.8	2 puts; mode held in a Rust static through a rust fn; 9 find, 3 index
+tern-2	none	12/12	95927	13	76.6	2 puts, about 1850 definitions; 3 find, 1 index

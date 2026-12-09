@@ -97,6 +97,40 @@ def money(cents: int) -> str:
 
 `tern show money` prints the first form again, with the binding types kept.
 
+## Scopes, index and find
+
+There are no files, so a larger program is organised by name. A definition's
+name may be a path, `money::convert::to_cents`, and the parts before the last
+are scopes.
+
+- A name in a body means the nearest definition of that name: in the same
+  scope, else the one around it, out to the top level. Common helpers go at
+  the top or in an enclosing scope and are then used by plain name, with no
+  import lists. `::name` reaches the top level past a nearer definition.
+- That is settled when a definition is written and stored by id. Adding a
+  nearer definition of the same name later does not change what stored code
+  means, and moving a scope (`tern mv old:: new::`) rewrites only the moved
+  definitions, however many others use them.
+- `tern index` prints the scopes as a tree with each definition's signature.
+  Past 300 definitions it prints an outline: a generated system of 3,687
+  definitions comes out as 114 lines, from which `tern index SCOPE` descends.
+- `tern find` searches by name, by text in a signature or body, by direct
+  use, and by reach (`--reaches percent`: everything that uses `percent`
+  through any chain of calls).
+- `show`, `rm` and `mv` take a scope where they take a name.
+
+```
+$ tern index
+struct Order { qty: int, price: int }
+fn main()
+money::    (5 definitions)
+  fn percent(total: int, p: int) -> int
+  fn show(cents: int) -> text    // Cents as text.
+  rules::    (3 definitions)
+    struct Rate { pct: int }
+    fn total(o: Order, r: Rate) -> int
+```
+
 ## Rust interop
 
 ```
@@ -322,7 +356,13 @@ change touching 160 of 375 definitions in a generated codebase, Rust agents
 finished in two thirds of the time with half the tool calls, and when not
 told otherwise they avoided the wide change altogether with a thread-local.
 The database gave the model nothing a file tree does not, because the only
-structural command it offers is a rename. Both comparisons are in
+structural command it offers is a rename.
+
+Scopes, `tern index` and `tern find` were added after that, and the change
+repeated on a system ten times larger (3,687 definitions). The agents used
+them and found everything, but Rust with `grep` was still cheaper: about
+78,500 tokens and 52 seconds against 96,700 and 66. Ten times the code cost
+both languages about the same as the small system. All of it is in
 [eval/RESULTS.md](eval/RESULTS.md).
 
 ## How it works

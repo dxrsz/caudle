@@ -297,3 +297,51 @@ is that the database has no operations a file tree lacks: the only structural
 command is `mv`. A change like this one is where commands such as "add a
 parameter to this function and to everything that must pass it" would let a
 model state the change instead of scripting it, and that is untested.
+
+## The same change at ten times the size, with scopes
+
+After that result, Tern gained scopes (`rules::retail::r017::discount`), an
+outline of them (`tern index`) and search over the database (`tern find`).
+The test was repeated on a system ten times larger: 600 rules in twelve
+families, 3,687 definitions, about 20,000 lines; in Rust, 615 files. Two
+things were made harder. Rules reach `percent` through helpers belonging to
+their family, and six of those helpers do the percentage arithmetic
+themselves, so the places to change have to be found. Agents were told not
+to print the whole program. See `eval/wide/gen_large.py`.
+
+All six runs passed all 12 hidden tests.
+
+| | Tokens | Tool calls | Seconds | What changed |
+|---|---|---|---|---|
+| Rust, as asked (2 runs) | 72,700 | 7.5 | 36 | 8 files |
+| Rust, mode must be an explicit argument (2 runs) | 78,500 | 10.5 | 52 | 614 files |
+| Tern (2 runs) | 96,700 | 11.5 | 66 | see below |
+
+- **Size made almost no difference to anyone.** Ten times the code cost
+  about what the small system did, in both languages, because nobody reads
+  the code: they search it, read a handful of definitions, and script the
+  rest.
+- **The navigation commands were used and did their job.** One Tern agent
+  ran `find` nine times and `index` three; the other dumped the program to a
+  file and searched that, using `find` three times. Both found all six inline
+  percentages. `grep` did the same for the Rust agents at lower cost: it is
+  already known, and its use needs no reference to read.
+- **Tern is still the most expensive arm**, by about 18,000 tokens over Rust
+  made the same way. SPEC.md is now about 14,000 tokens, so again nearly all
+  of the gap is the cost of learning the language.
+- **One Tern agent found a global after all.** Rather than thread the mode
+  through 1,850 definitions, it wrote a three-line `rust fn` holding the mode
+  in a Rust static, and had `percent` read it. It passed, in 56 seconds
+  against 77 for the agent that threaded the value. It noted the cost itself:
+  that program can no longer be built for the browser. "Tern has no global
+  state" is therefore true of the language and false of the toolkit.
+- Both unconstrained Rust agents used a thread-local again.
+
+Scopes, `index` and `find` make a large database workable, which it was not
+before: `show --all` on this system is 20,000 lines. They do not make Tern
+cheaper than Rust for this change, and on this evidence navigation is not
+where a file tree loses. What remains untested is the other half: letting a
+model state a structural change ("add a parameter to `percent` and to
+everything that must pass it") instead of scripting it over text.
+
+Data: `eval/wide/results_large.tsv`.

@@ -398,7 +398,9 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
     }
     // Types first, then functions, each by name.
     here.sort_by_key(|n| (matches!(db.defs[&db.names[*n]].item.kind, ItemKind::Fn(_) | ItemKind::RustFn { .. }), n.to_string()));
-    let top_of_outline = outline && level == base;
+    // In an outline, a scope that holds other scopes shows its own few
+    // definitions: they are what the scopes inside it share.
+    let top_of_outline = outline && (level == base || (!scopes.is_empty() && here.len() <= 12));
     if !outline || top_of_outline {
         for n in here {
             let id = db.names[n];
@@ -412,6 +414,17 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
             };
             out.push_str(&format!("{pad}{}{doc}\n", pr.sig(&item)));
         }
+    }
+    if outline && scopes.len() > 12 {
+        // Many scopes side by side: one line for the lot.
+        let total: usize = scopes.iter().map(|c| db.in_scope(c).len()).sum();
+        out.push_str(&format!(
+            "{pad}{}:: ... {}::    ({} scopes, {total} definitions)\n",
+            syntax::leaf(&scopes[0]),
+            syntax::leaf(scopes.last().unwrap()),
+            scopes.len()
+        ));
+        return;
     }
     for child in scopes {
         let n = db.in_scope(&child).len();

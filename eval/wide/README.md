@@ -21,4 +21,10 @@ down, it alters about 160 of the 375 definitions.
     sh kit.sh OUT KITS                      # work directories for four runs
     sh grade.sh OUT KITS/tern-1/tern --db KITS/tern-1/work.db run
 
-Results are in `results.tsv` and discussed in `../RESULTS.md`.
+`gen_large.py` is the same system at ten times the size (600 rules in twelve
+families, 3,687 definitions), in scopes for Tern and nested modules for Rust,
+with some percentages worked out outside the shared helper. `TASK_LARGE.md`
+and `kit_large.sh` go with it; they are used the same way.
+
+Results are in `results.tsv` and `results_large.tsv` and discussed in
+`../RESULTS.md`.
