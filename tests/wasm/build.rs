@@ -1,6 +1,7 @@
 fn main() {
     let dir = std::env::var("TERN_APP_DIR").expect("TERN_APP_DIR");
-    println!("cargo:rustc-link-arg={dir}/tern_app.o");
-    println!("cargo:rerun-if-changed={dir}/tern_app.o");
+    let object = if std::env::var("CARGO_FEATURE_HOT").is_ok() { "tern_rt.o" } else { "tern_app.o" };
+    println!("cargo:rustc-link-arg={dir}/{object}");
+    println!("cargo:rerun-if-changed={dir}/{object}");
     println!("cargo:rerun-if-env-changed=TERN_APP_DIR");
 }

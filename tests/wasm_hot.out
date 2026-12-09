@@ -1,0 +1,22 @@
+definitions loaded: true
+("APPLE FIG PEAR", 16)
+Ok(3.5)
+Err("cannot divide 7 by zero")
+265252859812191058636308480000000
+["6.25", "2.5", "97.65625", "6", "true", "1.5", "00006"]
+[(0, "a"), (1, "b"), (4, "c")]
+said hi
+5.0
+130000
+memory pages under 64: true
+changed definitions loaded: true
+("APPLE FIG PEAR", 16)
+Ok(3.5)
+Err("cannot divide 7 by zero")
+factorial of 30 was replaced
+reshaped definitions loaded: false
+refused: `checked_ratio` is now `fn(int, int, int) -> result[float]` but this page was built for `fn(int, int) -> result[float]`; rebuild the page
+("APPLE FIG PEAR", 16)
+a fault stops the call: true
+fault: list index 5 is out of range (length 2)
+  at boom, line 2: return xs[5]

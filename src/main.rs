@@ -1,12 +1,4 @@
-mod cgen;
-mod check;
-mod db;
-mod interp;
-mod native;
-mod print;
-mod rust;
-mod syntax;
-mod wasm;
+use tern::{cgen, check, db, interp, native, print, rust, syntax, wasm};
 
 use db::Db;
 use std::collections::HashMap;
@@ -45,8 +37,13 @@ run
   warm                compile every function that is not current
   build -o FILE       optimised standalone executable
   build --wasm DIR NAME...
-                      the named functions for the browser: a WebAssembly
-                      object and Rust bindings, for a wasm32 Rust crate to use
+                      the named functions for the browser, for a wasm32 Rust
+                      crate: compiled, and (for hot reload) interpreted
+  bundle -o FILE NAME...
+                      keep FILE holding the definitions of the named functions,
+                      rewritten after every put, rm and mv; an interpreted page
+                      loads it and picks up changes (--remove FILE; no
+                      arguments lists them)
   status              how many functions have current compiled code
 ";
 
@@ -144,13 +141,6 @@ fn warm(db: &mut Db, quiet: bool) -> R<()> {
     Ok(())
 }
 
-static mut MACHINE: *const interp::Machine<'static> = std::ptr::null();
-
-/// Entry point for compiled code calling a definition that is interpreted.
-unsafe extern "C" fn host_call(id: i64, argv: *const i64, argc: i64) -> i64 {
-    let m = &*MACHINE;
-    m.call(id as usize, std::slice::from_raw_parts(argv, argc as usize))
-}
 
 static mut PLACE: *const (PathBuf, Vec<String>) = std::ptr::null();
 
@@ -235,14 +225,13 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let at = native::sym(rt_lib, "tr_at")? as *mut i64;
     let (push, list_len, map_set) = (check::rt_id("push"), check::rt_id("list_len"), check::rt_id("map_set"));
     let sort_by = check::rt_id("sort_by");
-    let machine = interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by };
+    let machine = interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, literal: |_| {} };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
-        *(native::sym(rt_lib, "tr_host")? as *mut usize) = host_call as *const () as usize;
+        *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
         *(native::sym(rt_lib, "tr_where")? as *mut usize) = where_hook as *const () as usize;
         PLACE = &place;
-        MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
-        interp::MACHINE = MACHINE;
+        interp::MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
     }
     let ready = start.elapsed();
     machine.call(main, &[]);
@@ -318,10 +307,78 @@ fn real_main() -> R<()> {
     // Absolute, because Cargo and the C compiler are run from other folders.
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut db = Db::open(&dir, matches!(cmd.as_str(), "put" | "rm" | "mv" | "reindex"))?;
-    let result = command(&mut db, &cmd, rest);
+    let mut db = Db::open(&dir, matches!(cmd.as_str(), "put" | "rm" | "mv" | "reindex" | "bundle"))?;
+    let mut result = command(&mut db, &cmd, rest);
+    if result.is_ok() && matches!(cmd.as_str(), "put" | "rm" | "mv") {
+        result = refresh_bundles(&mut db, false);
+    }
     log(&dir, &args, result.as_ref().err().map_or("ok", |e| e.as_str()));
     result
+}
+
+/// Bundles are files of definitions that pages load at run time. Each is
+/// registered with the functions it is for, and rewritten after every write
+/// to the database, which is how an edit reaches a page that is already open.
+fn bundles(db: &Db) -> Vec<(PathBuf, Vec<String>)> {
+    let text = std::fs::read_to_string(db.dir.join("bundles")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(file, names)| (PathBuf::from(file), names.split(' ').map(|n| n.to_string()).collect()))
+        .collect()
+}
+
+fn refresh_bundles(db: &mut Db, announce: bool) -> R<()> {
+    for (file, names) in bundles(db) {
+        match wasm::bundle_text(db, &names) {
+            Ok(text) => {
+                if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+                    // Written whole, then moved into place, so a page never reads half of it.
+                    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+                    let done = std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &file));
+                    match done {
+                        Ok(()) => println!("bundle {} updated", file.display()),
+                        Err(e) => println!("bundle {} not updated: {e}", file.display()),
+                    }
+                } else if announce {
+                    println!("bundle {} is current", file.display());
+                }
+            }
+            Err(e) => println!("bundle {} not updated: {e}", file.display()),
+        }
+    }
+    Ok(())
+}
+
+fn bundle_command(db: &mut Db, rest: &[String]) -> R<()> {
+    let mut all = bundles(db);
+    match rest.first().map(|s| s.as_str()) {
+        None => {
+            for (file, names) in &all {
+                println!("{}: {}", file.display(), names.join(" "));
+            }
+            if all.is_empty() {
+                println!("no bundles; make one with: tern bundle -o FILE NAME...");
+            }
+            return Ok(());
+        }
+        Some("-o") | Some("--remove") if rest.len() >= 2 => {
+            let given = Path::new(&rest[1]);
+            let parent = given.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            let file = parent.canonicalize().map_err(|e| format!("{}: {e}", parent.display()))?.join(given.file_name().ok_or("give a file name")?);
+            all.retain(|(f, _)| *f != file);
+            if rest[0] == "-o" {
+                let names = rest[2..].to_vec();
+                // Fails here, before anything is registered, if the functions cannot go to a page.
+                wasm::bundle_text(db, &names)?;
+                all.push((file, names));
+            }
+        }
+        _ => return Err("usage: tern bundle -o FILE NAME...   |   tern bundle --remove FILE   |   tern bundle".into()),
+    }
+    let text: String = all.iter().map(|(f, n)| format!("{}\t{}\n", f.display(), n.join(" "))).collect();
+    std::fs::write(db.dir.join("bundles"), text).map_err(|e| e.to_string())?;
+    refresh_bundles(db, true)
 }
 
 fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
@@ -409,6 +466,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let mix = rest.iter().position(|a| a == "--mix").and_then(|i| rest.get(i + 1)).and_then(|v| v.parse().ok());
             run(db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix)?
         }
+        "bundle" => bundle_command(db, rest)?,
         "build" if rest.first().map(|s| s.as_str()) == Some("--wasm") => {
             let Some(dir) = rest.get(1) else { return Err("usage: tern build --wasm DIR NAME...".into()) };
             println!("{}", wasm::build(db, Path::new(dir), &rest[2..])?);

@@ -23,12 +23,22 @@ pub struct Machine<'a> {
     pub list_len: usize,
     pub map_set: usize,
     pub sort_by: usize,
+    /// Called with true before, and false after, making the text of a
+    /// literal, which is kept for as long as the definition is. A host whose
+    /// memory is emptied after each call uses it to keep these apart.
+    pub literal: fn(bool),
 }
 
 /// The machine running, for calls that come back in from C.
 pub static mut MACHINE: *const Machine<'static> = std::ptr::null();
 /// The function `sort_by` is currently ordering with.
 static mut SORT_FN: usize = 0;
+
+/// Entry point for compiled code (and the runtime's `tr_call`) reaching a
+/// definition that is interpreted.
+pub unsafe extern "C" fn host_call(id: i64, argv: *const i64, argc: i64) -> i64 {
+    (*MACHINE).call(id as usize, std::slice::from_raw_parts(argv, argc as usize))
+}
 
 /// What the runtime's sort calls to compare two items while interpreting.
 unsafe extern "C" fn sort_before(a: i64, b: i64) -> i64 {
@@ -231,7 +241,9 @@ impl<'a> Machine<'a> {
             EK::Str(s, cache) => {
                 let mut v = cache.get();
                 if v == 0 {
+                    (self.literal)(true);
                     v = self.rt(RT_TEXT_NEW, &[s.as_ptr() as i64, s.len() as i64]);
+                    (self.literal)(false);
                     cache.set(v);
                 }
                 v

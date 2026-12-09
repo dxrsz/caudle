@@ -6,7 +6,11 @@ edition = "2021"
 [lib]
 crate-type = ["cdylib"]
 
-[profile.release]
-panic = "unwind"
+[features]
+# Interpret the Tern functions (and allow replacing them) instead of linking them compiled.
+hot = ["dep:tern"]
+
+[dependencies]
+tern = { path = "../..", optional = true }
 
 [workspace]

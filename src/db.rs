@@ -264,32 +264,7 @@ impl Db {
     pub fn env(&self) -> Env {
         let mut env = Env::default();
         for d in self.defs.values() {
-            match &d.item.kind {
-                ItemKind::Fn(f) => {
-                    let params = f.params.iter().map(|p| p.ty.clone()).collect();
-                    env.fns.insert(d.item.name.clone(), (d.id, params, f.ret.clone()));
-                }
-                ItemKind::Struct(fields) => {
-                    let fields = fields.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
-                    env.structs.insert(d.item.name.clone(), (d.id, fields));
-                }
-                ItemKind::RustFn { params, ret, .. } => {
-                    let params = params.iter().map(|p| p.ty.clone()).collect();
-                    env.fns.insert(d.item.name.clone(), (d.id, params, ret.clone()));
-                }
-                ItemKind::Enum(variants) => {
-                    let vs = variants
-                        .iter()
-                        .map(|(v, fields)| (v.clone(), fields.iter().map(|p| (p.name.clone(), p.ty.clone())).collect()))
-                        .collect();
-                    env.enums.insert(d.item.name.clone(), (d.id, vs));
-                }
-                ItemKind::RustType(_) => {
-                    env.structs.insert(d.item.name.clone(), (d.id, Vec::new()));
-                    env.opaque.insert(d.item.name.clone());
-                }
-                ItemKind::Crate(_) => {}
-            }
+            env.add(d.id, &d.item);
         }
         env
     }

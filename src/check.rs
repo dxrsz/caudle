@@ -183,6 +183,36 @@ struct Ck<'a> {
 
 const MAX_ERRORS: usize = 6;
 
+impl Env {
+    /// Records what one definition offers to the others.
+    pub fn add(&mut self, id: usize, item: &Item) {
+        let name = item.name.clone();
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                self.fns.insert(name, (id, f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone()));
+            }
+            ItemKind::RustFn { params, ret, .. } => {
+                self.fns.insert(name, (id, params.iter().map(|p| p.ty.clone()).collect(), ret.clone()));
+            }
+            ItemKind::Struct(fields) => {
+                self.structs.insert(name, (id, fields.iter().map(|p| (p.name.clone(), p.ty.clone())).collect()));
+            }
+            ItemKind::Enum(variants) => {
+                let vs = variants
+                    .iter()
+                    .map(|(v, fields)| (v.clone(), fields.iter().map(|p| (p.name.clone(), p.ty.clone())).collect()))
+                    .collect();
+                self.enums.insert(name, (id, vs));
+            }
+            ItemKind::RustType(_) => {
+                self.structs.insert(name.clone(), (id, Vec::new()));
+                self.opaque.insert(name);
+            }
+            ItemKind::Crate(_) => {}
+        }
+    }
+}
+
 fn e<T>(line: u32, msg: String) -> R<T> {
     Err(format!("line {line}: {msg}"))
 }
