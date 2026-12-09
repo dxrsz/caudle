@@ -177,7 +177,7 @@ be created on the first thread, so `tern run` runs the program there.
 ### A web application
 
 [examples/tracker.tn](examples/tracker.tn) is an issue tracker served over
-HTTP, about 430 lines, on the Rust crate `tiny_http`. Here Rust owns the
+HTTP, about 480 lines, on the Rust crate `tiny_http`. Here Rust owns the
 control flow: `serve` runs the accept loop and calls the Tern function
 `handle` for each request, and `each_line` reads the log file and calls
 `replay` for each line. Routing, validation, state, the storage format, JSON
