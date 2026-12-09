@@ -531,3 +531,26 @@ Time by part of the queue, in seconds:
   needing an edit when a variant changes shape.
 
 Data: `eval/quiver/results/`.
+
+### What the collector costs Quiver, and what ownership would
+
+The Tern Quiver takes 2.10 s on the speed ticket against Rust's 0.65 s
+(re-timed together, best of five). Patching the generated C to model other
+memory management, with the Tern program unchanged
+([details](quiver/memory/README.md)):
+
+| Variant | Time |
+|---|---|
+| Tern as built | 2.10 s |
+| Memory management at no cost (bump allocation, nothing freed) | 0.61 s |
+| Structs inline; each list, map and text allocated and freed singly | 0.91-0.99 s |
+| The same with container headers inline | 0.81 s |
+| Rust | 0.65 s |
+
+So about 70% of the Tern program's time is memory management, and the code
+the compiler generates is otherwise as fast as Rust's here. An ownership
+model would not reach Rust on this program as written: it makes 11.2
+million container allocations where the Rust program makes 6.1 million, a
+third of them copying rows. This is a cost model on the real program, not
+an implementation, and does not count copies that value semantics would add
+or remove.

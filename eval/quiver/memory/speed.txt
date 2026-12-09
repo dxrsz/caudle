@@ -1,0 +1,19 @@
+:seed 7
+RETURN rand(10), rand(10), rand(1000)
+:seed 42
+CREATE INDEX ON :U(id)
+UNWIND range(1, 20000) AS i CREATE (:U {id: i, group: i % 50, score: rand(1000)})
+UNWIND range(1, 100000) AS i MATCH (a:U {id: rand(20000) + 1}), (b:U {id: rand(20000) + 1}) CREATE (a)-[:F {w: rand(9) + 1}]->(b)
+SHOW STATS
+MATCH (u:U {id: 777}) RETURN u.score, size([(u)--(x) | x]) AS degree
+MATCH (u:U) WHERE u.group = 7 RETURN count(*), sum(u.score), max(u.score)
+MATCH (a:U {id: 1})-[:F*1..3]->(b) RETURN count(DISTINCT b)
+MATCH (a:U {id: 1}), (b:U {id: 20000}) MATCH p = shortestPath((a)-[:F*]-(b)) RETURN length(p)
+MATCH (a:U {id: 5}), (b:U {id: 9000}) CALL algo.dijkstra(a, b, "w") YIELD cost RETURN cost
+MATCH (a:U)-[:F]->(b:U) WHERE a.group = b.group RETURN a.group AS g, count(*) AS n ORDER BY n DESC, g LIMIT 3
+CALL algo.components() YIELD node, component RETURN count(DISTINCT component)
+CALL algo.degree() YIELD node, total RETURN max(total), min(total)
+CALL algo.pagerank(5, 0.85) YIELD node, score RETURN node.id ORDER BY score DESC, node.id LIMIT 3
+MATCH (u:U) WHERE u.score > 990 SET u.top = true
+MATCH (u:U {top: true}) RETURN count(*)
+CHECK
