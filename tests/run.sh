@@ -76,5 +76,37 @@ printf 'fn three(a: int, b: int) -> int {\n  return a + b\n}\n' | "$T" --db "$W/
 "$T" --db "$W/semantics.db" status | grep -q "15 functions, 15 with current" && echo "ok   rename recompiles nothing" || { echo "FAIL rename invalidated compiled code"; fail=1; }
 "$T" --db "$W/semantics.db" run --no-warm | cmp -s - tests/semantics.out || { echo "FAIL run after rename"; fail=1; }
 
+# Crash safety. A write killed before its journal is in place changes nothing;
+# one killed after that point is finished by the next command, whatever it is.
+D="$W/crash.db"
+"$T" --db "$D" put tests/semantics.tn > /dev/null
+before=$(cat "$D"/defs/* "$D/index" | cksum)
+"$T" --db "$D" show --all | sed 's/a \* 100 + b \* 10 + c/a * 1000 + b * 10 + c/; s/push(log, v)/push(log, v + 0)/' > "$W/edit.tn"
+TERN_CRASH=before_journal "$T" --db "$D" put "$W/edit.tn" > /dev/null 2>&1
+[ "$before" = "$(cat "$D"/defs/* "$D/index" | cksum)" ] && "$T" --db "$D" check > /dev/null \
+  && echo "ok   crash before the journal changes nothing" || { echo "FAIL crash before journal"; fail=1; }
+"$T" --db "$W/whole.db" put tests/semantics.tn > /dev/null
+"$T" --db "$W/whole.db" put "$W/edit.tn" > /dev/null
+want=$(cat "$W"/whole.db/defs/* "$W/whole.db/index" | cksum)
+for point in after_journal mid_apply; do
+  rm -rf "$D"; "$T" --db "$D" put tests/semantics.tn > /dev/null
+  TERN_CRASH=$point "$T" --db "$D" put "$W/edit.tn" > /dev/null 2>&1
+  [ -f "$D/journal" ] || { echo "FAIL no journal left after crash at $point"; fail=1; }
+  "$T" --db "$D" ls > /dev/null
+  [ ! -f "$D/journal" ] && [ "$want" = "$(cat "$D"/defs/* "$D/index" | cksum)" ] && "$T" --db "$D" check > /dev/null \
+    && echo "ok   crash at $point is finished by the next command" || { echo "FAIL recovery after $point"; fail=1; }
+done
+# The index is derived: deleting it loses nothing.
+rm "$D/index"; "$T" --db "$D" ls > /dev/null
+[ "$want" = "$(cat "$D"/defs/* "$D/index" | cksum)" ] && echo "ok   index is rebuilt from defs/" || { echo "FAIL index rebuild"; fail=1; }
+# Twenty writers at once: every write lands and the database still checks.
+D="$W/race.db"; "$T" --db "$D" put tests/semantics.tn > /dev/null
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  printf 'fn extra%s(n: int) -> int {\n  return three(n, %s, n)\n}\n' $i $i | "$T" --db "$D" put > /dev/null &
+done
+wait
+[ "$("$T" --db "$D" ls extra | wc -l | tr -d ' ')" = 20 ] && "$T" --db "$D" check > /dev/null \
+  && echo "ok   concurrent writers all land" || { echo "FAIL concurrent writers"; fail=1; }
+
 rm -rf "$W"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

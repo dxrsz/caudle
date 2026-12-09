@@ -3,18 +3,35 @@
 //! Invariant: every definition in the database type-checks against the
 //! interfaces of the others. Every write is checked first and applied only
 //! if the invariant still holds, so the database can always be run.
+//!
+//! On disk:
+//!
+//! * `defs/<id>.tn`  the stored text of one definition, after an `@deps` line;
+//!   this folder is the source of truth and is plain text for git
+//! * `index`         one line per definition (id, hash, dependencies,
+//!   signature), so a command reads bodies only when it needs them; it can
+//!   always be rebuilt from `defs/`
+//! * `lock`          an OS file lock: shared while reading, exclusive while writing
+//! * `journal`       a write in progress; see `commit`
 
 use crate::check::{check_item, is_builtin, Env};
 use crate::print::{stored, Pr};
 use crate::syntax::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::File;
+use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 pub struct Def {
     pub id: usize,
+    /// Until `loaded`, a function's body is empty: only the signature is known.
     pub item: Item,
     /// Names of the definitions whose interfaces this one relies on.
     pub deps: BTreeSet<String>,
+    /// Hash of the stored text with definitions named by id.
+    pub own: String,
+    pub loaded: bool,
     /// Whether `item` has been resolved in this process (needed to run it).
     pub resolved: bool,
 }
@@ -23,6 +40,8 @@ pub struct Db {
     pub dir: PathBuf,
     pub defs: BTreeMap<usize, Def>,
     pub names: HashMap<String, usize>,
+    /// Held for the life of a writing command.
+    _lock: Option<File>,
 }
 
 pub fn hash(s: &str) -> String {
@@ -39,32 +58,200 @@ fn io<T>(r: std::io::Result<T>, what: &Path) -> R<T> {
     r.map_err(|e| format!("{}: {e}", what.display()))
 }
 
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+const LOCK_SH: i32 = 1;
+const LOCK_EX: i32 = 2;
+
+/// Blocks until the lock is held. The OS releases it when the file is
+/// closed, including when the process dies, so it cannot be left stuck.
+fn lock(dir: &Path, exclusive: bool) -> R<File> {
+    let path = dir.join("lock");
+    let f = io(File::options().create(true).append(true).open(&path), &path)?;
+    if unsafe { flock(f.as_raw_fd(), if exclusive { LOCK_EX } else { LOCK_SH }) } != 0 {
+        return Err(format!("{}: cannot lock", path.display()));
+    }
+    Ok(f)
+}
+
+/// Test hook: `TERN_CRASH=<point>` kills the process at that point of a write.
+fn crash_point(name: &str) {
+    if std::env::var("TERN_CRASH").as_deref() == Ok(name) {
+        std::process::exit(9);
+    }
+}
+
+fn def_path(dir: &Path, id: usize) -> PathBuf {
+    dir.join("defs").join(format!("{id}.tn"))
+}
+
+/// Applies a journal: `put <id> <bytes>` + content, `del <id>`, `index <bytes>`
+/// + content. Applying is idempotent, so it is safe to repeat after a crash.
+fn apply_journal(dir: &Path, journal: &[u8]) -> R<()> {
+    let mut at = 0;
+    let mut step = 0;
+    while at < journal.len() {
+        let end = at + journal[at..].iter().position(|b| *b == b'\n').ok_or("journal is damaged")?;
+        let line = std::str::from_utf8(&journal[at..end]).map_err(|_| "journal is damaged")?;
+        at = end + 1;
+        let mut words = line.split(' ');
+        let (op, arg) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        let mut content = |at: &mut usize| -> R<&[u8]> {
+            let n: usize = words.next().unwrap_or(arg).parse().map_err(|_| "journal is damaged")?;
+            let c = journal.get(*at..*at + n).ok_or("journal is damaged")?;
+            *at += n;
+            Ok(c)
+        };
+        match op {
+            "put" => {
+                let id: usize = arg.parse().map_err(|_| "journal is damaged")?;
+                let path = def_path(dir, id);
+                io(std::fs::write(&path, content(&mut at)?), &path)?;
+            }
+            "del" => {
+                let id: usize = arg.parse().map_err(|_| "journal is damaged")?;
+                match std::fs::remove_file(def_path(dir, id)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                    _ => {}
+                }
+            }
+            "index" => {
+                let path = dir.join("index");
+                io(std::fs::write(&path, content(&mut at)?), &path)?;
+            }
+            _ => return Err("journal is damaged".into()),
+        }
+        step += 1;
+        if step == 1 {
+            crash_point("mid_apply");
+        }
+    }
+    Ok(())
+}
+
 impl Db {
-    pub fn open(dir: &Path) -> R<Db> {
+    /// Opens the database. `write` keeps an exclusive lock until the process
+    /// ends; otherwise a shared lock is held only while reading.
+    pub fn open(dir: &Path, write: bool) -> R<Db> {
         let defs_dir = dir.join("defs");
         io(std::fs::create_dir_all(&defs_dir), &defs_dir)?;
         io(std::fs::create_dir_all(dir.join("cache")), dir)?;
-        let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new() };
+        let journal = dir.join("journal");
+        let index = dir.join("index");
+        let mut guard = lock(dir, write)?;
+        // A journal means a write was cut short after it was made durable:
+        // finish it. An index missing means it must be rebuilt. Both need
+        // the exclusive lock.
+        if journal.exists() || !index.exists() {
+            if !write {
+                drop(guard);
+                guard = lock(dir, true)?;
+            }
+            if let Ok(bytes) = std::fs::read(&journal) {
+                apply_journal(dir, &bytes)?;
+                io(std::fs::remove_file(&journal), &journal)?;
+            }
+        }
+        let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new(), _lock: None };
+        match std::fs::read_to_string(&index) {
+            Ok(text) => db.read_index(&text)?,
+            Err(_) => drop(db.rebuild_index()?),
+        }
+        if write {
+            db._lock = Some(guard);
+        }
+        Ok(db)
+    }
+
+    fn read_index(&mut self, text: &str) -> R<()> {
+        for line in text.lines() {
+            let bad = || format!("index is damaged (delete {}/index to rebuild it): {line}", self.dir.display());
+            let mut parts = line.splitn(4, '\t');
+            let id: usize = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+            let own = parts.next().ok_or_else(bad)?.to_string();
+            let deps = parts.next().ok_or_else(bad)?.split_whitespace().map(|s| s.to_string()).collect();
+            let sig = parts.next().ok_or_else(bad)?;
+            let src = if sig.starts_with("fn ") { format!("{sig} {{}}") } else { sig.to_string() };
+            let item = parse_items(&src).ok().and_then(|mut v| v.pop()).ok_or_else(bad)?;
+            self.names.insert(item.name.clone(), id);
+            self.defs.insert(id, Def { id, item, deps, own, loaded: false, resolved: false });
+        }
+        Ok(())
+    }
+
+    fn read_def(&self, id: usize) -> R<(Item, BTreeSet<String>)> {
+        let path = def_path(&self.dir, id);
+        let text = io(std::fs::read_to_string(&path), &path)?;
+        let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
+        let Some(deps) = head.strip_prefix("@deps") else {
+            return Err(format!("{}: missing @deps line", path.display()));
+        };
+        let mut items = parse_items(body).map_err(|e| format!("{}: {e}", path.display()))?;
+        if items.len() != 1 {
+            return Err(format!("{}: expected exactly one definition", path.display()));
+        }
+        Ok((items.pop().unwrap(), deps.split_whitespace().map(|s| s.to_string()).collect()))
+    }
+
+    /// Rebuilds the index from `defs/`, the source of truth.
+    pub fn rebuild_index(&mut self) -> R<usize> {
+        self.defs.clear();
+        self.names.clear();
+        let defs_dir = self.dir.join("defs");
         for ent in io(std::fs::read_dir(&defs_dir), &defs_dir)? {
             let path = io(ent, &defs_dir)?.path();
             let Some(id) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<usize>().ok()) else {
                 continue;
             };
-            let text = io(std::fs::read_to_string(&path), &path)?;
-            let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
-            let Some(deps) = head.strip_prefix("@deps") else {
-                return Err(format!("{}: missing @deps line", path.display()));
-            };
-            let mut items = parse_items(body).map_err(|e| format!("{}: {e}", path.display()))?;
-            if items.len() != 1 {
-                return Err(format!("{}: expected exactly one definition", path.display()));
+            let (item, deps) = self.read_def(id)?;
+            if let Some(other) = self.names.insert(item.name.clone(), id) {
+                return Err(format!("`{}` is stored twice (defs/{other}.tn and defs/{id}.tn)", item.name));
             }
-            let item = items.pop().unwrap();
-            db.names.insert(item.name.clone(), id);
-            let deps = deps.split_whitespace().map(|s| s.to_string()).collect();
-            db.defs.insert(id, Def { id, item, deps, resolved: false });
+            self.defs.insert(id, Def { id, item, deps, own: String::new(), loaded: true, resolved: false });
         }
-        Ok(db)
+        let ids: Vec<usize> = self.defs.keys().copied().collect();
+        for id in &ids {
+            let own = self.own_hash(*id);
+            self.defs.get_mut(id).unwrap().own = own;
+        }
+        let path = self.dir.join("index");
+        io(std::fs::write(&path, self.index_text()), &path)?;
+        Ok(ids.len())
+    }
+
+    fn index_text(&self) -> String {
+        let mut out = String::new();
+        for d in self.defs.values() {
+            let deps: Vec<&str> = d.deps.iter().map(|s| s.as_str()).collect();
+            out.push_str(&format!("{}\t{}\t{}\t{}\n", d.id, d.own, deps.join(" "), stored().sig(&d.item)));
+        }
+        out
+    }
+
+    fn id_namer(&self) -> impl Fn(&str) -> String + '_ {
+        |n: &str| match self.names.get(n) {
+            Some(i) => format!("#{i}"),
+            None => n.to_string(),
+        }
+    }
+
+    fn own_hash(&self, id: usize) -> String {
+        let namer = self.id_namer();
+        hash(&Pr { namer: &namer, py: false, doc: false }.item(&self.defs[&id].item))
+    }
+
+    /// Reads the full stored text of the given definitions.
+    pub fn load(&mut self, ids: &[usize]) -> R<()> {
+        for id in ids {
+            if !self.defs[id].loaded {
+                let (item, _) = self.read_def(*id)?;
+                let d = self.defs.get_mut(id).unwrap();
+                d.item = item;
+                d.loaded = true;
+            }
+        }
+        Ok(())
     }
 
     pub fn get(&self, name: &str) -> R<&Def> {
@@ -96,8 +283,9 @@ impl Db {
         self.defs.values().filter(|d| d.deps.contains(name)).map(|d| d.id).collect()
     }
 
-    /// Resolves the given definitions so they can be run or compiled.
+    /// Loads and resolves the given definitions so they can be run or compiled.
     pub fn resolve(&mut self, ids: &[usize]) -> R<()> {
+        self.load(ids)?;
         let env = self.env();
         for id in ids {
             let d = self.defs.get_mut(id).unwrap();
@@ -110,12 +298,47 @@ impl Db {
         Ok(())
     }
 
-    fn save(&self, id: usize) -> R<()> {
-        let d = &self.defs[&id];
-        let deps: Vec<&str> = d.deps.iter().map(|s| s.as_str()).collect();
-        let text = format!("@deps {}\n{}", deps.join(" "), stored().item(&d.item));
-        let path = self.dir.join("defs").join(format!("{id}.tn"));
-        io(std::fs::write(&path, text), &path)
+    /// Makes a set of changes durable, all or nothing.
+    ///
+    /// Everything the write will do is first written to `journal.tmp`,
+    /// flushed to disk, and renamed to `journal`. The rename is atomic: from
+    /// that instant the write has happened, and before it nothing has. The
+    /// files are then updated and the journal removed. A process that dies
+    /// in between leaves the journal behind, and the next command to open
+    /// the database finishes the job.
+    fn commit(&mut self, written: &[usize], deleted: &[usize]) -> R<()> {
+        for id in written {
+            let own = self.own_hash(*id);
+            self.defs.get_mut(id).unwrap().own = own;
+        }
+        let mut j: Vec<u8> = Vec::new();
+        for id in written {
+            let d = &self.defs[id];
+            let deps: Vec<&str> = d.deps.iter().map(|s| s.as_str()).collect();
+            let text = format!("@deps {}\n{}", deps.join(" "), stored().item(&d.item));
+            j.extend(format!("put {id} {}\n", text.len()).bytes());
+            j.extend(text.bytes());
+        }
+        for id in deleted {
+            j.extend(format!("del {id}\n").bytes());
+        }
+        let index = self.index_text();
+        j.extend(format!("index {}\n", index.len()).bytes());
+        j.extend(index.bytes());
+
+        let tmp = self.dir.join("journal.tmp");
+        let journal = self.dir.join("journal");
+        let mut f = io(File::create(&tmp), &tmp)?;
+        io(f.write_all(&j), &tmp)?;
+        io(f.sync_all(), &tmp)?;
+        crash_point("before_journal");
+        io(std::fs::rename(&tmp, &journal), &journal)?;
+        if let Ok(d) = File::open(&self.dir) {
+            let _ = d.sync_all();
+        }
+        crash_point("after_journal");
+        apply_journal(&self.dir, &j)?;
+        io(std::fs::remove_file(&journal), &journal)
     }
 
     /// Adds or replaces definitions. All or nothing.
@@ -146,11 +369,13 @@ impl Db {
                         "replaced, interface unchanged"
                     };
                     d.item = item;
+                    d.loaded = true;
                     submitted.push((id, note));
                 }
                 None => {
                     self.names.insert(item.name.clone(), next);
-                    self.defs.insert(next, Def { id: next, item, deps: BTreeSet::new(), resolved: false });
+                    let d = Def { id: next, item, deps: BTreeSet::new(), own: String::new(), loaded: true, resolved: false };
+                    self.defs.insert(next, d);
                     submitted.push((next, "added"));
                     next += 1;
                 }
@@ -165,6 +390,8 @@ impl Db {
                 }
             }
         }
+        let todo: Vec<usize> = todo.into_iter().collect();
+        self.load(&todo)?;
         let env = self.env();
         let mut errors = Vec::new();
         for id in &todo {
@@ -188,9 +415,7 @@ impl Db {
             errors.push("nothing was changed".into());
             return Err(errors.join("\n"));
         }
-        for id in &todo {
-            self.save(*id)?;
-        }
+        self.commit(&todo, &[])?;
         let mut report: Vec<String> = submitted
             .iter()
             .map(|(id, note)| format!("ok  {} ({note})", stored().sig(&self.defs[id].item)))
@@ -226,13 +451,11 @@ impl Db {
             errors.push("nothing was changed".into());
             return Err(errors.join("\n"));
         }
-        for id in ids {
-            let d = self.defs.remove(&id).unwrap();
+        for id in &ids {
+            let d = self.defs.remove(id).unwrap();
             self.names.remove(&d.item.name);
-            let path = self.dir.join("defs").join(format!("{id}.tn"));
-            io(std::fs::remove_file(&path), &path)?;
         }
-        Ok(())
+        self.commit(&[], &ids)
     }
 
     /// Renames a definition and every reference to it. Returns how many
@@ -253,6 +476,7 @@ impl Db {
         if !touched.contains(&id) {
             touched.push(id);
         }
+        self.load(&touched)?;
         for t in &touched {
             let d = self.defs.get_mut(t).unwrap();
             rename_item(&mut d.item, old, new);
@@ -262,9 +486,7 @@ impl Db {
         }
         self.names.remove(old);
         self.names.insert(new.to_string(), id);
-        for t in &touched {
-            self.save(*t)?;
-        }
+        self.commit(&touched, &[])?;
         Ok(touched.len())
     }
 
@@ -273,13 +495,10 @@ impl Db {
     /// by id: editing another function's body, or renaming anything, leaves
     /// it unchanged.
     pub fn key(&self, id: usize, salt: &str) -> String {
-        let namer = |n: &str| match self.names.get(n) {
-            Some(i) => format!("#{i}"),
-            None => n.to_string(),
-        };
+        let namer = self.id_namer();
         let pr = Pr { namer: &namer, py: false, doc: false };
         let d = &self.defs[&id];
-        let mut s = format!("{salt}\n{}", pr.item(&d.item));
+        let mut s = format!("{salt}\n{}\n", d.own);
         let mut deps: Vec<usize> = d.deps.iter().filter_map(|n| self.names.get(n).copied()).collect();
         deps.sort();
         for dep in deps {

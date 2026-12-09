@@ -93,11 +93,11 @@ A generated database of 2,001 functions and one struct (20,005 lines as text):
 
 | Step | Time |
 |---|---|
-| Load all 2,002 definitions (`put`) | 141 ms |
-| Compile everything from nothing (`warm`) | 2.8 s |
-| Edit one function body: `put` (1 of 2,002 definitions checked) | 43 ms |
-| Run straight after that edit (2,000 native, 1 interpreted) | 67 ms |
-| Background compile of the edit (compile 42 ms, relink and load 180 ms) | 271 ms |
+| Load all 2,002 definitions (`put`) | 167 ms |
+| Compile everything from nothing (`warm`) | 3.0 s |
+| Edit one function body: `put` (1 of 2,002 definitions checked) | 19 ms |
+| Run straight after that edit (2,000 native, 1 interpreted) | 12 ms |
+| Background compile of the edit (compile 26 ms, relink and load 166 ms) | 199 ms |
 | Add a field to a struct that every function uses, then `warm` | 2.7 s |
 | Rename a function | 53 ms, nothing recompiled |
 | Optimised executable (`build`) | 2.3 s |
@@ -141,6 +141,30 @@ chain under 1,000,000, 10 queens), best of 3:
   `rt.c`. Generated C gives each intermediate value its own temporary so the
   evaluation order matches the interpreter.
 
+## Storage
+
+```
+tern.db/
+  defs/<id>.tn   one definition per file: the source of truth, plain text for git
+  index          id, hash, dependencies and signature per definition (derived)
+  lock           OS file lock: shared while reading, exclusive while writing
+  journal        present only while a write is being applied
+  cache/         generated C, object files, the linked library (derived)
+```
+
+- A write is put in full into `journal.tmp`, flushed, and renamed to
+  `journal`. That rename is the commit. The files are then updated and the
+  journal removed. If the process dies in between, the next command of any
+  kind finishes the write. `tests/run.sh` kills writes at each point and
+  checks the result.
+- The lock is an OS lock, so a writer that dies cannot leave it held.
+- Commands read the index and open a definition's file only when they need
+  its body. `ls`, `put` of one function and `run` take 5 to 20 ms at 2,000
+  definitions.
+- Commit `defs/` to git. `index` and `cache/` can be ignored; after `defs/`
+  changes underneath the tool (a checkout or merge), run `tern reindex` and
+  `tern check`.
+
 ## Limits of this MVP
 
 - Memory is never freed. There is no manual memory control, no floating point,
@@ -153,7 +177,6 @@ chain under 1,000,000, 10 queens), best of 3:
 - Development-compiled code was about 3x slower than the release build on the
   benchmark above (indirect calls, no inlining across definitions).
 - Changing a widely used struct recompiles every function that uses it.
-- Every command re-reads the whole database (about 40 ms at 2,000 definitions).
 - The interface is a command-line tool, not a server. Background compiles are
   not locked against each other; the last one to finish wins.
 - The Linux paths are written but untested.

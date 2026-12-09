@@ -31,6 +31,7 @@ read
   deps NAME           the definitions whose interfaces NAME relies on
   users NAME          the definitions that rely on NAME's interface
   check               recheck everything from scratch
+  reindex             rebuild the index from defs/ (after changing defs/ with git)
 
 run
   run [--interp] [--no-warm] [--stats]
@@ -224,16 +225,20 @@ fn build(db: &mut Db, out: &Path) -> R<()> {
     Ok(())
 }
 
-fn select<'a>(db: &'a Db, args: &[String]) -> R<Vec<&'a db::Def>> {
+fn select<'a>(db: &'a mut Db, args: &[String]) -> R<Vec<&'a db::Def>> {
     if args.is_empty() {
         return Err("give one or more names, or --all".into());
     }
+    let mut ids: Vec<usize> = if args[0] == "--all" {
+        db.defs.keys().copied().collect()
+    } else {
+        args.iter().map(|n| db.get(n).map(|d| d.id)).collect::<R<_>>()?
+    };
     if args[0] == "--all" {
-        let mut all: Vec<&db::Def> = db.defs.values().collect();
-        all.sort_by_key(|d| (matches!(d.item.kind, ItemKind::Fn(_)), d.item.name.clone()));
-        return Ok(all);
+        ids.sort_by_key(|id| (matches!(db.defs[id].item.kind, ItemKind::Fn(_)), db.defs[id].item.name.clone()));
     }
-    args.iter().map(|n| db.get(n)).collect()
+    db.load(&ids)?;
+    Ok(ids.iter().map(|id| &db.defs[id]).collect())
 }
 
 fn real_main() -> R<()> {
@@ -256,7 +261,7 @@ fn real_main() -> R<()> {
         print!("{USAGE}");
         return Ok(());
     }
-    let mut db = Db::open(&dir)?;
+    let mut db = Db::open(&dir, matches!(cmd.as_str(), "put" | "rm" | "mv" | "reindex"))?;
     match cmd.as_str() {
         "put" => {
             let text = read_inputs(rest)?;
@@ -287,7 +292,7 @@ fn real_main() -> R<()> {
         }
         "show" | "view" => {
             let pr = if cmd == "show" { print::stored() } else { print::reading() };
-            let texts: Vec<String> = select(&db, rest)?.iter().map(|d| pr.item(&d.item)).collect();
+            let texts: Vec<String> = select(&mut db, rest)?.iter().map(|d| pr.item(&d.item)).collect();
             print!("{}", texts.join("\n"));
         }
         "deps" | "users" => {
@@ -302,6 +307,10 @@ fn real_main() -> R<()> {
             for id in ids {
                 println!("{}", print::stored().sig(&db.defs[&id].item));
             }
+        }
+        "reindex" => {
+            let n = db.rebuild_index()?;
+            println!("rebuilt the index from {n} stored definitions");
         }
         "check" => {
             let ids: Vec<usize> = db.defs.keys().copied().collect();
