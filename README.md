@@ -543,13 +543,26 @@ There is no collector, and nothing pauses.
 - Values that refer to each other in a ring are never freed. Nothing in the
   tests or the two large programs builds one.
 
-Against the collector this replaced, on the two large programs built for
-the evaluation (unchanged, one machine, best of several runs):
+Compiled code allocates as little as it can around that:
 
-| | Collector | Counting | Rust |
-|---|---|---|---|
-| Depot, 20,000 orders | 1.06 s | 0.34 s, 183 MB | 0.37 s, 121 MB |
-| Quiver, 100,000 relationships | 2.00 s, 850 MB | 1.0 s, 228 MB | 0.60 s, 322 MB |
+- A release build keeps a `result`, and a value of an enum whose variants
+  have at most one field, out of the heap while it is in a local, a
+  parameter or a function's result. It becomes a block only when stored in
+  a list, map, struct or another value.
+- A list's first 16 items and a map's first 8 entries are in its own block.
+  A map that small is searched in order, with no table.
+- A local is dropped where the block that declared it ends, so a large
+  function pays only for the locals of the path it took. Returning a local
+  hands it back with no count changed.
+
+The two large programs built for the evaluation, unchanged, on their speed
+scripts (one machine, best of five; the Rust versions are what an agent
+wrote for the same tickets, built with `cargo build --release`):
+
+| | Collector | Counting | With the above | Rust |
+|---|---|---|---|---|
+| Depot, 20,000 orders | 1.06 s | 0.34 s | 0.25 s, 168 MB | 0.34 s, 121 MB |
+| Quiver, 100,000 relationships | 2.00 s, 850 MB | 1.0 s | 0.44 s, 194 MB | 0.55 s, 322 MB |
 
 ## Limits
 

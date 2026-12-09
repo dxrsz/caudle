@@ -246,6 +246,93 @@ API int64_t tr_alloc(int64_t words, int64_t mask) {
   return (int64_t)p;
 }
 
+#ifdef TR_STATIC
+/* A release build keeps a result, and a value of an enum whose variants have
+ * at most one field, out of the heap while it is in a local, a parameter or
+ * a function's result. These are those forms. Each owns what a block of the
+ * same value would: `keep` takes a reference of the holder's own, `free`
+ * gives it up, `box` hands the value over as a block, and `un` takes a block
+ * over and gives the value.
+ *
+ * tr_res: `e` is 0 for ok, and `v` is the value or the error's message.
+ * `ok` says whether the value is counted; a message always is.
+ * tr_en: the variant, its field, and the block this was read from if any:
+ * while it has one, that is what it owns, and storing it again makes no new
+ * block. `refs` has a bit for each variant whose field is counted, `unit`
+ * for each with no field, which is one shared block.
+ * tr_res2: a result of such an enum; an error's message is in `v.v`. */
+typedef struct { int64_t e, v; } tr_res;
+typedef struct { int64_t e, v, w; } tr_en;
+typedef struct { int64_t e; tr_en v; } tr_res2;
+static const struct { tr_head h; int64_t w[2]; } tr_unit[64] = { { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 0, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 1, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 2, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 3, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 4, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 5, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 6, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 7, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 8, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 9, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 10, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 11, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 12, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 13, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 14, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 15, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 16, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 17, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 18, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 19, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 20, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 21, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 22, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 23, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 24, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 25, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 26, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 27, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 28, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 29, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 30, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 31, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 32, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 33, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 34, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 35, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 36, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 37, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 38, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 39, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 40, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 41, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 42, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 43, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 44, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 45, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 46, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 47, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 48, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 49, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 50, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 51, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 52, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 53, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 54, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 55, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 56, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 57, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 58, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 59, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 60, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 61, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 62, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 63, 0 } } };
+
+static inline tr_res tr_res_keep(tr_res r, int ok) {
+  if (r.e || ok) tr_retain(r.v);
+  return r;
+}
+static inline void tr_res_free(tr_res r, int ok) {
+  if (r.e || ok) tr_drop(r.v);
+}
+static inline int64_t tr_res_box(tr_res r, int ok) {
+  int64_t *p = (int64_t *)tr_alloc(2, r.e || ok ? 2 : 0);
+  p[0] = r.e;
+  p[1] = r.v;
+  return (int64_t)p;
+}
+static inline tr_res tr_res_un(int64_t w, int ok) {
+  int64_t *p = (int64_t *)w;
+  tr_res r = { p[0], p[1] };
+  if (r.e || ok) tr_retain(r.v);
+  tr_drop(w);
+  return r;
+}
+static inline tr_en tr_en_keep(tr_en x, uint64_t refs) {
+  if (x.w) tr_retain(x.w);
+  else if ((refs >> x.e) & 1) tr_retain(x.v);
+  return x;
+}
+static inline void tr_en_free(tr_en x, uint64_t refs) {
+  if (x.w) tr_drop(x.w);
+  else if ((refs >> x.e) & 1) tr_drop(x.v);
+}
+static inline int64_t tr_en_box(tr_en x, uint64_t unit, uint64_t refs) {
+  if (x.w) return x.w;
+  if ((unit >> x.e) & 1) return (int64_t)tr_unit[x.e].w;
+  int64_t *p = (int64_t *)tr_alloc(2, (refs >> x.e) & 1 ? 2 : 0);
+  p[0] = x.e;
+  p[1] = x.v;
+  return (int64_t)p;
+}
+static inline tr_en tr_en_un(int64_t w) {
+  int64_t *p = (int64_t *)w;
+  return (tr_en){ p[0], p[1], w };
+}
+static inline tr_res2 tr_res2_keep(tr_res2 r, uint64_t refs) {
+  if (r.e) tr_retain(r.v.v);
+  else tr_en_keep(r.v, refs);
+  return r;
+}
+static inline void tr_res2_free(tr_res2 r, uint64_t refs) {
+  if (r.e) tr_drop(r.v.v);
+  else tr_en_free(r.v, refs);
+}
+static inline int64_t tr_res2_box(tr_res2 r, uint64_t unit, uint64_t refs) {
+  int64_t inner = r.e ? r.v.v : tr_en_box(r.v, unit, refs);
+  int64_t *p = (int64_t *)tr_alloc(2, 2);
+  p[0] = r.e;
+  p[1] = inner;
+  return (int64_t)p;
+}
+static inline tr_res2 tr_res2_un(int64_t w) {
+  int64_t *p = (int64_t *)w;
+  tr_res2 r;
+  if (p[0]) r = (tr_res2){ p[0], { 0, tr_retain(p[1]), 0 } };
+  else r = (tr_res2){ 0, tr_en_un(tr_retain(p[1])) };
+  tr_drop(w);
+  return r;
+}
+#endif
+
 typedef struct { int64_t key, val; uint64_t hash; int64_t live; } tr_ent;
 typedef struct {
   int64_t text;   /* keys are text (1) or int (0) */
@@ -275,7 +362,7 @@ static void tr_bury(int64_t w) {
     tr_list *l = (tr_list *)w;
     if (h->refs)
       for (int64_t i = 0; i < l->len; i++) tr_drop(l->d[i]);
-    tr_free_block(l->d);
+    if (l->d != (int64_t *)(l + 1)) tr_free_block(l->d);
   } else if (h->kind == TR_MAP) {
     tr_map *m = (tr_map *)w;
     if (h->refs)
@@ -284,8 +371,8 @@ static void tr_bury(int64_t w) {
           if (h->refs & TR_KEYS) tr_drop(m->e[i].key);
           if (h->refs & TR_VALUES) tr_drop(m->e[i].val);
         }
-    tr_free_block(m->e);
-    tr_free_block(m->idx);
+    if (m->e != (tr_ent *)(m + 1)) tr_free_block(m->e);
+    if (m->idx) tr_free_block(m->idx);
   }
   tr_free_block((void *)w);
 }
@@ -411,11 +498,23 @@ API int64_t tr_mod(int64_t a, int64_t b) {
   return a % b;
 }
 
+/* A list's items start out in the list's own block, when there is room for
+ * them there, and move to a block of their own when it grows past that. */
+#define TR_LIST_ROOM 16
+static int64_t *tr_list_own(tr_list *l) { return (int64_t *)(l + 1); }
+
 API int64_t tr_list_new(int64_t cap) {
-  tr_list *l = tr_new(sizeof(tr_list), TR_LIST, 0);
+  if (cap < 4) cap = 4;
+  tr_list *l;
+  if (cap <= TR_LIST_ROOM) {
+    l = tr_new(sizeof(tr_list) + (size_t)cap * 8, TR_LIST, 0);
+    l->d = tr_list_own(l);
+  } else {
+    l = tr_new(sizeof(tr_list), TR_LIST, 0);
+    l->d = tr_mem((size_t)cap * 8);
+  }
   l->len = 0;
-  l->cap = cap < 4 ? 4 : cap;
-  l->d = tr_mem((size_t)l->cap * 8);
+  l->cap = cap;
   return (int64_t)l;
 }
 
@@ -463,7 +562,13 @@ API int64_t tr_push_own(int64_t lw, int64_t v) {
   TR_USE(lw);
   if (l->len == l->cap) {
     l->cap *= 2;
-    l->d = tr_grow(l->d, (size_t)l->cap * 8);
+    if (l->d == tr_list_own(l)) {
+      int64_t *d = tr_mem_bytes((size_t)l->cap * 8);
+      memcpy(d, l->d, (size_t)l->len * 8);
+      l->d = d;
+    } else {
+      l->d = tr_grow(l->d, (size_t)l->cap * 8);
+    }
   }
   l->d[l->len++] = v;
   return 0;
@@ -531,9 +636,14 @@ API int64_t tr_chr(int64_t c) {
 }
 
 API int64_t tr_int_to_text(int64_t n) {
-  char buf[32];
-  int len = snprintf(buf, sizeof buf, "%lld", (long long)n);
-  return tr_text_new((int64_t)buf, len);
+  char buf[32], *p = buf + sizeof buf;
+  uint64_t m = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
+  do {
+    *--p = (char)('0' + m % 10);
+    m /= 10;
+  } while (m);
+  if (n < 0) *--p = '-';
+  return tr_text_new((int64_t)p, buf + sizeof buf - p);
 }
 
 API int64_t tr_bool_to_text(int64_t b) { return b ? tr_text_new((int64_t)"true", 4) : tr_text_new((int64_t)"false", 5); }
@@ -820,16 +930,19 @@ API int64_t tr_sort_texts(int64_t l) { return tr_sort(l, 1); }
 
 /* ---- maps: hash table that remembers insertion order ---- */
 
+#define TR_MAP_ROOM 8
 API int64_t tr_map_new(int64_t text) {
-  tr_map *m = tr_new(sizeof(tr_map), TR_MAP, 0);
+  /* The first entries are in the map's own block and are found by looking
+   * through them, which for so few is quicker than a table. The table and a
+   * block for the entries are made when it grows past them. */
+  tr_map *m = tr_new(sizeof(tr_map) + TR_MAP_ROOM * sizeof(tr_ent), TR_MAP, 0);
   TR_H(m)->refs = text ? TR_KEYS : 0;
   m->text = text;
   m->len = m->used = 0;
-  m->cap = 8;
-  m->e = tr_mem((size_t)m->cap * sizeof(tr_ent));
-  m->slots = 16;
-  m->idx = tr_mem_bytes((size_t)m->slots * 8);
-  memset(m->idx, 0, (size_t)m->slots * 8);
+  m->cap = TR_MAP_ROOM;
+  m->e = (tr_ent *)(m + 1);
+  m->slots = 0;
+  m->idx = 0;
   return (int64_t)m;
 }
 
@@ -848,6 +961,13 @@ static uint64_t tr_hash(const tr_map *m, int64_t k) {
 
 /* Position of the live entry for k, or -1. */
 static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
+  if (!m->idx) {
+    for (int64_t i = 0; i < m->used; i++) {
+      const tr_ent *e = &m->e[i];
+      if (e->live && e->hash == h && (m->text ? tr_text_eq(e->key, k) : e->key == k)) return i;
+    }
+    return -1;
+  }
   for (uint64_t s = h & (uint64_t)(m->slots - 1);; s = (s + 1) & (uint64_t)(m->slots - 1)) {
     int64_t at = m->idx[s];
     if (at == 0) return -1;
@@ -857,6 +977,7 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
 }
 
 static void tr_map_place(tr_map *m, int64_t pos) {
+  if (!m->idx) return;
   uint64_t s = m->e[pos].hash & (uint64_t)(m->slots - 1);
   while (m->idx[s]) s = (s + 1) & (uint64_t)(m->slots - 1);
   m->idx[s] = pos + 1;
@@ -876,19 +997,30 @@ API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
     return 0;
   }
   if (refs & TR_KEYS) tr_retain(k);
-  if (m->used == m->cap || (m->used + 1) * 2 > m->slots) {
+  if (m->used == m->cap || (m->idx && (m->used + 1) * 2 > m->slots)) {
     /* Rebuild without the removed entries, growing if still crowded. */
     int64_t n = 0;
     for (int64_t i = 0; i < m->used; i++)
       if (m->e[i].live) m->e[n++] = m->e[i];
     m->used = n;
-    while (m->cap < (n + 1) * 2) m->cap *= 2;
-    m->e = tr_grow(m->e, (size_t)m->cap * sizeof(tr_ent));
-    while (m->slots < m->cap * 2) m->slots *= 2;
-    tr_free_block(m->idx);
-    m->idx = tr_mem_bytes((size_t)m->slots * 8);
-    memset(m->idx, 0, (size_t)m->slots * 8);
-    for (int64_t i = 0; i < n; i++) tr_map_place(m, i);
+    if (m->cap < (n + 1) * 2) {
+      while (m->cap < (n + 1) * 2) m->cap *= 2;
+      if (m->e == (tr_ent *)(m + 1)) {
+        tr_ent *e = tr_mem_bytes((size_t)m->cap * sizeof(tr_ent));
+        memcpy(e, m->e, (size_t)n * sizeof(tr_ent));
+        m->e = e;
+      } else {
+        m->e = tr_grow(m->e, (size_t)m->cap * sizeof(tr_ent));
+      }
+    }
+    if (m->cap > TR_MAP_ROOM) {
+      if (m->slots == 0) m->slots = 16;
+      while (m->slots < m->cap * 2) m->slots *= 2;
+      if (m->idx) tr_free_block(m->idx);
+      m->idx = tr_mem_bytes((size_t)m->slots * 8);
+      memset(m->idx, 0, (size_t)m->slots * 8);
+      for (int64_t i = 0; i < n; i++) tr_map_place(m, i);
+    }
   }
   tr_ent *e = &m->e[m->used];
   e->key = k;

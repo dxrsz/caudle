@@ -582,6 +582,15 @@ programs, unchanged (details in `quiver/memory/COUNTING.md`):
 | Quiver speed ticket | 2.00 s, 850 MB | 0.90-1.10 s, 228 MB | 0.60 s, 322 MB |
 | Depot speed ticket | 1.06 s | 0.34 s, 183 MB | 0.37 s, 121 MB |
 
-Keeping results and small enum values out of the heap was taken out when
-counting went in, and has not been redone on top of it.
+**After allocating less** (results and small enum values out of the heap
+again, small lists and maps as one block, locals dropped where their block
+ends):
 
+| Best of five | Tern | Rust |
+|---|---|---|
+| Quiver speed ticket | 0.44 s, 194 MB | 0.55 s, 322 MB |
+| Depot speed ticket | 0.25 s, 168 MB | 0.34 s, 121 MB |
+
+The Tern builds of both programs are now faster than the Rust builds on
+these scripts. They are two agent-written programs per product, neither
+tuned by hand, so it is a statement about these programs.

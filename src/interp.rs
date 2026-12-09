@@ -183,7 +183,7 @@ impl<'a> Machine<'a> {
         }
         let flow = self.exec(&f.body, frame, tag);
         for (i, counted) in refs.iter().enumerate() {
-            if *counted {
+            if *counted && frame[i] != 0 {
                 self.rt(self.retain + 1, &[frame[i]]);
             }
         }
