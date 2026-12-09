@@ -1,0 +1,19 @@
+TRADE a d 100 4
+BIDS
+100 1 1 1
+ASKS
+100 2 1 1
+101 3 1 1
+AMENDED b 1
+REJECT 7
+NOTFOUND zz
+POSITION ann 4 0
+POSITION bob 0 4
+POSITION carl 0 0
+TRADE e c 100 2
+TRADE e b 101 1
+BIDS
+101 6 1 1
+100 1 1 1
+ASKS
+SUMMARY trades=3 volume=7 notional=701 resting=2 owners=2

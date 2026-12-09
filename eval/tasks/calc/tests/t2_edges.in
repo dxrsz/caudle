@@ -1,0 +1,32 @@
+print -7 / 2
+print -7 % 2
+print 7 / -2
+print 7 % -2
+print --3
+print 2-3-4
+print 2*3%4
+print 100/7/2
+let let = 5
+let print = let * 2
+print print
+print let+print
+print(1+2)*3
+print-4
+let a=1
+let a = a / 0
+print a
+print b / 0
+print 0 / 0 + b
+print 1 / 0 +
+print 999999999 * 999999999
+print 0000000012
+print 000000012
+print 2 - -2
+print 2--2
+print ((((3))))
+print 3 % (2 - 2)
+let _ = 7
+print _ * _
+print a1
+let a1 = a
+print a1

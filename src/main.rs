@@ -256,13 +256,19 @@ fn real_main() -> R<()> {
         return Ok(());
     };
     let rest = &args[1..];
-    let has = |flag: &str| rest.iter().any(|a| a == flag);
     if matches!(cmd.as_str(), "help" | "--help" | "-h") {
         print!("{USAGE}");
         return Ok(());
     }
     let mut db = Db::open(&dir, matches!(cmd.as_str(), "put" | "rm" | "mv" | "reindex"))?;
-    match cmd.as_str() {
+    let result = command(&mut db, &cmd, rest);
+    log(&dir, &args, result.as_ref().err().map_or("ok", |e| e.as_str()));
+    result
+}
+
+fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
+    let has = |flag: &str| rest.iter().any(|a| a == flag);
+    match cmd {
         "put" => {
             let text = read_inputs(rest)?;
             for line in db.put(&text)? {
@@ -292,7 +298,7 @@ fn real_main() -> R<()> {
         }
         "show" | "view" => {
             let pr = if cmd == "show" { print::stored() } else { print::reading() };
-            let texts: Vec<String> = select(&mut db, rest)?.iter().map(|d| pr.item(&d.item)).collect();
+            let texts: Vec<String> = select(db, rest)?.iter().map(|d| pr.item(&d.item)).collect();
             print!("{}", texts.join("\n"));
         }
         "deps" | "users" => {
@@ -319,26 +325,40 @@ fn real_main() -> R<()> {
         }
         "status" => {
             let ids = db.fn_ids();
-            let m = read_manifest(&db);
-            let current = current_keys(&db).iter().filter(|(id, k)| m.as_ref().is_some_and(|m| m.keys.get(id) == Some(k))).count();
+            let m = read_manifest(db);
+            let current = current_keys(db).iter().filter(|(id, k)| m.as_ref().is_some_and(|m| m.keys.get(id) == Some(k))).count();
             println!("{} definitions, {} functions, {current} with current compiled code", db.defs.len(), ids.len());
         }
-        "warm" => warm(&mut db, has("--quiet"))?,
+        "warm" => warm(db, has("--quiet"))?,
         "run" => {
             // --mix 0|1 (for testing): interpret every function with that id parity.
             let mix = rest.iter().position(|a| a == "--mix").and_then(|i| rest.get(i + 1)).and_then(|v| v.parse().ok());
-            run(&mut db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix)?
+            run(db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix)?
         }
         "build" => {
             let [flag, out] = rest else { return Err("usage: tern build -o FILE".into()) };
             if flag != "-o" {
                 return Err("usage: tern build -o FILE".into());
             }
-            build(&mut db, Path::new(out))?;
+            build(db, Path::new(out))?;
         }
         other => return Err(format!("unknown command `{other}`; run `tern help`")),
     }
     Ok(())
+}
+
+/// Appends one line per command to `<db>/log`: time, outcome, command. A
+/// record of how the database was used; nothing reads it back.
+fn log(dir: &Path, args: &[String], outcome: &str) {
+    use std::io::Write;
+    if args.iter().any(|a| a == "--quiet") {
+        return;
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let first = outcome.lines().next().unwrap_or("");
+    if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(dir.join("log")) {
+        let _ = writeln!(f, "{secs}\t{}\t{first}", args.join(" "));
+    }
 }
 
 fn main() {

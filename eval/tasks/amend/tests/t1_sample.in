@@ -1,0 +1,13 @@
+BUY a 100 5 ann
+SELL b 101 3 bob
+SELL c 100 2 ann
+SELL d 100 4 bob
+BOOK
+AMEND b 1
+AMEND b 1
+AMEND zz 1
+POSITION ann
+POSITION bob
+POSITION carl
+BUY e 101 9
+BOOK

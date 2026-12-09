@@ -1,0 +1,19 @@
+LINES 4
+WORDS 21
+UNIQUE 17
+TOP
+a 2
+abcdefgh 2
+b 2
+c 2
+hgfedcba 1
+oo 1
+pp 1
+qq 1
+rr 1
+ss 1
+LONGEST abcdefgh
+LENGTHS
+1 6
+2 12
+8 3

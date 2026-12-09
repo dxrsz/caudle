@@ -1,0 +1,11 @@
+TOP 100 101
+TRADE a c 100 5
+BIDS
+ASKS
+99 2 1
+101 3 1
+CANCELLED b 3
+NOTFOUND a
+REJECT 8
+REJECT 10
+SUMMARY trades=1 volume=5 notional=500 resting=1
