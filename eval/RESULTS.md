@@ -348,3 +348,60 @@ model state a structural change ("add a parameter to `percent` and to
 everything that must pass it") instead of scripting it over text.
 
 Data: `eval/wide/results_large.tsv`.
+
+## Stating the change: add-param, then contexts
+
+Two further rounds on the same 3,687-definition system and the same task,
+each after adding the thing the previous round pointed at. Rust numbers are
+those of the section above; nothing about the Rust side changed.
+
+**`tern add-param` and `tern replace`.** One command threads a new parameter
+up every chain of callers; the other makes the same text edit in many
+definitions. Both are a single checked write. Two runs were made with a
+SPEC.md whose example for the command used this task's own names; an agent
+said so, and those runs are in the data but not counted. The example was
+rewritten on another subject and two more runs made.
+
+**Contexts.** `context NAME: TYPE = DEFAULT` and `with NAME = VALUE { ... }`:
+a value read without being passed, set for everything a block calls. Added
+because every agent given a free hand had reached for exactly this, in Rust
+with a thread-local and once in Tern through a static hidden in a `rust fn`.
+
+All runs passed all 12 hidden tests, also as release builds.
+
+| | Tokens | Tool calls | Seconds | What changed |
+|---|---|---|---|---|
+| Rust, as asked | 72,700 | 7.5 | 36 | 8 files (thread-local) |
+| Rust, explicit argument | 78,500 | 10.5 | 52 | 614 files |
+| Tern, before either | 96,700 | 11.5 | 66 | 1,850 definitions, or a Rust static |
+| Tern with add-param (2 fair runs) | 96,900 | 13.5 | 57 | 821 functions by one command |
+| Tern with contexts (2 runs) | 88,900 | 10 | 50 | 9 definitions |
+
+- **add-param was found and used unprompted**, by all four agents, and did
+  in 0.2 seconds what had taken a script. It saved time and no tokens: the
+  agents spent the same effort finding where percentages were worked out,
+  which was most of the job all along.
+- **With contexts, both agents chose a context**, changed nine definitions,
+  and finished in the time Rust takes when made to pass the argument, and
+  14 seconds behind Rust using a thread-local. One wrapped a loop body in
+  `with` and left it by `continue`, which the test suite covers.
+- **What is left is the cost of an unfamiliar language.** Tern with contexts
+  is about 16,000 tokens and 14 seconds behind Rust doing the equivalent
+  thing. SPEC.md is 29 KB, very roughly 8,000 tokens, read in the first tool
+  call. The Rust agents read nothing before starting. I do not see a way to
+  remove that for a model that has not been trained on the language, short
+  of making the reference shorter, and it is already the minimum that got
+  every write accepted in the earlier rounds.
+
+So on this task Tern went from clearly worse than Rust to level with it apart
+from the reading. It did not go past it, and nothing measured here shows a
+definition database beating files for a model. The checker catches what
+rustc catches; `find` finds what `grep` finds; a context is a thread-local
+with a scope. Where the design is actually different from Rust was not
+measurable with these tests: a write that is refused instead of leaving a
+broken tree for the next reader, a rename or a move that rewrites one file,
+and a change that runs at once without a build. Those matter with several
+writers and with slow builds, and this system had one writer and a build
+that takes a third of a second.
+
+Data: `eval/wide/results_large.tsv`.

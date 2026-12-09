@@ -131,6 +131,30 @@ money::    (5 definitions)
     fn total(o: Order, r: Rate) -> int
 ```
 
+## Wide changes: contexts, add-param, replace
+
+Tern has no global variables, which makes a function's signature its whole
+interface and is what lets a write be checked against just the definitions
+that depend on it. The price is that a value needed deep in a program has to
+get there. In testing, every model given a free hand avoided threading one
+through hundreds of functions: in Rust with a thread-local, and once in Tern
+by hiding a static inside a `rust fn`. Three things answer that.
+
+- **Contexts.** `context zone: text = "UTC"` declares a value that code reads
+  like a variable without being passed it. `with zone = req.zone { ... }`
+  sets it for everything the block does and calls, and every way out of the
+  block puts the old value back. It is a definition like any other: readers
+  depend on it, so `tern find --reaches zone` lists them, and changing its
+  type rechecks them. It works the same interpreted, compiled and in a page.
+- **`tern add-param`.** When the value should be a parameter, say so:
+  `tern add-param 'zone: text' format_time --from Request.zone` adds the
+  parameter and walks up every chain of callers, passing `req.zone` where a
+  function is given a `Request` and adding the parameter where it is not. On
+  the 3,687-definition test system one command changed 821 functions and
+  1,703 calls in 0.2 s, as one checked write.
+- **`tern replace OLD NEW`.** The same text edit in every definition that
+  has it, shown before it is made and checked like any write.
+
 ## Rust interop
 
 ```
@@ -362,8 +386,16 @@ Scopes, `tern index` and `tern find` were added after that, and the change
 repeated on a system ten times larger (3,687 definitions). The agents used
 them and found everything, but Rust with `grep` was still cheaper: about
 78,500 tokens and 52 seconds against 96,700 and 66. Ten times the code cost
-both languages about the same as the small system. All of it is in
-[eval/RESULTS.md](eval/RESULTS.md).
+both languages about the same as the small system.
+
+Two more rounds followed, each adding what the last one pointed at:
+`tern add-param` (used unprompted by every agent; saved time, not tokens) and
+contexts (both agents chose one, changed nine definitions, and took 50
+seconds against Rust's 36 with a thread-local and 52 passing the argument).
+That leaves Tern level with Rust on this task apart from reading the
+reference, about 16,000 tokens and 14 seconds, which is the cost of a
+language the model was not trained on. Nothing measured shows the database
+beating files. All of it is in [eval/RESULTS.md](eval/RESULTS.md).
 
 ## How it works
 
@@ -454,8 +486,9 @@ by coincidence. It cannot free one that is in use.
   each call from the page returns.
 
 A program that builds 20 million short-lived structs, lists, maps and trees
-used 2.8 GB before the collector and peaks at 120 MB with it. It takes 2.9
-seconds where it took 1.6.
+used 2.8 GB before the collector and peaks at 120 MB with it. It takes 2.0
+seconds where it took 1.5. Freed small blocks are kept by size and handed
+out again, which is most of why the cost is that low.
 
 ## Limits
 
@@ -465,7 +498,7 @@ seconds where it took 1.6.
 - Memory is freed by a simple collector that stops the program while it
   works (see "Memory" below). It has no generations and does not move
   values, so a program that allocates heavily runs slower than it did when
-  nothing was freed: 1.8 times slower on the worst case measured.
+  nothing was freed: 1.3 times slower on the worst case measured.
 - `rust type` values are never freed, nor is any Tern value handed to Rust as
   `tern::Any`.
 - There are no closures, user generics, modules or concurrency.

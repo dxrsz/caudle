@@ -9,3 +9,5 @@ tern-3	add-param available; spec example mirrored the task (not a fair run)	12/1
 tern-4	add-param available; spec example mirrored the task (not a fair run)	12/12	96829	11	51.3	2 add-param, 3 replace
 tern-5	add-param available	12/12	98874	13	51.9	1 add-param, 2 replace
 tern-6	add-param available	12/12	94949	14	62.4	2 add-param
+tern-7	contexts available	12/12	87341	9	46.0	9 definitions: one context, set in main
+tern-8	contexts available	12/12	90540	11	53.4	9 definitions: one context, set in main

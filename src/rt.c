@@ -164,13 +164,46 @@ static void tr_gc_init(void) {
   }
 }
 
+/* Small blocks that have been freed are kept, by size, and handed out again:
+ * most allocations are small and short-lived, and this is several times
+ * quicker than going back to the system for each. */
+#define TR_CLASSES 64
+static tr_block *tr_spare[TR_CLASSES];
+static size_t tr_class(size_t n) { return (TR_HEAD + n + TR_PAD + 15) / 16; }
+
+static void tr_give_back(tr_block *b) {
+  size_t c = tr_class(b->size);
+  if (c < TR_CLASSES) {
+    *(tr_block **)((char *)b + TR_HEAD) = tr_spare[c];
+    tr_spare[c] = b;
+  } else {
+    free(b);
+  }
+}
+
+static tr_block *tr_take(size_t n, int kind) {
+  size_t c = tr_class(n);
+  if (c < TR_CLASSES) {
+    tr_block *b = tr_spare[c];
+    if (b) {
+      tr_spare[c] = *(tr_block **)((char *)b + TR_HEAD);
+      if (kind == TR_WORDS) memset((char *)b + TR_HEAD, 0, c * 16 - TR_HEAD);
+      else *(tr_block **)((char *)b + TR_HEAD) = 0;
+      return b;
+    }
+    /* The whole of its size class, so that it can serve any size in it. */
+    return kind == TR_WORDS ? calloc(1, c * 16) : malloc(c * 16);
+  }
+  return kind == TR_WORDS ? calloc(1, TR_HEAD + n + TR_PAD) : malloc(TR_HEAD + n + TR_PAD);
+}
+
 static void *tr_block_new(size_t n, int kind) {
   if (!tr_gc_ready) tr_gc_init();
   if (((tr_stress && ++tr_tick % tr_stress == 0) || tr_since > tr_limit) && !tr_gc_off) tr_collect();
-  tr_block *b = kind == TR_WORDS ? calloc(1, TR_HEAD + n + TR_PAD) : malloc(TR_HEAD + n + TR_PAD);
+  tr_block *b = tr_take(n, kind);
   if (!b) {
     tr_collect();
-    b = kind == TR_WORDS ? calloc(1, TR_HEAD + n + TR_PAD) : malloc(TR_HEAD + n + TR_PAD);
+    b = tr_take(n, kind);
     if (!b) tr_die("out of memory");
   }
   if (tr_nblocks == tr_cap_blocks) {
@@ -200,7 +233,7 @@ static void tr_release(void *p) {
   last->index = b->index;
   tr_sorted = 0;
   tr_live -= b->size;
-  free(b);
+  tr_give_back(b);
 }
 
 static void *tr_grow(void *p, size_t n) {
@@ -331,7 +364,7 @@ __attribute__((noinline)) static void tr_collect(void) {
   for (size_t i = 0; i < tr_nblocks; i++) {
     tr_block *b = tr_blocks[i];
     if (!b->mark) {
-      free(b);
+      tr_give_back(b);
       continue;
     }
     b->mark = 0;
