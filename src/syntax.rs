@@ -166,6 +166,8 @@ pub enum SK {
 pub struct Arm {
     pub variant: String,
     pub binds: Vec<(String, usize)>,
+    /// The type of each field of the variant; set by the checker.
+    pub tys: Vec<Ty>,
     pub tag: usize,
     pub body: Vec<Stmt>,
     pub line: u32,
@@ -936,7 +938,7 @@ impl Parser {
                     if self.eat("=") {
                         return Err(format!("line {line}: an arm is `Variant(a, b) {{ ... }}`, with no `=>`"));
                     }
-                    arms.push(Arm { variant, binds, tag: 0, body: self.block()?, line });
+                    arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: self.block()?, line });
                 }
                 SK::Match { subject, arms, els }
             }

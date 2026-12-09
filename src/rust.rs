@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-10";
+const VERSION: &str = "glue-11";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -326,32 +326,19 @@ pub mod tern {
     extern "C" {
         fn tr_text_new(bytes: i64, len: i64) -> i64;
         fn tr_list_new(cap: i64) -> i64;
-        fn tr_push(list: i64, v: i64) -> i64;
         fn tr_fault(text: i64) -> i64;
         fn tr_call(id: i64, args: *const i64, n: i64) -> i64;
-        fn tr_gc_pin(w: i64) -> i64;
-        fn tr_gc_root_mark() -> i64;
-        fn tr_gc_root_push(w: i64) -> i64;
-        fn tr_gc_root_reset(mark: i64) -> i64;
+        fn tr_push_own(list: i64, v: i64) -> i64;
+        fn tr_retain(w: i64) -> i64;
+        fn tr_refs(w: i64, refs: i64) -> i64;
     }
 
-    /// Tern's collector reads the native stack but not Rust's heap. While a
-    /// `rust fn` runs, its arguments are kept alive by this guard, wherever
-    /// Rust has put them (a `&str` borrowed from a text may sit in a `Vec`).
-    pub struct Roots(i64);
-    pub fn roots(words: &[i64]) -> Roots {
-        unsafe {
-            let mark = tr_gc_root_mark();
-            for w in words {
-                tr_gc_root_push(*w);
-            }
-            Roots(mark)
-        }
-    }
-    impl Drop for Roots {
-        fn drop(&mut self) {
-            unsafe { tr_gc_root_reset(self.0) };
-        }
+    /// Tern lends a `rust fn` its arguments for the length of the call, and
+    /// frees nothing it was lent meanwhile, so a `&str` borrowed from a text
+    /// stays good wherever Rust puts it. (Kept as a guard for generated code.)
+    pub struct Roots;
+    pub fn roots(_words: &[i64]) -> Roots {
+        Roots
     }
 
     /// A Tern value Rust cannot look inside (a struct, enum, map, ...). It can
@@ -372,10 +359,9 @@ pub mod tern {
             fault("Rust called a Tern function from another thread; callbacks must come from the thread the program runs on");
         }
         unsafe {
-            let w = tr_call(id, args.as_ptr(), args.len() as i64);
-            // Kept until the `rust fn` that made this call returns.
-            tr_gc_root_push(w);
-            w
+            // What it returns, and the arguments made for it, are not given
+            // back: Rust may be holding on to any of them.
+            tr_call(id, args.as_ptr(), args.len() as i64)
         }
     }
 
@@ -397,15 +383,15 @@ pub mod tern {
     }
     impl FromTern for Any {
         unsafe fn from_tern(w: i64) -> Self {
-            // Rust may keep it anywhere for any length of time, so the
-            // collector is told never to free it.
-            tr_gc_pin(w);
+            // Rust may keep it anywhere for any length of time, so it takes
+            // a reference that is never given back.
+            tr_retain(w);
             Any(w)
         }
     }
     impl IntoTern<Opaque> for Any {
         fn into_tern(self) -> i64 {
-            self.0
+            unsafe { tr_retain(self.0) }
         }
     }
 
@@ -490,6 +476,19 @@ pub mod tern {
     pub struct Float;
     pub struct List<T>(PhantomData<T>);
 
+    /// Whether values of the Tern type a marker names are counted blocks,
+    /// which a tuple or list holding one has to know.
+    pub trait Marker {
+        const REF: bool;
+    }
+    impl Marker for Int { const REF: bool = false; }
+    impl Marker for Bool { const REF: bool = false; }
+    impl Marker for Unit { const REF: bool = false; }
+    impl Marker for Float { const REF: bool = false; }
+    impl Marker for Text { const REF: bool = true; }
+    impl Marker for Opaque { const REF: bool = true; }
+    impl<T> Marker for List<T> { const REF: bool = true; }
+
     /// Rust result to Tern value of the type the marker `M` names.
     pub trait IntoTern<M> {
         fn into_tern(self) -> i64;
@@ -515,15 +514,16 @@ pub mod tern {
         }
     }
     extern "C" {
-        fn tr_alloc(words: i64) -> i64;
+        fn tr_alloc(words: i64, mask: i64) -> i64;
     }
     // The marker for a tuple is the tuple of its parts' markers.
     macro_rules! tuples_out {
         ($(($n:expr; $($t:ident $m:ident $i:tt),+))*) => {$(
-            impl<$($m, $t: IntoTern<$m>),+> IntoTern<($($m,)+)> for ($($t,)+) {
+            impl<$($m),+> Marker for ($($m,)+) { const REF: bool = true; }
+            impl<$($m: Marker, $t: IntoTern<$m>),+> IntoTern<($($m,)+)> for ($($t,)+) {
                 fn into_tern(self) -> i64 {
                     unsafe {
-                        let p = tr_alloc($n) as *mut i64;
+                        let p = tr_alloc($n, 0 $(| (<$m as Marker>::REF as i64) << $i)+) as *mut i64;
                         $(*p.add($i) = self.$i.into_tern();)+
                         p as i64
                     }
@@ -582,12 +582,15 @@ pub mod tern {
             text(self.to_string().as_bytes())
         }
     }
-    impl<M, T: IntoTern<M>> IntoTern<List<M>> for Vec<T> {
+    impl<M: Marker, T: IntoTern<M>> IntoTern<List<M>> for Vec<T> {
         fn into_tern(self) -> i64 {
             unsafe {
                 let l = tr_list_new(self.len() as i64);
+                if M::REF {
+                    tr_refs(l, 1);
+                }
                 for x in self {
-                    tr_push(l, x.into_tern());
+                    tr_push_own(l, x.into_tern());
                 }
                 l
             }

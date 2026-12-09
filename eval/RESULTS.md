@@ -574,3 +574,14 @@ were `Value`s. The finished Quiver and Depot give the same output as before
 on every hidden example (55 of 55, and 71 of 72 with the one difference the
 program's own), also with a collection forced at every 13th allocation.
 
+**After replacing the collector with reference counting.** The same two
+programs, unchanged (details in `quiver/memory/COUNTING.md`):
+
+| | Collector | Counting | Rust |
+|---|---|---|---|
+| Quiver speed ticket | 2.00 s, 850 MB | 0.90-1.10 s, 228 MB | 0.60 s, 322 MB |
+| Depot speed ticket | 1.06 s | 0.34 s, 183 MB | 0.37 s, 121 MB |
+
+Keeping results and small enum values out of the heap was taken out when
+counting went in, and has not been redone on top of it.
+

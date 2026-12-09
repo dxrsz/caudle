@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 pub const RT: &[(&str, usize)] = &[
     ("div", 2),
     ("mod", 2),
-    ("alloc", 1),
+    ("alloc", 2),
     ("list_new", 1),
     ("list_get", 2),
     ("list_set", 3),
@@ -128,20 +128,18 @@ pub const RT: &[(&str, usize)] = &[
     ("shift_left", 2),
     ("shift_right", 2),
     // For the interpreter and the Rust glue; no source spelling reaches them.
-    ("free", 1),
-    ("gc_pin", 1),
-    ("gc_root_mark", 0),
-    ("gc_root_push", 1),
-    ("gc_root_reset", 1),
-    ("gc_collect", 0),
+    ("retain", 1),
+    ("drop", 1),
+    ("forever", 1),
+    ("refs", 2),
     ("ctx_get", 2),
-    ("ctx_push", 2),
+    ("ctx_push", 3),
     ("ctx_pop", 0),
     ("ctx_reset", 0),
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 10;
+pub const HIDDEN: usize = 8;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -189,6 +187,106 @@ pub fn converts(t: &Ty) -> bool {
         Ty::List(t) => converts(t),
         Ty::Tuple(ts) => ts.iter().all(converts),
         _ => false,
+    }
+}
+
+/// Whether a value of this type is a reference to a counted block (and not
+/// a number, or a `rust type`, which is a pointer of Rust's own). `handle`
+/// says whether a named type is a `rust type`.
+pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
+    match t {
+        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) => true,
+        Ty::Struct(n) => !handle(n),
+        Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Error => false,
+    }
+}
+
+/// The mask for a block whose words have these types: a bit for each that
+/// is a reference, counting from `first`.
+pub fn ref_mask<'t>(tys: impl Iterator<Item = &'t Ty>, first: usize, handle: &dyn Fn(&str) -> bool) -> u64 {
+    tys.enumerate().filter(|(_, t)| is_ref(t, handle)).fold(0, |m, (i, _)| m | 1 << (i + first))
+}
+
+/// Which references a list or map of this type holds, as the runtime counts them.
+pub fn holds(t: &Ty, handle: &dyn Fn(&str) -> bool) -> i64 {
+    match t {
+        Ty::List(item) => is_ref(item, handle) as i64,
+        Ty::Map(k, v) => is_ref(k, handle) as i64 | (is_ref(v, handle) as i64) << 1,
+        _ => 0,
+    }
+}
+
+/// The type of every local that has one worth knowing here.
+pub fn local_types<'b>(f: &'b FnDef) -> Vec<Option<&'b Ty>> {
+    fn walk<'b>(body: &'b [Stmt], types: &mut Vec<Option<&'b Ty>>) {
+        for s in body {
+            match &s.kind {
+                SK::Let { ty, init, slot, .. } => types[*slot] = Some(ty.as_ref().unwrap_or(&init.ty)),
+                SK::LetTuple { names, init, .. } => {
+                    if let Ty::Tuple(ts) = &init.ty {
+                        for ((name, slot), t) in names.iter().zip(ts) {
+                            if name != "_" {
+                                types[*slot] = Some(t);
+                            }
+                        }
+                    }
+                }
+                SK::ForEach { slot, list, body, .. } => {
+                    if let Ty::List(t) = &list.ty {
+                        types[*slot] = Some(t);
+                    }
+                    walk(body, types);
+                }
+                SK::Match { arms, els, .. } => {
+                    for arm in arms {
+                        for ((name, slot), t) in arm.binds.iter().zip(&arm.tys) {
+                            if name != "_" {
+                                types[*slot] = Some(t);
+                            }
+                        }
+                        walk(&arm.body, types);
+                    }
+                    if let Some(body) = els {
+                        walk(body, types);
+                    }
+                }
+                SK::If(_, a, b) => {
+                    walk(a, types);
+                    walk(b, types);
+                }
+                SK::While(_, body) | SK::For { body, .. } | SK::With { body, .. } => walk(body, types),
+                _ => {}
+            }
+        }
+    }
+    let mut types: Vec<Option<&Ty>> = vec![None; f.nlocals.max(f.params.len())];
+    for (i, p) in f.params.iter().enumerate() {
+        types[i] = Some(&p.ty);
+    }
+    walk(&f.body, &mut types);
+    types
+}
+
+/// The locals a function assigns to after they are first given a value.
+pub fn assigned(body: &[Stmt], to: &mut Vec<bool>) {
+    for s in body {
+        match &s.kind {
+            SK::Assign(Expr { kind: EK::Local(_, slot), .. }, _) => to[*slot] = true,
+            SK::If(_, a, b) => {
+                assigned(a, to);
+                assigned(b, to);
+            }
+            SK::While(_, body) | SK::For { body, .. } | SK::ForEach { body, .. } | SK::With { body, .. } => assigned(body, to),
+            SK::Match { arms, els, .. } => {
+                for arm in arms {
+                    assigned(&arm.body, to);
+                }
+                if let Some(body) = els {
+                    assigned(body, to);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -289,6 +387,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
     };
     match &mut item.kind {
         ItemKind::Struct(fields) => {
+            if fields.len() > 64 {
+                return e(line, "a struct has at most 64 fields; group some in a struct of their own".into());
+            }
             if !upper {
                 return e(line, format!("struct names start with a capital letter: `{}`", item.name));
             }
@@ -405,6 +506,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         ItemKind::Enum(variants) => {
             if !upper {
                 return e(line, format!("enum names start with a capital letter: `{}`", item.name));
+            }
+            if variants.iter().any(|v| v.1.len() > 63) {
+                return e(line, "a variant has at most 63 fields; group them in a struct".into());
             }
             if variants.is_empty() {
                 return e(line, "an enum needs at least one variant".into());
@@ -720,6 +824,7 @@ impl<'a> Ck<'a> {
                         ));
                     }
                     arms[i].tag = tag;
+                    arms[i].tys = fields.iter().map(|f| f.1.clone()).collect();
                     self.scopes.push(Vec::new());
                     for (j, f) in fields.iter().enumerate() {
                         if arms[i].binds[j].0 != "_" {

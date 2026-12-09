@@ -3,6 +3,12 @@
 //! Values are the same 64-bit words compiled code uses, and every operation
 //! with a non-obvious edge goes through the shared C runtime, so a call may
 //! cross between interpreted and compiled definitions in either direction.
+//!
+//! Memory follows the runtime's rule: a function borrows its arguments and
+//! owns what it returns. `eval` gives a value the caller owns (when its type
+//! is a counted one); `peek` gives one to read and no more, which for a local
+//! is the local itself. A frame owns every counted local and drops them all
+//! when the function is left.
 
 use crate::check::*;
 use crate::syntax::*;
@@ -28,9 +34,13 @@ pub struct Machine<'a> {
     /// literal, which is kept for as long as the definition is. A host whose
     /// memory is emptied after each call uses it to keep these apart.
     pub literal: fn(bool),
-    /// Runtime ids of `free` and `gc_pin`.
-    pub free: usize,
-    pub pin: usize,
+    /// Runtime id of `retain`; `drop`, `forever` and `refs` follow it.
+    pub retain: usize,
+    /// The names of `rust type`s: values of those are Rust's own pointers,
+    /// not counted blocks.
+    pub handles: std::collections::HashSet<String>,
+    /// For each function run so far, which of its locals hold counted values.
+    pub slot_refs: std::cell::RefCell<Vec<Option<std::rc::Rc<Vec<bool>>>>>,
     /// Runtime id of `ctx_push`; `ctx_get` is one before it, `ctx_pop` one after.
     pub ctx: usize,
     /// Set when an `expr?` inside a larger expression met an error: the rest
@@ -81,7 +91,6 @@ static mut SORT_FN: usize = 0;
 pub static mut COVER: *mut u8 = std::ptr::null_mut();
 pub static mut COVER_LEN: usize = 0;
 /// Locals of a function that fit in its native stack frame.
-#[cfg(not(target_arch = "wasm32"))]
 const SMALL_FRAME: usize = 16;
 
 /// Entry point for compiled code (and the runtime's `tr_call`) reaching a
@@ -155,29 +164,29 @@ impl<'a> Machine<'a> {
         let (f, base) = self.fns[id].expect("definition is neither compiled nor resolved");
         let n = f.nlocals.max(args.len());
         let tag = ((id as i64) << 24) - base as i64;
-        // The collector finds a function's working values by reading the
-        // native stack, so natively the frame lives there, or for a large
-        // function in a block the collector scans. In a browser nothing is
-        // collected during a call and the stack is small: use Rust's heap.
-        #[cfg(target_arch = "wasm32")]
-        let flow = {
-            let mut frame = vec![0i64; n];
-            frame[..args.len()].copy_from_slice(args);
-            self.exec(&f.body, &mut frame, tag)
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        let flow = if n <= SMALL_FRAME {
-            let mut frame = [0i64; SMALL_FRAME];
-            frame[..args.len()].copy_from_slice(args);
-            self.exec(&f.body, &mut frame[..n], tag)
+        let refs = self.refs_of(id, f);
+        let mut small = [0i64; SMALL_FRAME];
+        let mut large = Vec::new();
+        let frame: &mut [i64] = if n <= SMALL_FRAME {
+            &mut small[..n]
         } else {
-            let p = self.rt(RT_ALLOC, &[n as i64]);
-            let frame = unsafe { std::slice::from_raw_parts_mut(p as *mut i64, n) };
-            frame[..args.len()].copy_from_slice(args);
-            let flow = self.exec(&f.body, frame, tag);
-            self.rt(self.free, &[p]);
-            flow
+            large.resize(n, 0);
+            &mut large
         };
+        frame[..args.len()].copy_from_slice(args);
+        // The frame owns its locals: it takes its own reference to each
+        // argument, which the caller only lent.
+        for i in 0..args.len() {
+            if refs[i] {
+                self.rt(self.retain, &[frame[i]]);
+            }
+        }
+        let flow = self.exec(&f.body, frame, tag);
+        for (i, counted) in refs.iter().enumerate() {
+            if *counted {
+                self.rt(self.retain + 1, &[frame[i]]);
+            }
+        }
         let out = match flow {
             Flow::Ret(v) => v,
             _ => 0,
@@ -186,8 +195,69 @@ impl<'a> Machine<'a> {
         out
     }
 
-    /// Evaluates a statement's right-hand side. For `expr?` an error result
-    /// comes back as `Err`, to be returned from the function unchanged.
+    fn refs_of(&self, id: usize, f: &FnDef) -> std::rc::Rc<Vec<bool>> {
+        let mut all = self.slot_refs.borrow_mut();
+        if all.len() <= id {
+            all.resize(id + 1, None);
+        }
+        if all[id].is_none() {
+            let refs = local_types(f).iter().map(|t| t.map_or(false, |t| self.counted(t))).collect();
+            all[id] = Some(std::rc::Rc::new(refs));
+        }
+        all[id].clone().unwrap()
+    }
+
+    /// Whether a value of this type is a reference to a counted block.
+    #[inline]
+    fn counted(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Error => false,
+            Ty::Struct(n) => self.handles.is_empty() || !self.handles.contains(n),
+            _ => true,
+        }
+    }
+
+    #[inline]
+    fn keep(&self, v: i64) -> i64 {
+        self.rt(self.retain, &[v]);
+        v
+    }
+
+    #[inline]
+    fn drop(&self, v: i64) {
+        self.rt(self.retain + 1, &[v]);
+    }
+
+    /// A value to read and no more, and whether it must be dropped after:
+    /// a local or a literal is read where it stands.
+    #[inline]
+    fn peek(&self, e: &Expr, f: &mut [i64]) -> (i64, bool) {
+        match &e.kind {
+            EK::Local(_, slot) => (f[*slot], false),
+            _ => (self.eval(e, f), self.counted(&e.ty)),
+        }
+    }
+
+    #[inline]
+    fn unpeek(&self, v: (i64, bool)) {
+        if v.1 {
+            self.drop(v.0);
+        }
+    }
+
+    /// Sets a local to a value the frame now owns.
+    #[inline]
+    fn put(&self, f: &mut [i64], slot: usize, v: i64, counted: bool) {
+        let old = f[slot];
+        f[slot] = v;
+        if counted {
+            self.drop(old);
+        }
+    }
+
+    /// Evaluates a statement's right-hand side, giving a value the caller
+    /// owns. For `expr?` an error result comes back as `Err`, to be returned
+    /// from the function unchanged.
     #[inline]
     fn tried(&self, e: &Expr, f: &mut [i64]) -> Result<i64, i64> {
         let EK::Try(inner) = &e.kind else {
@@ -204,7 +274,12 @@ impl<'a> Machine<'a> {
         unsafe {
             let p = r as *const i64;
             if *p == 0 {
-                Ok(*p.add(1))
+                let v = *p.add(1);
+                if self.counted(&e.ty) {
+                    self.keep(v);
+                }
+                self.drop(r);
+                Ok(v)
             } else {
                 Err(r)
             }
@@ -231,42 +306,71 @@ impl<'a> Machine<'a> {
             unsafe { *self.at = tag + s.line as i64 };
             match &s.kind {
                 SK::Let { init, slot, .. } => match self.tried(init, f) {
-                    Ok(v) => f[*slot] = v,
+                    Ok(v) => self.put(f, *slot, v, self.counted(&init.ty)),
                     Err(e) => return Flow::Ret(e),
                 },
                 SK::LetTuple { names, init, .. } => match self.tried(init, f) {
                     Ok(v) => {
+                        let Ty::Tuple(ts) = &init.ty else { unreachable!() };
                         for (i, (name, slot)) in names.iter().enumerate() {
                             if name != "_" {
-                                f[*slot] = unsafe { *(v as *const i64).add(i) };
+                                let part = unsafe { *(v as *const i64).add(i) };
+                                let counted = self.counted(&ts[i]);
+                                if counted {
+                                    self.keep(part);
+                                }
+                                self.put(f, *slot, part, counted);
                             }
                         }
+                        self.drop(v);
                     }
                     Err(e) => return Flow::Ret(e),
                 },
                 SK::Assign(target, value) => match &target.kind {
                     EK::Local(_, slot) => match self.tried(value, f) {
-                        Ok(v) => f[*slot] = v,
+                        Ok(v) => self.put(f, *slot, v, self.counted(&value.ty)),
                         Err(e) => return Flow::Ret(e),
                     },
                     EK::Index(l, i) => {
-                        let l = self.eval(l, f);
+                        let l = self.peek(l, f);
                         let i = self.eval(i, f);
-                        stop!(self);
+                        if let Some(r) = self.bailed() {
+                            self.unpeek(l);
+                            return Flow::Ret(r);
+                        }
                         let v = match self.tried(value, f) {
                             Ok(v) => v,
-                            Err(e) => return Flow::Ret(e),
+                            Err(e) => {
+                                self.unpeek(l);
+                                return Flow::Ret(e);
+                            }
                         };
-                        self.rt(RT_LIST_SET, &[l, i, v]);
+                        self.rt(RT_LIST_SET, &[l.0, i, v]);
+                        if self.counted(&value.ty) {
+                            self.drop(v);
+                        }
+                        self.unpeek(l);
                     }
                     EK::Field(o, _, idx) => {
-                        let o = self.eval(o, f);
-                        stop!(self);
+                        let o = self.peek(o, f);
+                        if let Some(r) = self.bailed() {
+                            self.unpeek(o);
+                            return Flow::Ret(r);
+                        }
                         let v = match self.tried(value, f) {
                             Ok(v) => v,
-                            Err(e) => return Flow::Ret(e),
+                            Err(e) => {
+                                self.unpeek(o);
+                                return Flow::Ret(e);
+                            }
                         };
-                        unsafe { *(o as *mut i64).add(*idx) = v };
+                        let at = unsafe { (o.0 as *mut i64).add(*idx) };
+                        let old = unsafe { *at };
+                        unsafe { *at = v };
+                        if self.counted(&value.ty) {
+                            self.drop(old);
+                        }
+                        self.unpeek(o);
                     }
                     _ => unreachable!(),
                 },
@@ -318,11 +422,20 @@ impl<'a> Machine<'a> {
                         let text = self.rt(RT_TEXT_NEW, &[msg.as_ptr() as i64, msg.len() as i64]);
                         self.rt(self.fault, &[text]);
                     }
+                    if let Some(((a, ta), (b, tb))) = sides {
+                        if self.counted(ta) {
+                            self.drop(a);
+                        }
+                        if self.counted(tb) {
+                            self.drop(b);
+                        }
+                    }
                 }
                 SK::With { id, value, body, .. } => {
                     let v = self.eval(value, f);
                     stop!(self);
-                    self.rt(self.ctx, &[*id as i64, v]);
+                    // The context takes over the reference.
+                    self.rt(self.ctx, &[*id as i64, v, self.counted(&value.ty) as i64]);
                     // Whatever way the body is left, the old value comes back.
                     let flow = self.exec(body, f, tag);
                     self.rt(self.ctx + 1, &[]);
@@ -363,20 +476,30 @@ impl<'a> Machine<'a> {
                 }
                 SK::Match { subject, arms, els } => {
                     let at = tag;
-                    let p = self.eval(subject, f) as *const i64;
-                    stop!(self);
+                    let held = self.peek(subject, f);
+                    if let Some(r) = self.bailed() {
+                        self.unpeek(held);
+                        return Flow::Ret(r);
+                    }
+                    let p = held.0 as *const i64;
                     let which = unsafe { *p } as usize;
                     let body = match arms.iter().find(|a| a.tag == which) {
                         Some(arm) => {
                             for (i, (name, slot)) in arm.binds.iter().enumerate() {
                                 if name != "_" {
-                                    f[*slot] = unsafe { *p.add(1 + i) };
+                                    let part = unsafe { *p.add(1 + i) };
+                                    let counted = self.counted(&arm.tys[i]);
+                                    if counted {
+                                        self.keep(part);
+                                    }
+                                    self.put(f, *slot, part, counted);
                                 }
                             }
                             Some(&arm.body)
                         }
                         None => els.as_ref(),
                     };
+                    self.unpeek(held);
                     if let Some(body) = body {
                         match self.exec(body, f, at) {
                             Flow::Next => {}
@@ -387,17 +510,23 @@ impl<'a> Machine<'a> {
                 SK::ForEach { slot, list, body, .. } => {
                     let l = self.eval(list, f);
                     stop!(self);
+                    let counted = matches!(&list.ty, Ty::List(t) if self.counted(t));
                     let mut i = 0;
                     while i < self.rt(self.list_len, &[l]) {
                         unsafe { *self.at = tag + s.line as i64 };
-                        f[*slot] = self.rt(RT_LIST_GET, &[l, i]);
+                        let item = self.rt(RT_LIST_GET, &[l, i]);
+                        self.put(f, *slot, item, counted);
                         match self.exec(body, f, tag) {
                             Flow::Break => break,
-                            Flow::Ret(v) => return Flow::Ret(v),
+                            Flow::Ret(v) => {
+                                self.drop(l);
+                                return Flow::Ret(v);
+                            }
                             _ => {}
                         }
                         i += 1;
                     }
+                    self.drop(l);
                 }
                 SK::Return(v) => {
                     let v = v.as_ref().map_or(0, |v| self.eval(v, f));
@@ -411,26 +540,50 @@ impl<'a> Machine<'a> {
                 SK::Expr(Expr { kind: EK::Call(_, args, Callee::Rt(i)), .. })
                     if *i == self.map_set && args.len() == 3 && matches!(args[2].kind, EK::Try(_)) =>
                 {
-                    let m = self.eval(&args[0], f);
-                    let k = self.eval(&args[1], f);
-                    stop!(self);
-                    match self.tried(&args[2], f) {
+                    let m = self.peek(&args[0], f);
+                    let k = self.peek(&args[1], f);
+                    let v = match self.bailed() {
+                        Some(r) => Err(r),
+                        None => self.tried(&args[2], f),
+                    };
+                    match v {
                         Ok(v) => {
-                            self.rt(*i, &[m, k, v]);
+                            self.rt(*i, &[m.0, k.0, v]);
+                            if self.counted(&args[2].ty) {
+                                self.drop(v);
+                            }
+                            self.unpeek(k);
+                            self.unpeek(m);
                         }
-                        Err(e) => return Flow::Ret(e),
+                        Err(e) => {
+                            self.unpeek(k);
+                            self.unpeek(m);
+                            return Flow::Ret(e);
+                        }
                     }
                 }
-                SK::Expr(x) => {
-                    if let Err(e) = self.tried(x, f) {
-                        return Flow::Ret(e);
+                SK::Expr(x) => match self.tried(x, f) {
+                    Ok(v) => {
+                        if self.counted(&x.ty) {
+                            self.drop(v);
+                        }
                     }
-                }
+                    Err(e) => return Flow::Ret(e),
+                },
             }
         }
         Flow::Next
     }
 
+    /// A new block of words for parts of these types, with the mask that
+    /// says which are references.
+    fn block<'t>(&self, words: usize, first: usize, tys: impl Iterator<Item = &'t Ty>) -> i64 {
+        let mask = tys.enumerate().filter(|(_, t)| self.counted(t)).fold(0u64, |m, (i, _)| m | 1 << (i + first));
+        self.rt(RT_ALLOC, &[words as i64, mask as i64])
+    }
+
+    /// The value of an expression. If its type is a counted one, the caller
+    /// owns the reference returned.
     fn eval(&self, e: &Expr, f: &mut [i64]) -> i64 {
         // An `expr?` earlier in this expression met an error: nothing more
         // of it is evaluated.
@@ -447,43 +600,54 @@ impl<'a> Machine<'a> {
                     (self.literal)(true);
                     v = self.rt(RT_TEXT_NEW, &[s.as_ptr() as i64, s.len() as i64]);
                     (self.literal)(false);
-                    // Only the syntax tree refers to it, which the collector
-                    // does not read.
-                    self.rt(self.pin, &[v]);
+                    // Only the syntax tree refers to it: it is never freed.
+                    self.rt(self.retain + 2, &[v]);
                     cache.set(v);
                 }
                 v
             }
-            EK::Local(_, slot) => f[*slot],
+            EK::Local(_, slot) => {
+                let v = f[*slot];
+                if self.counted(&e.ty) {
+                    self.keep(v);
+                }
+                v
+            }
             EK::Context(_, id, default) => {
-                let d = self.eval(default, f);
-                self.rt(self.ctx - 1, &[*id as i64, d])
+                let d = self.peek(default, f);
+                let v = self.rt(self.ctx - 1, &[*id as i64, d.0]);
+                if self.counted(&e.ty) {
+                    self.keep(v);
+                }
+                self.unpeek(d);
+                v
             }
             EK::Call(_, args, Callee::Rt(i)) if *i == self.sort_by => {
                 let EK::FnRef(_, id) = &args[1].kind else { unreachable!() };
-                let list = self.eval(&args[0], f);
+                let list = self.peek(&args[0], f);
                 if self.bail.get() {
+                    self.unpeek(list);
                     return 0;
                 }
                 // A comparison may itself sort, so restore afterwards.
-                unsafe {
+                let r = unsafe {
                     let outer = SORT_FN;
                     SORT_FN = *id;
-                    let r = self.rt(*i, &[list, sort_before as *const () as i64]);
+                    let r = self.rt(*i, &[list.0, sort_before as *const () as i64]);
                     SORT_FN = outer;
                     r
-                }
+                };
+                self.unpeek(list);
+                r
             }
             EK::Variant(_, _, args, tag) => {
-                // Parts are stored as they are made: a value held only in a
-                // Rust vector would be invisible to the collector.
-                let p = self.rt(RT_ALLOC, &[args.len() as i64 + 1]);
+                let p = self.block(args.len() + 1, 1, args.iter().map(|x| &x.ty));
                 unsafe { *(p as *mut i64) = *tag as i64 };
                 for (i, x) in args.iter().enumerate() {
                     let v = self.eval(x, f);
                     unsafe { *(p as *mut i64).add(i + 1) = v };
                 }
-                p
+                self.made(p)
             }
             EK::IfElse(c, a, b) => {
                 if self.eval(c, f) != 0 {
@@ -495,12 +659,12 @@ impl<'a> Machine<'a> {
             EK::FnRef(_, id) => *id as i64,
             EK::Float(x) => x.to_bits() as i64,
             EK::Tuple(parts) => {
-                let p = self.rt(RT_ALLOC, &[parts.len() as i64]);
+                let p = self.block(parts.len(), 0, parts.iter().map(|x| &x.ty));
                 for (i, x) in parts.iter().enumerate() {
                     let v = self.eval(x, f);
                     unsafe { *(p as *mut i64).add(i) = v };
                 }
-                p
+                self.made(p)
             }
             // `expr?` inside a larger expression. (As a whole right-hand side
             // it is handled by `tried`, without the flag.)
@@ -512,7 +676,12 @@ impl<'a> Machine<'a> {
                 unsafe {
                     let p = r as *const i64;
                     if *p == 0 {
-                        *p.add(1)
+                        let v = *p.add(1);
+                        if self.counted(&e.ty) {
+                            self.keep(v);
+                        }
+                        self.drop(r);
+                        v
                     } else {
                         self.bail_value.set(r);
                         self.bail.set(true);
@@ -522,43 +691,71 @@ impl<'a> Machine<'a> {
             }
             EK::Call(_, args, callee) => {
                 let mut a = [0i64; MAX_PARAMS];
+                let mut owned = [false; MAX_PARAMS];
                 for (i, x) in args.iter().enumerate() {
-                    a[i] = self.eval(x, f);
+                    (a[i], owned[i]) = self.peek(x, f);
                 }
-                if self.bail.get() {
-                    return 0;
-                }
-                match callee {
-                    Callee::Fn(id) => {
-                        let here = unsafe { *self.at };
-                        let v = self.call(*id, &a[..args.len()]);
-                        unsafe { *self.at = here };
-                        v
+                let v = if self.bail.get() {
+                    0
+                } else {
+                    match callee {
+                        Callee::Fn(id) => {
+                            let here = unsafe { *self.at };
+                            let v = self.call(*id, &a[..args.len()]);
+                            unsafe { *self.at = here };
+                            v
+                        }
+                        Callee::Rt(i) => {
+                            let v = self.rt(*i, &a[..args.len()]);
+                            // A list or map the runtime made without knowing
+                            // what it holds.
+                            if matches!(e.ty, Ty::List(_) | Ty::Map(..)) && matches!(RT[*i].0, "list_new" | "repeat" | "slice" | "map_new") {
+                                let holds = holds(&e.ty, &|n| self.handles.contains(n));
+                                if holds != 0 {
+                                    self.rt(self.retain + 3, &[v, holds]);
+                                }
+                            }
+                            v
+                        }
+                        Callee::Local(slot) => {
+                            let here = unsafe { *self.at };
+                            let v = self.call(f[*slot] as usize, &a[..args.len()]);
+                            unsafe { *self.at = here };
+                            v
+                        }
+                        Callee::Unresolved => unreachable!(),
                     }
-                    Callee::Rt(i) => self.rt(*i, &a[..args.len()]),
-                    Callee::Local(slot) => {
-                        let here = unsafe { *self.at };
-                        let v = self.call(f[*slot] as usize, &a[..args.len()]);
-                        unsafe { *self.at = here };
-                        v
+                };
+                for i in 0..args.len() {
+                    if owned[i] {
+                        self.drop(a[i]);
                     }
-                    Callee::Unresolved => unreachable!(),
                 }
+                v
             }
             EK::Field(o, _, idx) => {
-                let o = self.eval(o, f);
+                let o = self.peek(o, f);
                 if self.bail.get() {
+                    self.unpeek(o);
                     return 0;
                 }
-                unsafe { *(o as *const i64).add(*idx) }
+                let v = unsafe { *(o.0 as *const i64).add(*idx) };
+                if self.counted(&e.ty) {
+                    self.keep(v);
+                }
+                self.unpeek(o);
+                v
             }
             EK::Index(l, i) => {
-                let l = self.eval(l, f);
+                let l = self.peek(l, f);
                 let i = self.eval(i, f);
                 if self.bail.get() {
+                    self.unpeek(l);
                     return 0;
                 }
-                self.rt(RT_LIST_GET, &[l, i])
+                let v = self.rt(RT_LIST_GET, &[l.0, i]);
+                self.unpeek(l);
+                v
             }
             EK::Bin(op, l, r) => {
                 let a = self.eval(l, f);
@@ -589,34 +786,66 @@ impl<'a> Machine<'a> {
             EK::Neg(v) => self.eval(v, f).wrapping_neg(),
             EK::Not(v) => (self.eval(v, f) == 0) as i64,
             EK::StructLit(_, fields) => {
-                let p = self.rt(RT_ALLOC, &[fields.len() as i64]);
+                let mask = fields.iter().filter(|(_, x, _)| self.counted(&x.ty)).fold(0u64, |m, (_, _, idx)| m | 1 << idx);
+                let p = self.rt(RT_ALLOC, &[fields.len() as i64, mask as i64]);
                 for (_, x, idx) in fields {
                     let v = self.eval(x, f);
                     unsafe { *(p as *mut i64).add(*idx) = v };
                 }
-                p
+                self.made(p)
             }
             EK::ListLit(items) => {
+                let counted = matches!(&e.ty, Ty::List(t) if self.counted(t));
                 let l = self.rt(RT_LIST_NEW, &[items.len() as i64]);
+                if counted {
+                    self.rt(self.retain + 3, &[l, 1]);
+                }
                 for x in items {
                     let v = self.eval(x, f);
+                    if self.bail.get() {
+                        break;
+                    }
                     self.rt(self.push, &[l, v]);
+                    if counted {
+                        self.drop(v);
+                    }
                 }
-                l
+                self.made(l)
             }
             EK::MapLit(entries) => {
-                let text = matches!(&e.ty, Ty::Map(k, _) if **k == Ty::Text) as i64;
-                let m = self.rt(RT_MAP_NEW, &[text]);
+                let Ty::Map(kt, vt) = &e.ty else { unreachable!() };
+                let m = self.rt(RT_MAP_NEW, &[(**kt == Ty::Text) as i64]);
+                let (keys, values) = (self.counted(kt), self.counted(vt));
+                if values {
+                    self.rt(self.retain + 3, &[m, 2]);
+                }
                 for (k, v) in entries {
                     let k = self.eval(k, f);
                     let v = self.eval(v, f);
-                    if self.bail.get() {
-                        return 0;
+                    if !self.bail.get() {
+                        self.rt(self.map_set, &[m, k, v]);
                     }
-                    self.rt(self.map_set, &[m, k, v]);
+                    if keys {
+                        self.drop(k);
+                    }
+                    if values {
+                        self.drop(v);
+                    }
                 }
-                m
+                self.made(m)
             }
+        }
+    }
+
+    /// A block just built, unless an `expr?` among its parts met an error:
+    /// then it and what it holds so far are dropped.
+    #[inline]
+    fn made(&self, p: i64) -> i64 {
+        if self.bail.get() {
+            self.drop(p);
+            0
+        } else {
+            p
         }
     }
 }

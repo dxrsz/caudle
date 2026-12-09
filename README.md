@@ -520,44 +520,45 @@ tern.db/
 
 ## Memory
 
-Tern values are untagged 64-bit words, so the runtime cannot tell a reference
-from a number. The collector (in `src/rt.c`) therefore treats every word that
-points into a live block as a reference to it. It can keep a dead block alive
-by coincidence. It cannot free one that is in use.
+Every block counts the references to it and is freed when the last one goes.
+There is no collector, and nothing pauses.
 
-- It finds a program's working values by reading the native stack, which
-  holds the locals of compiled functions, of the interpreter and of any Rust
-  between them. No code generator had to change.
-- Blocks are of two kinds: those that may hold references (lists, structs,
-  maps) are read during a collection; texts and big integers are not.
-- While a `rust fn` runs, its arguments are registered with the collector,
-  since Rust may copy them into its own heap where the collector does not
-  look. A `tern::Any` is kept for good, because Rust may store it anywhere.
-- A collection runs when 64 MB has been allocated since the last one, or as
-  much as survived it if that is more.
-- `TERN_GC_STATS=1` prints a summary at exit. `TERN_GC_STRESS=n` collects on
-  every nth allocation; the tests use it to prove that no live value is
-  hidden from the collector.
-- In a browser none of this is used. Memory there is freed in one piece when
-  each call from the page returns.
+- Tern values are untagged 64-bit words, so the runtime cannot tell a
+  reference from a number. Each block records which of its words are
+  references instead, set from the types by whatever made it: a mask for a
+  struct, tuple or enum value, and a flag for a list's items and a map's
+  keys and values.
+- One rule holds in the runtime, in compiled code and in the interpreter: a
+  function borrows its arguments and owns what it returns. A list, map or
+  struct that keeps a value takes a reference of its own.
+- A function owns its locals and drops them at its one exit. Reading a local
+  to pass it on costs nothing; only keeping a value does.
+- The text of a literal is never counted or freed.
+- A `rust fn` is lent its arguments for the length of the call. A
+  `tern::Any` takes a reference that is never given back, because Rust may
+  store it anywhere.
+- `TERN_RC_STATS=1` reports at exit how many blocks were made and how many
+  were never freed. `TERN_RC_CHECK=1` never reuses a freed block and stops
+  the program if one is touched again; the tests run every mode under it.
+- Values that refer to each other in a ring are never freed. Nothing in the
+  tests or the two large programs builds one.
 
-A program that builds 20 million short-lived structs, lists, maps and trees
-used 2.8 GB before the collector and peaks at 120 MB with it. It takes 2.0
-seconds where it took 1.5. Freed small blocks are kept by size and handed
-out again, which is most of why the cost is that low.
+Against the collector this replaced, on the two large programs built for
+the evaluation (unchanged, one machine, best of several runs):
+
+| | Collector | Counting | Rust |
+|---|---|---|---|
+| Depot, 20,000 orders | 1.06 s | 0.34 s, 183 MB | 0.37 s, 121 MB |
+| Quiver, 100,000 relationships | 2.00 s, 850 MB | 1.0 s, 228 MB | 0.60 s, 322 MB |
 
 ## Limits
 
 - Recursion depth differs between ways of running. Each reports running out
   of stack as a fault, but a program that just fits in one may not in another,
   and interpreted code in a browser stops at 1,000 calls.
-- Memory is freed by a simple collector that stops the program while it
-  works (see "Memory" below). It has no generations and does not move
-  values, so a program that allocates heavily runs slower than it did when
-  nothing was freed: 1.3 times slower on the worst case measured. A program
-  holding a lot of live data pays for each collection in proportion to it:
-  the finished Depot program runs its 20,000-order script in 1.06 s, where
-  the Rust version of the same product takes 0.35 s.
+- Memory is counted, not collected (see "Memory" above), so values that
+  refer to each other in a ring are never freed. A struct has at most 64
+  fields, since each block's record of its references is one word.
 - `rust type` values are never freed, nor is any Tern value handed to Rust as
   `tern::Any`.
 - There are no closures, user generics or concurrency. `match` is a

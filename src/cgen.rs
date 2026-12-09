@@ -11,112 +11,27 @@
 //! leaves the evaluation order of operands and arguments unspecified; this
 //! pins it to the interpreter's left-to-right order.
 //!
-//! Every value is one 64-bit word, and a result, enum value, tuple or struct
-//! is a word pointing at a block. A release build keeps two kinds out of the
-//! heap while they are in a local, a parameter or a function's result: a
-//! `result`, and a value of an enum none of whose variants has more than one
-//! field. Those are small C structs there (`Repr`), and become a block only
-//! when stored in a list, map, struct or another value. They cannot be
-//! changed or compared, so nothing can tell the difference.
+//! Memory: a function borrows its arguments and owns what it returns (see
+//! the runtime). Here every value of a counted type is either borrowed (a
+//! local read where it stands) or owned (anything made or fetched): what
+//! borrows an owned value drops it afterwards, and what keeps a borrowed one
+//! retains it. A function owns its locals and drops them all at its one
+//! exit, `out`.
 
 use crate::check::*;
 use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-9";
+pub const VERSION: &str = "cgen-10";
 
-/// How a value is held in C. The number with an enum has a bit set for each
-/// variant that has no field: those share one block per variant.
-#[derive(Clone, Copy, PartialEq)]
-enum Repr {
-    /// One word.
-    W,
-    /// `tr_res`: a result of a one-word value.
-    Res,
-    /// `tr_en`: a value of a flat enum.
-    En(u64),
-    /// `tr_res2`: a result of a flat enum.
-    ResEn(u64),
-}
-
-impl Repr {
-    fn c(self) -> &'static str {
-        match self {
-            Repr::W => "int64_t",
-            Repr::Res => "tr_res",
-            Repr::En(_) => "tr_en",
-            Repr::ResEn(_) => "tr_res2",
-        }
-    }
-    /// C for the word form of `c`, which is held this way.
-    fn boxed(self, c: &str) -> String {
-        match self {
-            Repr::W => c.to_string(),
-            Repr::Res => format!("tr_res_box({c})"),
-            Repr::En(m) => format!("tr_en_box({c}, UINT64_C({m}))"),
-            Repr::ResEn(m) => format!("tr_res2_box({c}, UINT64_C({m}))"),
-        }
-    }
-    /// C for this form of the word `c`.
-    fn unboxed(self, c: &str) -> String {
-        match self {
-            Repr::W => c.to_string(),
-            Repr::Res => format!("tr_res_un({c})"),
-            Repr::En(_) => format!("tr_en_un({c})"),
-            Repr::ResEn(_) => format!("tr_res2_un({c})"),
-        }
-    }
-}
-
-fn flat(db: &Db, ty: &Ty) -> Option<u64> {
-    let Ty::Struct(n) = ty else { return None };
-    let ItemKind::Enum(vs) = &db.get(n).ok()?.item.kind else { return None };
-    if vs.len() > 64 || vs.iter().any(|(_, fields)| fields.len() > 1) {
-        return None;
-    }
-    Some(vs.iter().enumerate().filter(|(_, v)| v.1.is_empty()).fold(0, |m, (i, _)| m | 1 << i))
-}
-
-fn repr(db: &Db, unbox: bool, ty: &Ty) -> Repr {
-    if !unbox {
-        return Repr::W;
-    }
-    match ty {
-        Ty::Result(t) => flat(db, t).map_or(Repr::Res, Repr::ResEn),
-        t => flat(db, t).map_or(Repr::W, Repr::En),
-    }
-}
-
-/// The C forms of a function's parameters and result, when it is one this
-/// build compiles (a Rust function takes and gives words).
-fn shape(db: &Db, unbox: bool, id: usize) -> (Vec<Repr>, Repr) {
-    match &db.defs[&id].item.kind {
-        ItemKind::Fn(f) => (f.params.iter().map(|p| repr(db, unbox, &p.ty)).collect(), repr(db, unbox, &f.ret)),
-        _ => (vec![Repr::W; arity(db, id)], Repr::W),
-    }
-}
-
-fn head(db: &Db, unbox: bool, id: usize) -> String {
-    let (ps, r) = shape(db, unbox, id);
-    let list: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("{} v{i}", p.c())).collect();
-    format!("{} tn_f{id}({})", r.c(), if list.is_empty() { "void".to_string() } else { list.join(", ") })
-}
-
-/// The name by which a function is called with words: itself, or a wrapper.
-fn entry(db: &Db, unbox: bool, id: usize) -> String {
-    let (ps, r) = shape(db, unbox, id);
-    if r == Repr::W && ps.iter().all(|p| *p == Repr::W) { format!("tn_f{id}") } else { format!("tn_w{id}") }
-}
+/// C for a value, and whether this code owns a reference that it must hand
+/// on or drop. Always false for a type that is not counted.
+type Val = (String, bool);
 
 struct Gen<'a> {
     db: &'a Db,
     release: bool,
-    /// Whether results and flat enums are kept out of the heap.
-    unbox: bool,
-    /// How each local is held, and the function's result.
-    slots: Vec<Repr>,
-    ret: Repr,
     id: usize,
     out: String,
     statics: String,
@@ -133,6 +48,15 @@ struct Gen<'a> {
     tag: i64,
     /// The location word of the statement being generated.
     at: i64,
+    /// Which locals hold a counted value, and which of those the function
+    /// owns (all but a parameter it never assigns to).
+    refs: Vec<bool>,
+    owns: Vec<bool>,
+    /// Owned temporaries not yet handed on or dropped, for a `?` that leaves
+    /// from the middle of an expression.
+    live: Vec<String>,
+    /// How many hidden locals hold a value across statements (`h0`, ...).
+    hidden: usize,
 }
 
 fn params(n: usize, name: &str) -> String {
@@ -140,6 +64,10 @@ fn params(n: usize, name: &str) -> String {
         return "void".into();
     }
     (0..n).map(|i| format!("int64_t {name}{i}")).collect::<Vec<_>>().join(", ")
+}
+
+fn handle(db: &Db) -> impl Fn(&str) -> bool + '_ {
+    |n| matches!(db.get(n).map(|d| &d.item.kind), Ok(ItemKind::RustType(_)))
 }
 
 impl<'a> Gen<'a> {
@@ -158,241 +86,288 @@ impl<'a> Gen<'a> {
         t
     }
 
-    fn temp_as(&mut self, r: Repr, value: &str) -> String {
-        self.tmp += 1;
-        let t = format!("t{}", self.tmp);
-        self.line(&format!("{} {t} = {value};", r.c()));
-        t
+    fn is_ref(&self, t: &Ty) -> bool {
+        is_ref(t, &handle(self.db))
     }
 
-    fn repr(&self, ty: &Ty) -> Repr {
-        repr(self.db, self.unbox, ty)
-    }
-
-    /// `c`, held as `from`, as C held as `to`. One of them is a word, or
-    /// they are the same.
-    fn convert(&mut self, c: String, from: Repr, to: Repr) -> String {
-        if from == to {
-            c
-        } else if to == Repr::W {
-            self.temp(&from.boxed(&c))
-        } else {
-            assert!(from == Repr::W);
-            self.temp_as(to, &to.unboxed(&c))
+    /// No longer this code's to drop: handed on, or dropped.
+    fn moved(&mut self, c: &str) {
+        if let Some(i) = self.live.iter().rposition(|x| x == c) {
+            self.live.remove(i);
         }
     }
 
-    /// The value of an expression as a word.
+    /// The value as one this code owns and still must hand on (`moved`) or drop.
+    fn hold(&mut self, v: Val, ty: &Ty) -> String {
+        if v.1 || !self.is_ref(ty) || v.0.starts_with("(int64_t)&s") {
+            return v.0;
+        }
+        let t = self.temp(&format!("tr_retain({})", v.0));
+        self.live.push(t.clone());
+        t
+    }
+
+    /// The value as an owned one, handed on now.
+    fn own(&mut self, v: Val, ty: &Ty) -> String {
+        let c = self.hold(v, ty);
+        self.moved(&c);
+        c
+    }
+
+    /// Finished with a value that was only used: drop it if it was owned.
+    fn done(&mut self, v: &Val) {
+        if v.1 {
+            self.line(&format!("tr_drop({});", v.0));
+            self.moved(&v.0);
+        }
+    }
+
+    /// The value of an expression that is not counted (a number or a bool),
+    /// or of one that is only read here and now.
     fn expr(&mut self, e: &Expr) -> String {
-        let (c, r) = self.val(e);
-        self.convert(c, r, Repr::W)
+        let v = self.val(e);
+        debug_assert!(!v.1, "a counted value used as a plain one");
+        v.0
     }
 
-    /// The value of an expression held as `to`.
-    fn held(&mut self, e: &Expr, to: Repr) -> String {
-        let (c, r) = self.val(e);
-        self.convert(c, r, to)
+    fn hidden(&mut self) -> String {
+        self.hidden += 1;
+        format!("h{}", self.hidden - 1)
     }
 
-    /// Sets a local from C held as `from`.
-    fn set(&mut self, slot: usize, c: String, from: Repr) {
-        let c = self.convert(c, from, self.slots[slot]);
+    /// Sets a local to a value this code owns.
+    fn set(&mut self, slot: usize, c: &str) {
+        if self.refs[slot] {
+            self.line(&format!("tr_drop(v{slot});"));
+        }
         self.line(&format!("v{slot} = {c};"));
     }
 
-    /// C for an expression, and how that C holds the value: as a word, or
-    /// as its type is held in a local.
-    fn val(&mut self, e: &Expr) -> (String, Repr) {
-        let c = match &e.kind {
-            EK::Local(_, slot) => return (format!("v{slot}"), self.slots[*slot]),
-            EK::Variant(_, _, args, tag) if self.repr(&e.ty) != Repr::W => {
-                let r = self.repr(&e.ty);
-                let made = match r {
-                    Repr::ResEn(m) if *tag == 0 => {
-                        let v = self.held(&args[0], Repr::En(m));
-                        format!("(tr_res2){{ 0, {v} }}")
-                    }
-                    Repr::ResEn(_) => {
-                        let v = self.expr(&args[0]);
-                        format!("(tr_res2){{ {tag}, {{ 0, {v}, 0 }} }}")
-                    }
-                    _ => {
-                        let v = args.first().map_or("0".to_string(), |x| self.expr(x));
-                        if r == Repr::Res { format!("(tr_res){{ {tag}, {v} }}") } else { format!("(tr_en){{ {tag}, {v}, 0 }}") }
-                    }
-                };
-                return (self.temp_as(r, &made), r);
-            }
-            EK::IfElse(c, a, b) if self.repr(&e.ty) != Repr::W => {
-                let r = self.repr(&e.ty);
-                let c = self.expr(c);
-                let t = self.temp_as(r, "{ 0 }");
-                self.line(&format!("if ({c}) {{"));
-                self.ind += 1;
-                let a = self.held(a, r);
-                self.line(&format!("{t} = {a};"));
-                self.ind -= 1;
-                self.line("} else {");
-                self.ind += 1;
-                let b = self.held(b, r);
-                self.line(&format!("{t} = {b};"));
-                self.ind -= 1;
-                self.line("}");
-                return (t, r);
-            }
-            EK::Try(inner) if self.repr(&inner.ty) != Repr::W => {
-                let from = self.repr(&inner.ty);
-                let r = self.held(inner, from);
-                let r = self.temp_as(from, &r);
-                let message = if from == Repr::Res { format!("{r}.v") } else { format!("{r}.v.v") };
-                let error = match self.ret {
-                    Repr::Res => format!("(tr_res){{ {r}.e, {message} }}"),
-                    Repr::ResEn(_) => format!("(tr_res2){{ {r}.e, {{ 0, {message}, 0 }} }}"),
-                    _ => format!("tr_res_box((tr_res){{ {r}.e, {message} }})"),
-                };
-                self.line(&format!("if ({r}.e) {{"));
-                self.ind += 1;
-                self.leave(0);
-                self.line(&format!("return {error};"));
-                self.ind -= 1;
-                self.line("}");
-                return match from {
-                    Repr::ResEn(m) => (format!("{r}.v"), Repr::En(m)),
-                    _ => (format!("{r}.v"), Repr::W),
-                };
-            }
-            EK::Call(_, args, Callee::Fn(id)) if self.unbox => {
-                let (ps, r) = shape(self.db, true, *id);
-                let a: Vec<String> = args.iter().zip(&ps).map(|(x, p)| self.held(x, *p)).collect();
-                return (self.temp_as(r, &format!("tn_f{id}({})", a.join(", "))), r);
-            }
-            _ => self.word(e),
-        };
-        (c, Repr::W)
+    /// Leaves the function with `res` set: by `return`, or by `?`.
+    fn exit(&mut self) {
+        self.leave(0);
+        self.line("goto out;");
     }
 
-    fn word(&mut self, e: &Expr) -> String {
+    fn val(&mut self, e: &Expr) -> Val {
         match &e.kind {
-            EK::Int(n) => format!("INT64_C({n})"),
-            EK::Variant(_, _, args, tag) if self.unbox && args.is_empty() && *tag < 64 => format!("(int64_t)&tr_unit[{tag}]"),
+            EK::Int(n) => (format!("INT64_C({n})"), false),
+            EK::Float(x) => (format!("(int64_t)UINT64_C({})", x.to_bits()), false),
+            EK::FnRef(_, id) => (format!("INT64_C({id})"), false),
+            EK::Char(c) => (c.to_string(), false),
+            EK::Bool(b) => ((*b as i64).to_string(), false),
+            EK::Local(_, slot) => (format!("v{slot}"), false),
+            // The text of a literal is never counted or freed.
+            EK::Str(s, _) => {
+                self.lit += 1;
+                let name = format!("s{}_{}", self.id, self.lit);
+                let bytes: String = s.bytes().map(|b| format!("\\{b:03o}")).collect();
+                self.statics.push_str(&format!(
+                    "static const struct {{ uint32_t rc; uint8_t kind, refs; uint16_t words; uint64_t mask; int64_t len; char d[{}]; }} {name} = {{ UINT32_MAX, 0, 0, 0, 0, {}, \"{bytes}\" }};\n",
+                    s.len() + 1,
+                    s.len()
+                ));
+                (format!("(int64_t)&{name}.len"), false)
+            }
             EK::Variant(_, _, args, tag) => {
-                let vals: Vec<String> = args.iter().map(|x| self.expr(x)).collect();
-                let t = self.temp(&format!("tr_alloc({})", args.len() + 1));
+                let vals: Vec<String> = args.iter().map(|x| { let v = self.val(x); self.hold(v, &x.ty) }).collect();
+                let mask = ref_mask(args.iter().map(|x| &x.ty), 1, &handle(self.db));
+                let t = self.temp(&format!("tr_alloc({}, UINT64_C({mask}))", args.len() + 1));
                 self.line(&format!("((int64_t *){t})[0] = {tag};"));
                 for (i, v) in vals.iter().enumerate() {
                     self.line(&format!("((int64_t *){t})[{}] = {v};", i + 1));
+                    self.moved(v);
                 }
-                t
+                self.live.push(t.clone());
+                (t, true)
+            }
+            EK::Tuple(parts) => {
+                let vals: Vec<String> = parts.iter().map(|x| { let v = self.val(x); self.hold(v, &x.ty) }).collect();
+                let mask = ref_mask(parts.iter().map(|x| &x.ty), 0, &handle(self.db));
+                let t = self.temp(&format!("tr_alloc({}, UINT64_C({mask}))", parts.len()));
+                for (i, v) in vals.iter().enumerate() {
+                    self.line(&format!("((int64_t *){t})[{i}] = {v};"));
+                    self.moved(v);
+                }
+                self.live.push(t.clone());
+                (t, true)
+            }
+            EK::StructLit(_, fields) => {
+                let vals: Vec<(usize, String)> = fields.iter().map(|(_, x, idx)| { let v = self.val(x); (*idx, self.hold(v, &x.ty)) }).collect();
+                let h = handle(self.db);
+                let mask = fields.iter().filter(|(_, x, _)| is_ref(&x.ty, &h)).fold(0u64, |m, (_, _, idx)| m | 1 << idx);
+                let t = self.temp(&format!("tr_alloc({}, UINT64_C({mask}))", fields.len()));
+                for (idx, v) in &vals {
+                    self.line(&format!("((int64_t *){t})[{idx}] = {v};"));
+                    self.moved(v);
+                }
+                self.live.push(t.clone());
+                (t, true)
+            }
+            EK::ListLit(items) => {
+                let counted = matches!(&e.ty, Ty::List(t) if self.is_ref(t));
+                let t = self.temp(&format!("tr_list_new({})", items.len()));
+                if counted {
+                    self.line(&format!("tr_refs({t}, 1);"));
+                }
+                self.live.push(t.clone());
+                for x in items {
+                    let v = self.val(x);
+                    if counted {
+                        let v = self.own(v, &x.ty);
+                        self.line(&format!("tr_push_own({t}, {v});"));
+                    } else {
+                        self.line(&format!("tr_push({t}, {});", v.0));
+                    }
+                }
+                (t, true)
+            }
+            EK::MapLit(entries) => {
+                let text = matches!(&e.ty, Ty::Map(k, _) if **k == Ty::Text) as i64;
+                let t = self.temp(&format!("tr_map_new({text})"));
+                let holds = holds(&e.ty, &handle(self.db));
+                if holds & 2 != 0 {
+                    self.line(&format!("tr_refs({t}, 2);"));
+                }
+                self.live.push(t.clone());
+                for (k, v) in entries {
+                    let k = self.val(k);
+                    let v = self.val(v);
+                    self.line(&format!("tr_map_set({t}, {}, {});", k.0, v.0));
+                    self.done(&v);
+                    self.done(&k);
+                }
+                (t, true)
             }
             EK::IfElse(c, a, b) => {
                 let c = self.expr(c);
                 let t = self.temp("0");
                 self.line(&format!("if ({c}) {{"));
                 self.ind += 1;
-                let a = self.expr(a);
-                self.line(&format!("{t} = {a};"));
+                let v = self.val(a);
+                let v = self.own(v, &e.ty);
+                self.line(&format!("{t} = {v};"));
                 self.ind -= 1;
                 self.line("} else {");
                 self.ind += 1;
-                let b = self.expr(b);
-                self.line(&format!("{t} = {b};"));
+                let v = self.val(b);
+                let v = self.own(v, &e.ty);
+                self.line(&format!("{t} = {v};"));
                 self.ind -= 1;
                 self.line("}");
-                t
-            }
-            EK::Float(x) => format!("(int64_t)UINT64_C({})", x.to_bits()),
-            EK::Tuple(parts) => {
-                let vals: Vec<String> = parts.iter().map(|x| self.expr(x)).collect();
-                let t = self.temp(&format!("tr_alloc({})", parts.len()));
-                for (i, v) in vals.iter().enumerate() {
-                    self.line(&format!("((int64_t *){t})[{i}] = {v};"));
+                let owned = self.is_ref(&e.ty);
+                if owned {
+                    self.live.push(t.clone());
                 }
-                t
+                (t, owned)
             }
             // `expr?`: an error result is returned from the function as it is.
             EK::Try(inner) => {
-                let r = self.expr(inner);
-                let r = self.temp(&r);
-                if self.withs > 0 {
-                    self.line(&format!("if (((int64_t *){r})[0]) {{"));
-                    self.ind += 1;
-                    self.leave(0);
-                    self.line(&format!("return {r};"));
-                    self.ind -= 1;
-                    self.line("}");
-                } else {
-                    self.line(&format!("if (((int64_t *){r})[0]) return {r};"));
+                let r = self.val(inner);
+                self.line(&format!("if (((int64_t *){})[0]) {{", r.0));
+                self.ind += 1;
+                // Everything else this expression has in hand goes; the
+                // error itself is what the function returns.
+                for x in self.live.clone() {
+                    if x != r.0 {
+                        self.line(&format!("tr_drop({x});"));
+                    }
                 }
-                self.temp(&format!("((int64_t *){r})[1]"))
+                self.line(&if r.1 { format!("res = {};", r.0) } else { format!("res = tr_retain({});", r.0) });
+                self.exit();
+                self.ind -= 1;
+                self.line("}");
+                let v = self.temp(&format!("((int64_t *){})[1]", r.0));
+                let owned = self.is_ref(&e.ty);
+                if owned {
+                    self.line(&format!("tr_retain({v});"));
+                    self.live.push(v.clone());
+                }
+                self.done(&r);
+                (v, owned)
             }
-            // A function as a value is its definition id.
-            EK::FnRef(_, id) => format!("INT64_C({id})"),
-            EK::Char(c) => c.to_string(),
-            EK::Bool(b) => (*b as i64).to_string(),
-            EK::Str(s, _) => {
-                self.lit += 1;
-                let name = format!("s{}_{}", self.id, self.lit);
-                let bytes: String = s.bytes().map(|b| format!("\\{b:03o}")).collect();
-                self.statics.push_str(&format!(
-                    "static const struct {{ int64_t len; char d[{}]; }} {name} = {{ {}, \"{bytes}\" }};\n",
-                    s.len() + 1,
-                    s.len()
-                ));
-                format!("(int64_t)&{name}")
-            }
-            EK::Local(_, slot) => format!("v{slot}"),
             EK::Context(_, id, default) => {
-                let d = self.expr(default);
-                self.temp(&format!("tr_ctx_get(INT64_C({id}), {d})"))
+                let d = self.val(default);
+                let t = self.temp(&format!("tr_ctx_get(INT64_C({id}), {})", d.0));
+                let owned = self.is_ref(&e.ty);
+                if owned {
+                    self.line(&format!("tr_retain({t});"));
+                    self.live.push(t.clone());
+                }
+                self.done(&d);
+                (t, owned)
             }
             // `sort_by` hands the runtime the address of the comparing function.
             EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "sort_by" => {
-                let list = self.expr(&args[0]);
+                let list = self.val(&args[0]);
                 let EK::FnRef(_, id) = &args[1].kind else { unreachable!() };
-                let before = if self.release {
-                    format!("(int64_t)&{}", entry(self.db, self.unbox, *id))
-                } else if *id == self.id {
+                let before = if self.release || *id == self.id {
                     format!("(int64_t)&tn_f{id}")
                 } else {
                     self.callees.insert(*id);
                     format!("(int64_t)&c{id}")
                 };
-                self.temp(&format!("tr_sort_by({list}, {before})"))
-            }
-            EK::Call(_, args, Callee::Local(slot)) => {
-                let a: Vec<String> = args.iter().map(|x| self.expr(x)).collect();
-                let list = if a.is_empty() { "0".to_string() } else { a.join(", ") };
-                let t = self.temp(&format!("tr_call(v{slot}, (int64_t[]){{ {list} }}, {})", a.len()));
-                if !self.release {
-                    self.line(&format!("tr_at = INT64_C({});", self.at));
-                }
-                t
+                let t = self.temp(&format!("tr_sort_by({}, {before})", list.0));
+                self.done(&list);
+                (t, false)
             }
             EK::Call(_, args, callee) => {
-                let a: Vec<String> = args.iter().map(|x| self.expr(x)).collect();
-                let f = match callee {
-                    Callee::Fn(id) if self.release || *id == self.id => format!("tn_f{id}"),
+                let a: Vec<Val> = args.iter().map(|x| self.val(x)).collect();
+                let codes: Vec<&str> = a.iter().map(|v| v.0.as_str()).collect();
+                let call = match callee {
+                    Callee::Local(slot) => {
+                        let list = if a.is_empty() { "0".to_string() } else { codes.join(", ") };
+                        format!("tr_call(v{slot}, (int64_t[]){{ {list} }}, {})", a.len())
+                    }
+                    Callee::Fn(id) if self.release || *id == self.id => format!("tn_f{id}({})", codes.join(", ")),
                     Callee::Fn(id) => {
                         self.callees.insert(*id);
-                        format!("c{id}")
+                        format!("c{id}({})", codes.join(", "))
                     }
-                    Callee::Rt(i) => format!("tr_{}", RT[*i].0),
-                    Callee::Unresolved | Callee::Local(_) => unreachable!(),
+                    Callee::Rt(i) => format!("tr_{}({})", RT[*i].0, codes.join(", ")),
+                    Callee::Unresolved => unreachable!(),
                 };
-                let t = self.temp(&format!("{f}({})", a.join(", ")));
-                if !self.release && matches!(callee, Callee::Fn(_)) {
+                let t = self.temp(&call);
+                if !self.release && !matches!(callee, Callee::Rt(_)) {
                     self.line(&format!("tr_at = INT64_C({});", self.at));
                 }
-                t
+                // A list or map the runtime made without knowing what it holds.
+                if let Callee::Rt(i) = callee {
+                    let holds = holds(&e.ty, &handle(self.db));
+                    if holds != 0 && matches!(RT[*i].0, "list_new" | "repeat" | "slice" | "map_new") {
+                        self.line(&format!("tr_refs({t}, {holds});"));
+                    }
+                }
+                let owned = self.is_ref(&e.ty);
+                if owned {
+                    self.live.push(t.clone());
+                }
+                for v in &a {
+                    self.done(v);
+                }
+                (t, owned)
             }
             EK::Field(o, _, idx) => {
-                let o = self.expr(o);
-                self.temp(&format!("((int64_t *){o})[{idx}]"))
+                let o = self.val(o);
+                let t = self.temp(&format!("((int64_t *){})[{idx}]", o.0));
+                let owned = self.is_ref(&e.ty);
+                if owned {
+                    self.line(&format!("tr_retain({t});"));
+                    self.live.push(t.clone());
+                }
+                self.done(&o);
+                (t, owned)
             }
             EK::Index(l, i) => {
-                let l = self.expr(l);
+                let l = self.val(l);
                 let i = self.expr(i);
-                self.temp(&format!("tr_list_get({l}, {i})"))
+                let t = self.temp(&format!("tr_list_get({}, {i})", l.0));
+                let owned = self.is_ref(&e.ty);
+                if owned {
+                    self.live.push(t.clone());
+                }
+                self.done(&l);
+                (t, owned)
             }
             EK::Bin(op @ (Op::And | Op::Or), l, r) => {
                 let l = self.expr(l);
@@ -403,7 +378,7 @@ impl<'a> Gen<'a> {
                 self.line(&format!("{t} = {r};"));
                 self.ind -= 1;
                 self.line("}");
-                t
+                (t, false)
             }
             EK::Bin(op, l, r) => {
                 let a = self.expr(l);
@@ -423,41 +398,15 @@ impl<'a> Gen<'a> {
                     Op::Ge => format!("{a} >= {b}"),
                     Op::And | Op::Or => unreachable!(),
                 };
-                self.temp(&v)
+                (self.temp(&v), false)
             }
             EK::Neg(v) => {
                 let v = self.expr(v);
-                self.temp(&format!("(int64_t)(0 - (uint64_t){v})"))
+                (self.temp(&format!("(int64_t)(0 - (uint64_t){v})")), false)
             }
             EK::Not(v) => {
                 let v = self.expr(v);
-                self.temp(&format!("!{v}"))
-            }
-            EK::StructLit(_, fields) => {
-                let vals: Vec<(usize, String)> = fields.iter().map(|(_, x, idx)| (*idx, self.expr(x))).collect();
-                let t = self.temp(&format!("tr_alloc({})", fields.len()));
-                for (idx, v) in vals {
-                    self.line(&format!("((int64_t *){t})[{idx}] = {v};"));
-                }
-                t
-            }
-            EK::ListLit(items) => {
-                let vals: Vec<String> = items.iter().map(|x| self.expr(x)).collect();
-                let t = self.temp(&format!("tr_list_new({})", items.len()));
-                for v in vals {
-                    self.line(&format!("tr_push({t}, {v});"));
-                }
-                t
-            }
-            EK::MapLit(entries) => {
-                let text = matches!(&e.ty, Ty::Map(k, _) if **k == Ty::Text) as i64;
-                let t = self.temp(&format!("tr_map_new({text})"));
-                for (k, v) in entries {
-                    let k = self.expr(k);
-                    let v = self.expr(v);
-                    self.line(&format!("tr_map_set({t}, {k}, {v});"));
-                }
-                t
+                (self.temp(&format!("!{v}")), false)
             }
         }
     }
@@ -484,6 +433,7 @@ impl<'a> Gen<'a> {
             self.loops.push(self.withs);
         }
         self.stmt_inner(s);
+        debug_assert!(self.live.is_empty(), "a statement left a value neither handed on nor dropped");
         if is_loop {
             self.loops.pop();
         }
@@ -496,24 +446,34 @@ impl<'a> Gen<'a> {
         }
         match &s.kind {
             SK::Let { init, slot, .. } => {
-                let (v, r) = self.val(init);
-                self.set(*slot, v, r);
+                let v = self.val(init);
+                let v = self.own(v, &init.ty);
+                self.set(*slot, &v);
             }
             SK::Assign(target, value) => match &target.kind {
                 EK::Local(_, slot) => {
-                    let (v, r) = self.val(value);
-                    self.set(*slot, v, r);
+                    let v = self.val(value);
+                    let v = self.own(v, &value.ty);
+                    self.set(*slot, &v);
                 }
                 EK::Index(l, i) => {
-                    let l = self.expr(l);
+                    let l = self.val(l);
                     let i = self.expr(i);
-                    let v = self.expr(value);
-                    self.line(&format!("tr_list_set({l}, {i}, {v});"));
+                    let v = self.val(value);
+                    self.line(&format!("tr_list_set({}, {i}, {});", l.0, v.0));
+                    self.done(&v);
+                    self.done(&l);
                 }
                 EK::Field(o, _, idx) => {
-                    let o = self.expr(o);
-                    let v = self.expr(value);
-                    self.line(&format!("((int64_t *){o})[{idx}] = {v};"));
+                    let o = self.val(o);
+                    let v = self.val(value);
+                    let v = self.hold(v, &value.ty);
+                    if self.is_ref(&value.ty) {
+                        self.line(&format!("tr_drop(((int64_t *){})[{idx}]);", o.0));
+                    }
+                    self.line(&format!("((int64_t *){})[{idx}] = {v};", o.0));
+                    self.moved(&v);
+                    self.done(&o);
                 }
                 _ => unreachable!(),
             },
@@ -553,77 +513,88 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             SK::LetTuple { names, init, .. } => {
-                let v = self.expr(init);
-                let v = self.temp(&v);
+                let v = self.val(init);
+                let Ty::Tuple(ts) = &init.ty else { unreachable!() };
                 for (i, (name, slot)) in names.iter().enumerate() {
                     if name != "_" {
-                        self.set(*slot, format!("((int64_t *){v})[{i}]"), Repr::W);
+                        let part = format!("((int64_t *){})[{i}]", v.0);
+                        let part = if self.is_ref(&ts[i]) { format!("tr_retain({part})") } else { part };
+                        let part = self.temp(&part);
+                        self.set(*slot, &part);
                     }
                 }
+                self.done(&v);
             }
             SK::Match { subject, arms, els } => {
                 self.line("{");
                 self.ind += 1;
-                let (s, held) = self.val(subject);
-                let s = self.temp_as(held, &s);
-                let tag = self.temp(&if held == Repr::W { format!("((int64_t *){s})[0]") } else { format!("{s}.e") });
+                let s = self.val(subject);
+                // Each way on drops the subject once it has what it needs.
+                self.moved(&s.0);
+                let tag = self.temp(&format!("((int64_t *){})[0]", s.0));
                 let mut first = true;
                 for arm in arms {
                     self.line(&format!("{}if ({tag} == {}) {{", if first { "" } else { "} else " }, arm.tag));
                     first = false;
                     self.ind += 1;
                     for (i, (name, slot)) in arm.binds.iter().enumerate() {
-                        if name == "_" {
-                            continue;
+                        if name != "_" {
+                            let part = format!("((int64_t *){})[{}]", s.0, i + 1);
+                            let part = if self.is_ref(&arm.tys[i]) { format!("tr_retain({part})") } else { part };
+                            let part = self.temp(&part);
+                            self.set(*slot, &part);
                         }
-                        match held {
-                            Repr::W => self.set(*slot, format!("((int64_t *){s})[{}]", i + 1), Repr::W),
-                            Repr::ResEn(m) if arm.tag == 0 => self.set(*slot, format!("{s}.v"), Repr::En(m)),
-                            Repr::ResEn(_) => self.set(*slot, format!("{s}.v.v"), Repr::W),
-                            _ => self.set(*slot, format!("{s}.v"), Repr::W),
-                        }
+                    }
+                    if s.1 {
+                        self.line(&format!("tr_drop({});", s.0));
                     }
                     self.ind -= 1;
                     self.block(&arm.body);
                 }
+                self.line(if first { "{" } else { "} else {" });
+                if s.1 {
+                    self.line(&format!("  tr_drop({});", s.0));
+                }
                 if let Some(body) = els {
-                    self.line(if first { "{" } else { "} else {" });
                     self.block(body);
                 }
-                if !first || els.is_some() {
-                    self.line("}");
-                }
+                self.line("}");
                 self.ind -= 1;
                 self.line("}");
             }
             SK::ForEach { slot, list, body, .. } => {
                 self.line("{");
                 self.ind += 1;
-                let l = self.expr(list);
-                let l = self.temp(&l);
+                // The list is held in a hidden local, so that a `return`
+                // from inside the loop drops it with the others.
+                let l = self.val(list);
+                let l = self.own(l, &list.ty);
+                let h = self.hidden();
+                self.line(&format!("tr_drop({h});"));
+                self.line(&format!("{h} = {l};"));
                 let i = self.temp("0");
-                self.line(&format!("for (; {i} < tr_list_len({l}); {i}++) {{"));
+                self.line(&format!("for (; {i} < tr_list_len({h}); {i}++) {{"));
                 self.ind += 1;
                 if !self.release {
                     self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
                 }
-                self.set(*slot, format!("tr_list_get({l}, {i})"), Repr::W);
+                let item = self.temp(&format!("tr_list_get({h}, {i})"));
+                self.set(*slot, &item);
                 self.ind -= 1;
                 self.block(body);
                 self.line("}");
+                self.line(&format!("tr_drop({h});"));
+                self.line(&format!("{h} = 0;"));
                 self.ind -= 1;
                 self.line("}");
             }
             SK::Return(Some(v)) => {
-                let v = self.held(v, self.ret);
-                let v = if self.withs > 0 { self.temp_as(self.ret, &v) } else { v };
-                self.leave(0);
-                self.line(&format!("return {v};"));
+                let x = self.val(v);
+                let x = self.own(x, &v.ty);
+                self.line(&format!("res = {x};"));
+                self.exit();
             }
-            SK::Return(None) => {
-                self.leave(0);
-                self.line("return 0;");
-            }
+            SK::Return(None) => self.exit(),
             SK::Break => {
                 self.leave(*self.loops.last().unwrap_or(&0));
                 self.line("break;");
@@ -635,8 +606,9 @@ impl<'a> Gen<'a> {
             // Tests are only ever interpreted.
             SK::Expect(_) | SK::Comment(_) => {}
             SK::With { id, value, body, .. } => {
-                let v = self.expr(value);
-                self.line(&format!("tr_ctx_push(INT64_C({id}), {v});"));
+                let v = self.val(value);
+                let v = self.own(v, &value.ty);
+                self.line(&format!("tr_ctx_push(INT64_C({id}), {v}, {});", self.is_ref(&value.ty) as i64));
                 self.line("{");
                 self.withs += 1;
                 self.block(body);
@@ -645,72 +617,46 @@ impl<'a> Gen<'a> {
                 self.line("tr_ctx_pop();");
             }
             SK::Expr(x) => {
-                self.val(x);
+                let v = self.val(x);
+                self.done(&v);
             }
         }
     }
 
     fn function(&mut self, f: &FnDef) {
         let n = f.params.len();
-        let mut types: Vec<Option<&Ty>> = vec![None; f.nlocals];
-        for (i, p) in f.params.iter().enumerate() {
-            types[i] = Some(&p.ty);
+        let h = handle(self.db);
+        self.refs = local_types(f).iter().map(|t| t.map_or(false, |t| is_ref(t, &h))).collect();
+        let mut owns = vec![false; self.refs.len()];
+        assigned(&f.body, &mut owns);
+        for (i, own) in owns.iter_mut().enumerate() {
+            *own = self.refs[i] && (i >= n || *own);
         }
-        self.local_types(&f.body, &mut types);
-        self.slots = types.iter().map(|t| t.map_or(Repr::W, |t| self.repr(t))).collect();
-        self.ret = self.repr(&f.ret);
-        let head = head(self.db, self.unbox, self.id);
-        self.line(&format!("{}{head} {{", if self.release { "static " } else { "" }));
-        self.ind += 1;
-        for i in n..f.nlocals {
-            let r = self.slots[i];
-            self.line(&format!("{} v{i} = {};", r.c(), if r == Repr::W { "0" } else { "{ 0 }" }));
-        }
-        self.ind -= 1;
+        self.owns = owns;
         self.block(&f.body);
-        self.line(&format!("  return {};", if self.ret == Repr::W { "0".to_string() } else { format!("({}){{ 0 }}", self.ret.c()) }));
-        self.line("}");
-    }
-
-    /// The type of every local that is declared with one that matters here.
-    fn local_types<'b>(&self, body: &'b [Stmt], types: &mut Vec<Option<&'b Ty>>) {
-        for s in body {
-            match &s.kind {
-                SK::Let { ty, init, slot, .. } => types[*slot] = Some(ty.as_ref().unwrap_or(&init.ty)),
-                SK::LetTuple { names, init, .. } => {
-                    if let Ty::Tuple(ts) = &init.ty {
-                        for ((_, slot), t) in names.iter().zip(ts) {
-                            types[*slot] = Some(t);
-                        }
-                    }
-                }
-                SK::ForEach { slot, list, body, .. } => {
-                    if let Ty::List(t) = &list.ty {
-                        types[*slot] = Some(t);
-                    }
-                    self.local_types(body, types);
-                }
-                SK::Match { subject, arms, els } => {
-                    for arm in arms {
-                        // What a variant binds is held as a word unless it
-                        // is the value of a result.
-                        if let (Ty::Result(t), 0, Some((_, slot))) = (&subject.ty, arm.tag, arm.binds.first()) {
-                            types[*slot] = Some(t);
-                        }
-                        self.local_types(&arm.body, types);
-                    }
-                    if let Some(body) = els {
-                        self.local_types(body, types);
-                    }
-                }
-                SK::If(_, a, b) => {
-                    self.local_types(a, types);
-                    self.local_types(b, types);
-                }
-                SK::While(_, body) | SK::For { body, .. } | SK::With { body, .. } => self.local_types(body, types),
-                _ => {}
+        let body = std::mem::take(&mut self.out);
+        self.line(&format!("{}int64_t tn_f{}({}) {{", if self.release { "static " } else { "" }, self.id, params(n, "v")));
+        let mut locals: Vec<String> = (n..f.nlocals).map(|i| format!("v{i} = 0")).collect();
+        locals.extend((0..self.hidden).map(|i| format!("h{i} = 0")));
+        locals.push("res = 0".into());
+        self.line(&format!("  int64_t {};", locals.join(", ")));
+        for i in 0..n {
+            if self.owns[i] {
+                self.line(&format!("  tr_retain(v{i});"));
             }
         }
+        self.out.push_str(&body);
+        self.line("out:");
+        for i in 0..self.owns.len() {
+            if self.owns[i] {
+                self.line(&format!("  tr_drop(v{i});"));
+            }
+        }
+        for i in 0..self.hidden {
+            self.line(&format!("  tr_drop(h{i});"));
+        }
+        self.line("  return res;");
+        self.line("}");
     }
 }
 
@@ -735,11 +681,11 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, unbox: false, slots: Vec::new(), ret: Repr::W, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0 };
+    let mut g = Gen { db, release: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0, refs: Vec::new(), owns: Vec::new(), live: Vec::new(), hidden: 0 };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
-    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\n");
+    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\n");
     c.push_str(&rt_protos());
     c.push_str(&g.statics);
     for callee in &g.callees {
@@ -766,30 +712,14 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     for id in rust {
         c.push_str(&format!("extern int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
     }
-    // What a page calls is called with words, so a browser build keeps them.
-    let unbox = !visible;
     let ids: Vec<usize> = db.fn_ids().into_iter().filter(|id| only.map_or(true, |o| o.contains(id))).collect();
     for id in &ids {
-        c.push_str(&format!("static {};\n", head(db, unbox, *id)));
-    }
-    // A function that takes or gives a value held out of the heap, as it is
-    // called through a function value or by the runtime: with words.
-    for id in &ids {
-        let (ps, r) = shape(db, unbox, *id);
-        let name = entry(db, unbox, *id);
-        if name.starts_with("tn_w") {
-            let args: Vec<String> = ps.iter().enumerate().map(|(i, p)| p.unboxed(&format!("a{i}"))).collect();
-            c.push_str(&format!(
-                "static int64_t {name}({}) {{\n  return {};\n}}\n",
-                params(ps.len(), "a"),
-                r.boxed(&format!("tn_f{id}({})", args.join(", ")))
-            ));
-        }
+        c.push_str(&format!("static int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
     }
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, slots: Vec::new(), ret: Repr::W, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0 };
+        let mut g = Gen { db, release: true, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, refs: Vec::new(), owns: Vec::new(), live: Vec::new(), hidden: 0 };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}", db.defs[id].item.name, g.out));
@@ -799,7 +729,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     let size = db.defs.keys().next_back().map_or(0, |m| m + 1);
     let callable: BTreeSet<usize> = ids.iter().chain(rust).copied().collect();
     let entries: Vec<String> =
-        (0..size).map(|i| if callable.contains(&i) { format!("(void *){}", entry(db, unbox, i)) } else { "0".into() }).collect();
+        (0..size).map(|i| if callable.contains(&i) { format!("(void *)tn_f{i}") } else { "0".into() }).collect();
     c.push_str(&format!("void *tr_fn_table[] = {{ {} }};\n", entries.join(", ")));
     if let Some(main) = main {
         c.push_str(&format!("int main(void) {{\n  tn_f{main}();\n  return 0;\n}}\n"));

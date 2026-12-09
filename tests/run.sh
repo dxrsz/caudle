@@ -53,25 +53,29 @@ load features
 { cat tests/features.out; echo "exit 0"; } > "$W/want"
 check features /dev/null "$W/want" "features (maps, sorting, text, lists)"
 
-# The collector. Collecting on every third allocation finds any value it
-# cannot see: such a value would be freed while still in use.
+# Memory. With TERN_RC_CHECK a freed block is never reused and touching one
+# stops the program, so a value dropped too early shows; TERN_RC_STATS says
+# how many blocks were never freed.
 load gc
 echo 4 > "$W/gc.in"
 { cat tests/gc.out; echo "exit 0"; } > "$W/want"
-export TERN_GC_STRESS=3
-check gc "$W/gc.in" "$W/want" "collecting constantly changes nothing, in any mode"
-unset TERN_GC_STRESS
+export TERN_RC_CHECK=1
+check gc "$W/gc.in" "$W/want" "nothing is used after it is freed, in any mode"
+unset TERN_RC_CHECK
+left=$(echo 4 | TERN_RC_STATS=1 "$W/gc.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
+[ "$left" = 0 ] && echo "ok   every block is freed by the end" || { echo "FAIL blocks were never freed (${left:-?})"; fail=1; }
+peak=$(echo 5000 | /usr/bin/time -l "$W/gc.db/prog" 2>&1 > /dev/null | awk '/maximum resident set size/ { print int($1 / 1048576) }')
+[ -z "$peak" ] && peak=$(echo 5000 | /usr/bin/time -v "$W/gc.db/prog" 2>&1 > /dev/null | awk '/Maximum resident set size/ { print int($NF / 1024) }')
+[ -n "$peak" ] && [ "$peak" -lt 150 ] && echo "ok   a program that allocates 700 MB peaks at $peak MB" || { echo "FAIL memory is not being freed (peak ${peak:-?} MB)"; fail=1; }
 
-# Results and small enum values, which a release build keeps out of the heap:
-# the same in every mode, and with the collector running constantly.
+# Results and enum values through every way one moves between a local, a
+# parameter, a result and a list, map, struct, tuple or another value.
 load unboxed
 { cat tests/unboxed.out; echo "exit 0"; } > "$W/want"
-check unboxed /dev/null "$W/want" "results and enum values held out of the heap"
-export TERN_GC_STRESS=1
-check unboxed /dev/null "$W/want" "and with a collection at every allocation"
-unset TERN_GC_STRESS
-peak=$(echo 5000 | TERN_GC_STATS=1 "$W/gc.db/prog" 2>&1 > /dev/null | sed -n 's/.*peak \([0-9]*\) KB.*/\1/p')
-[ -n "$peak" ] && [ "$peak" -lt 150000 ] && echo "ok   a program that allocates 700 MB peaks at $((peak / 1024)) MB" || { echo "FAIL memory is not being freed (peak ${peak:-?} KB)"; fail=1; }
+check unboxed /dev/null "$W/want" "results and enum values, moved every way"
+export TERN_RC_CHECK=1
+check unboxed /dev/null "$W/want" "and with no freed block ever reused"
+unset TERN_RC_CHECK
 
 load scopes
 { cat tests/scopes.out; echo "exit 0"; } > "$W/want"
