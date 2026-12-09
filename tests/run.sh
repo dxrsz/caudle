@@ -169,6 +169,19 @@ t warm > /dev/null; echo 50000000 | t run --no-warm > "$W/o" 2>&1; grep -q '^bef
 t build -o "$W/deep" > /dev/null && [ "$(echo 1000000 | "$W/deep" | tail -1)" = 1000000 ]; reg $? "a release build recurses a million deep"
 t run --mix 2 > "$W/o" 2>&1; grep -q 'does not take' "$W/o"; reg $? "an unknown run flag is refused"
 
+# Definitions refer to each other by id, so a rename changes one file: the one
+# holding the name. Its users' files stay byte for byte the same.
+D="$W/ids.db"; t put tests/orderbook.tn > /dev/null
+order=$(grep -l '^struct Order' "$D"/defs/*.tn); before=$(cat $(ls "$D"/defs/*.tn | grep -v "$order") | cksum)
+t mv Order RestingOrder > "$W/o"; after=$(cat $(ls "$D"/defs/*.tn | grep -v "$order") | cksum)
+[ "$before" = "$after" ] && grep -q 'rewrote 1 stored definition' "$W/o" && t show place | grep -q 'RestingOrder' && t check > /dev/null
+reg $? "a rename rewrites only the renamed definition"
+rm "$D/index"; t check > /dev/null 2>&1 && t run --interp --no-warm < tests/orderbook/t3_small.in | cmp -s - tests/orderbook/t3_small.out
+reg $? "the index is rebuilt from files that refer by id"
+# Whatever is stored must read back: checked on every write, for every program here.
+for f in semantics features enums wide fnvals; do "$T" --db "$W/$f.db" show --all | "$T" --db "$W/rt-$f.db" put > /dev/null 2>&1 || { echo "FAIL $f does not read back"; fail=1; }; done
+echo "ok   every test program reads back from its shown form"
+
 # Crash safety. A write killed before its journal is in place changes nothing;
 # one killed after that point is finished by the next command, whatever it is.
 D="$W/crash.db"

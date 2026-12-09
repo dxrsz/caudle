@@ -201,7 +201,7 @@ impl<'a> Pr<'a> {
                 (Some(l), true) => format!("ord({l})"),
                 (None, _) => c.to_string(),
             },
-            EK::Call(n, args, _) => {
+            EK::Call(n, args, callee) => {
                 if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@text_eq") {
                     let op = if n == "@text_eq" { Op::Eq } else { Op::Add };
                     return self.infix(op, &args[0], &args[1], min);
@@ -225,6 +225,8 @@ impl<'a> Pr<'a> {
                     return format!("{}[{}]", self.expr(&args[0], 7), self.expr(&args[1], 1));
                 }
                 let name = match n.strip_prefix('@') {
+                    // Called through a local variable: not a definition's name.
+                    None if matches!(callee, Callee::Local(_)) => n.clone(),
                     None => (self.namer)(n),
                     Some(bare) if self.sugar => {
                         let short = short_name(bare).unwrap_or(bare);

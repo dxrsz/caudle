@@ -205,7 +205,13 @@ impl Db {
         if items.len() != 1 {
             return Err(format!("{}: expected exactly one definition", path.display()));
         }
-        Ok((items.pop().unwrap(), deps.split_whitespace().map(|s| s.to_string()).collect()))
+        // The file refers to other definitions by id. Everything else works
+        // with names, so put the current names in.
+        let mut item = items.pop().unwrap();
+        let by_id = |n: &str| ref_id(n).and_then(|id| self.defs.get(&id)).map(|d| d.item.name.clone());
+        map_names(&mut item, &by_id, false, None);
+        let deps = deps.split_whitespace().map(|n| by_id(n).unwrap_or_else(|| n.to_string())).collect();
+        Ok((item, deps))
     }
 
     /// Rebuilds the index from `defs/`, the source of truth.
@@ -224,7 +230,15 @@ impl Db {
             }
             self.defs.insert(id, Def { id, item, deps, own: String::new(), loaded: true, resolved: false });
         }
+        // That pass learned every definition's name. Read them again now that
+        // references by id can be turned into those names.
         let ids: Vec<usize> = self.defs.keys().copied().collect();
+        for id in &ids {
+            let (item, deps) = self.read_def(*id)?;
+            let d = self.defs.get_mut(id).unwrap();
+            d.item = item;
+            d.deps = deps;
+        }
         for id in &ids {
             let own = self.own_hash(*id);
             self.defs.get_mut(id).unwrap().own = own;
@@ -304,10 +318,25 @@ impl Db {
     }
 
     /// The contents of a definition's file.
+    /// How a definition is written when another refers to it: `#f12` for a
+    /// function, `#T7` for a type. A rename then changes one file, the one
+    /// that holds the name.
+    fn reference(&self, name: &str) -> Option<String> {
+        let id = self.names.get(name)?;
+        let kind = match self.defs[id].item.kind {
+            ItemKind::Fn(_) | ItemKind::RustFn { .. } => 'f',
+            _ => 'T',
+        };
+        Some(format!("#{kind}{id}"))
+    }
+
     fn def_text(&self, id: usize) -> String {
         let d = &self.defs[&id];
-        let deps: Vec<&str> = d.deps.iter().map(|s| s.as_str()).collect();
-        format!("@deps {}\n{}", deps.join(" "), stored().item(&d.item))
+        let own = d.item.name.as_str();
+        let namer = |n: &str| if n == own { n.to_string() } else { self.reference(n).unwrap_or_else(|| n.to_string()) };
+        let deps: Vec<String> = d.deps.iter().map(|n| self.reference(n).unwrap_or_else(|| n.clone())).collect();
+        let pr = Pr { namer: &namer, py: false, doc: true, sugar: false, user: &|_| false };
+        format!("@deps {}\n{}", deps.join(" "), pr.item(&d.item))
     }
 
     /// Makes a set of changes durable, all or nothing.
@@ -432,6 +461,27 @@ impl Db {
             errors.push("nothing was changed".into());
             return Err(errors.join("\n"));
         }
+        // What is about to be stored must read back as exactly itself. If it
+        // does not, the checker has accepted something the printer and parser
+        // do not agree on, and storing it would leave a database that cannot
+        // be opened. That is a bug in tern, so refuse here, where it costs
+        // nothing, and say so.
+        for id in &todo {
+            let d = &self.defs[id];
+            let text = stored().item(&d.item);
+            let again = parse_items(&text).ok().filter(|v| v.len() == 1).and_then(|mut v| {
+                let mut item = v.pop().unwrap();
+                check_item(&mut item, &env).ok().map(|_| stored().item(&item))
+            });
+            if again.as_deref() != Some(text.as_str()) {
+                return Err(format!(
+                    "{} `{}` was accepted but its stored form does not read back; this is a bug in tern, please report it with the definition\n  stored form:\n{}\nnothing was changed",
+                    d.item.kind_word(),
+                    d.item.name,
+                    text.lines().map(|l| format!("    {l}\n")).collect::<String>()
+                ));
+            }
+        }
         // A definition submitted again with nothing different is left alone.
         let write: Vec<usize> = todo
             .iter()
@@ -531,17 +581,23 @@ impl Db {
                 }
             }
         }
+        let rename = |n: &str| (n == old).then(|| new.to_string());
         for t in &touched {
             let d = self.defs.get_mut(t).unwrap();
-            rename_item(&mut d.item, old, new);
+            map_names(&mut d.item, &rename, true, Some(old));
             if d.deps.remove(old) {
                 d.deps.insert(new.to_string());
             }
         }
         self.names.remove(old);
         self.names.insert(new.to_string(), id);
-        self.commit(&touched, &[])?;
-        Ok(touched.len())
+        // Other definitions refer to this one by id, so only its own file,
+        // which holds the name, is rewritten. Resolve it first so that the
+        // functions it uses as values are written by id too.
+        self.defs.get_mut(&id).unwrap().resolved = false;
+        self.resolve(&[id])?;
+        self.commit(&[id], &[])?;
+        Ok(1)
     }
 
     /// Identifies the compiled form of a function. It covers the function's
@@ -566,146 +622,159 @@ impl Db {
     }
 }
 
-fn rename_ty(t: &mut Ty, old: &str, new: &str) {
+/// From a name to what replaces it, if anything does.
+type Map<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn rename_ty(t: &mut Ty, map: Map) {
     match t {
-        Ty::List(t) | Ty::Result(t) => rename_ty(t, old, new),
+        Ty::List(t) | Ty::Result(t) => rename_ty(t, map),
         Ty::Fn(ps, r) => {
-            ps.iter_mut().for_each(|t| rename_ty(t, old, new));
-            rename_ty(r, old, new);
+            ps.iter_mut().for_each(|t| rename_ty(t, map));
+            rename_ty(r, map);
         }
         Ty::Map(k, v) => {
-            rename_ty(k, old, new);
-            rename_ty(v, old, new);
+            rename_ty(k, map);
+            rename_ty(v, map);
         }
-        Ty::Tuple(ts) => ts.iter_mut().for_each(|t| rename_ty(t, old, new)),
-        Ty::Struct(n) if n == old => *n = new.to_string(),
+        Ty::Tuple(ts) => ts.iter_mut().for_each(|t| rename_ty(t, map)),
+        Ty::Struct(n) => {
+            if let Some(to) = map(n) {
+                *n = to;
+            }
+        }
         _ => {}
     }
 }
 
-fn rename_expr(e: &mut Expr, old: &str, new: &str, values: bool) {
-    rename_ty(&mut e.ty, old, new);
+fn rename_expr(e: &mut Expr, map: Map, values: bool) {
+    rename_ty(&mut e.ty, map);
     match &mut e.kind {
         EK::Local(n, _) => {
             // A function used as a value is written as a bare name.
-            if values && n == old {
-                *n = new.to_string();
+            if let (true, Some(to)) = (values, map(n)) {
+                *n = to;
             }
         }
         EK::Call(n, args, _) => {
-            if values && n == old {
-                *n = new.to_string();
+            if let (true, Some(to)) = (values, map(n)) {
+                *n = to;
             }
-            args.iter_mut().for_each(|a| rename_expr(a, old, new, values));
+            args.iter_mut().for_each(|a| rename_expr(a, map, values));
         }
-        EK::Field(o, _, _) => rename_expr(o, old, new, values),
+        EK::Field(o, _, _) => rename_expr(o, map, values),
         EK::Index(l, i) => {
-            rename_expr(l, old, new, values);
-            rename_expr(i, old, new, values);
+            rename_expr(l, map, values);
+            rename_expr(i, map, values);
         }
         EK::Bin(_, l, r) => {
-            rename_expr(l, old, new, values);
-            rename_expr(r, old, new, values);
+            rename_expr(l, map, values);
+            rename_expr(r, map, values);
         }
-        EK::Neg(v) | EK::Not(v) => rename_expr(v, old, new, values),
+        EK::Neg(v) | EK::Not(v) => rename_expr(v, map, values),
         EK::StructLit(n, fields) => {
-            if n == old {
-                *n = new.to_string();
+            if let Some(to) = map(n) {
+                *n = to;
             }
-            fields.iter_mut().for_each(|f| rename_expr(&mut f.1, old, new, values));
+            fields.iter_mut().for_each(|f| rename_expr(&mut f.1, map, values));
         }
-        EK::ListLit(items) => items.iter_mut().for_each(|a| rename_expr(a, old, new, values)),
+        EK::ListLit(items) => items.iter_mut().for_each(|a| rename_expr(a, map, values)),
         EK::MapLit(entries) => entries.iter_mut().for_each(|(k, v)| {
-            rename_expr(k, old, new, values);
-            rename_expr(v, old, new, values);
+            rename_expr(k, map, values);
+            rename_expr(v, map, values);
         }),
         EK::Variant(n, _, args, _) => {
-            if n == old {
-                *n = new.to_string();
+            if let Some(to) = map(n) {
+                *n = to;
             }
-            args.iter_mut().for_each(|a| rename_expr(a, old, new, values));
+            args.iter_mut().for_each(|a| rename_expr(a, map, values));
         }
         EK::IfElse(c, a, b) => {
-            rename_expr(c, old, new, values);
-            rename_expr(a, old, new, values);
-            rename_expr(b, old, new, values);
+            rename_expr(c, map, values);
+            rename_expr(a, map, values);
+            rename_expr(b, map, values);
         }
         EK::FnRef(n, _) => {
-            if values && n == old {
-                *n = new.to_string();
+            if let (true, Some(to)) = (values, map(n)) {
+                *n = to;
             }
         }
-        EK::Tuple(parts) => parts.iter_mut().for_each(|a| rename_expr(a, old, new, values)),
-        EK::Try(v) => rename_expr(v, old, new, values),
+        EK::Tuple(parts) => parts.iter_mut().for_each(|a| rename_expr(a, map, values)),
+        EK::Try(v) => rename_expr(v, map, values),
         EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) => {}
     }
 }
 
-fn rename_block(body: &mut [Stmt], old: &str, new: &str, values: bool) {
+fn rename_block(body: &mut [Stmt], map: Map, values: bool) {
     for s in body {
         match &mut s.kind {
             SK::Let { ty, init, .. } => {
                 if let Some(t) = ty {
-                    rename_ty(t, old, new);
+                    rename_ty(t, map);
                 }
-                rename_expr(init, old, new, values);
+                rename_expr(init, map, values);
             }
             SK::Assign(t, v) => {
-                rename_expr(t, old, new, values);
-                rename_expr(v, old, new, values);
+                rename_expr(t, map, values);
+                rename_expr(v, map, values);
             }
             SK::If(c, t, f) => {
-                rename_expr(c, old, new, values);
-                rename_block(t, old, new, values);
-                rename_block(f, old, new, values);
+                rename_expr(c, map, values);
+                rename_block(t, map, values);
+                rename_block(f, map, values);
             }
             SK::While(c, body) => {
-                rename_expr(c, old, new, values);
-                rename_block(body, old, new, values);
+                rename_expr(c, map, values);
+                rename_block(body, map, values);
             }
             SK::For { lo, hi, body, .. } => {
-                rename_expr(lo, old, new, values);
-                rename_expr(hi, old, new, values);
-                rename_block(body, old, new, values);
+                rename_expr(lo, map, values);
+                rename_expr(hi, map, values);
+                rename_block(body, map, values);
             }
             SK::ForEach { list, body, .. } => {
-                rename_expr(list, old, new, values);
-                rename_block(body, old, new, values);
+                rename_expr(list, map, values);
+                rename_block(body, map, values);
             }
             SK::Match { subject, arms, els } => {
-                rename_expr(subject, old, new, values);
-                arms.iter_mut().for_each(|a| rename_block(&mut a.body, old, new, values));
+                rename_expr(subject, map, values);
+                arms.iter_mut().for_each(|a| rename_block(&mut a.body, map, values));
                 if let Some(body) = els {
-                    rename_block(body, old, new, values);
+                    rename_block(body, map, values);
                 }
             }
-            SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, old, new, values),
-            SK::LetTuple { init, .. } => rename_expr(init, old, new, values),
+            SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, map, values),
+            SK::LetTuple { init, .. } => rename_expr(init, map, values),
             SK::Return(None) | SK::Break | SK::Continue => {}
         }
     }
 }
 
-fn rename_item(item: &mut Item, old: &str, new: &str) {
-    if item.name == old {
-        item.name = new.to_string();
+/// Replaces the names of definitions wherever they are referred to. `own`
+/// says whether the definition's own name is one of them. Inside a function
+/// that has a local called `skip`, value-level names equal to it are left
+/// alone: there they mean the local.
+pub fn map_names(item: &mut Item, f: Map, own: bool, skip: Option<&str>) {
+    if own {
+        if let Some(to) = f(&item.name) {
+            item.name = to;
+        }
     }
     match &mut item.kind {
-        ItemKind::Fn(f) => {
-            f.params.iter_mut().for_each(|p| rename_ty(&mut p.ty, old, new));
-            rename_ty(&mut f.ret, old, new);
-            let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-            local_names(&f.body, &mut locals);
-            let values = !locals.contains(&old);
-            rename_block(&mut f.body, old, new, values);
+        ItemKind::Fn(func) => {
+            func.params.iter_mut().for_each(|p| rename_ty(&mut p.ty, f));
+            rename_ty(&mut func.ret, f);
+            let mut locals: Vec<&str> = func.params.iter().map(|p| p.name.as_str()).collect();
+            local_names(&func.body, &mut locals);
+            let values = skip.map_or(true, |s| !locals.contains(&s));
+            rename_block(&mut func.body, f, values);
         }
-        ItemKind::Struct(fields) => fields.iter_mut().for_each(|p| rename_ty(&mut p.ty, old, new)),
+        ItemKind::Struct(fields) => fields.iter_mut().for_each(|p| rename_ty(&mut p.ty, f)),
         ItemKind::RustFn { params, ret, .. } => {
-            params.iter_mut().for_each(|p| rename_ty(&mut p.ty, old, new));
-            rename_ty(ret, old, new);
+            params.iter_mut().for_each(|p| rename_ty(&mut p.ty, f));
+            rename_ty(ret, f);
         }
         ItemKind::Enum(variants) => {
-            variants.iter_mut().flat_map(|v| v.1.iter_mut()).for_each(|p| rename_ty(&mut p.ty, old, new));
+            variants.iter_mut().flat_map(|v| v.1.iter_mut()).for_each(|p| rename_ty(&mut p.ty, f));
         }
         ItemKind::RustType(_) | ItemKind::Crate(_) => {}
     }

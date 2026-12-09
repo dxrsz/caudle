@@ -360,7 +360,12 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             i += 1;
             let s = String::from_utf8(s).map_err(|_| format!("line {line}: text literal is not valid UTF-8"))?;
             out.push((Tok::Str(s), line));
-        } else if c.is_ascii_alphabetic() || c == b'_' || (c == b'@' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic())) {
+        } else if c.is_ascii_alphabetic()
+            || c == b'_'
+            || (c == b'@' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic()))
+            // `#f12`, `#T7`: a definition by id, as the database stores references.
+            || (c == b'#' && matches!(b.get(i + 1), Some(b'f' | b'T')) && b.get(i + 2).is_some_and(|n| n.is_ascii_digit()))
+        {
             // `@name` always means the built-in, even if a definition has that name.
             let s = i;
             i += 1;
@@ -1032,7 +1037,7 @@ impl Parser {
                     }
                     self.expect(")")?;
                     Ok(ex(EK::Call(s, args, Callee::Unresolved), line))
-                } else if s.as_bytes()[0].is_ascii_uppercase() && self.is_sym(".") {
+                } else if is_type_name(&s) && self.is_sym(".") {
                     self.p += 1;
                     let v = self.ident("a variant name")?;
                     let mut args = Vec::new();
@@ -1046,7 +1051,7 @@ impl Parser {
                         self.expect(")")?;
                     }
                     Ok(ex(EK::Variant(s, v, args, 0), line))
-                } else if s.as_bytes()[0].is_ascii_uppercase() && self.is_sym("{") {
+                } else if is_type_name(&s) && self.is_sym("{") {
                     self.p += 1;
                     let mut fields = Vec::new();
                     loop {
@@ -1105,6 +1110,16 @@ impl Parser {
             _ => self.err("an expression"),
         }
     }
+}
+
+/// Types are capitalised; in stored text a type may also be written `#T<id>`.
+fn is_type_name(s: &str) -> bool {
+    s.as_bytes()[0].is_ascii_uppercase() || s.starts_with("#T")
+}
+
+/// The id in a stored reference such as `#f12` or `#T7`.
+pub fn ref_id(name: &str) -> Option<usize> {
+    name.strip_prefix("#f").or_else(|| name.strip_prefix("#T"))?.parse().ok()
 }
 
 fn has_call(e: &Expr) -> bool {

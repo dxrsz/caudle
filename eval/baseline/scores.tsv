@@ -1,0 +1,6 @@
+orderbook	python 8/8 (125 lines)	rust 8/8 (116 lines)	tern 8/8 (158 lines; 1 puts, 0 rejected)
+wordstats	python 8/8 (25 lines)	rust 8/8 (51 lines)	tern 8/8 (58 lines; 1 puts, 0 rejected)
+route	python 8/8 (61 lines)	rust 8/8 (77 lines)	tern 8/8 (138 lines; 1 puts, 0 rejected)
+calc	python 6/6 (165 lines)	rust 6/6 (208 lines)	tern 6/6 (215 lines; 1 puts, 0 rejected)
+bignum	python 6/6 (61 lines)	rust 6/6 (209 lines)	tern 6/6 (112 lines; 1 puts, 0 rejected)
+amend	python 8/8 (104 lines)	rust 8/8 (199 lines)	tern 8/8 (303 lines; 1 puts, 0 rejected)

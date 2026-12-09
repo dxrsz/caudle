@@ -154,7 +154,10 @@ unsafe extern "C" fn where_hook(at: i64) {
     // Show the line as `tern show` prints it, not as it is stored.
     let text = std::fs::read_to_string(db::def_path(dir, id)).unwrap_or_default();
     let body = text.split_once('\n').map_or("", |p| p.1);
-    let Some(item) = parse_items(body).ok().and_then(|mut v| v.pop()) else { return };
+    let Some(mut item) = parse_items(body).ok().and_then(|mut v| v.pop()) else { return };
+    // The file names other definitions by id; show their names.
+    let by_id = |n: &str| ref_id(n).and_then(|id| names.get(id).cloned());
+    db::map_names(&mut item, &by_id, false, None);
     let shown = print::short().item(&item);
     let line = item.doc.len() + rel;
     match shown.lines().nth(line) {
@@ -427,7 +430,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                     .collect();
                 std::fs::write(db.dir.join("bundles"), text).map_err(|e| e.to_string())?;
             }
-            println!("renamed `{old}` to `{new}`; rewrote {n} stored definition(s), recompiled none");
+            println!("renamed `{old}` to `{new}`; rewrote {n} stored definition, recompiled none");
         }
         "ls" => {
             let mut lines: Vec<String> = db
