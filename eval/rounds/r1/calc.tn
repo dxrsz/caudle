@@ -1,0 +1,291 @@
+// Expression tree stored as parallel lists. kind 0 num, 1 var, 2 neg, 3 binop
+struct Ast {
+  kind: list[int],
+  val: list[int],
+  l: list[int],
+  r: list[int],
+  name: list[text],
+}
+
+struct Env {
+  names: list[text],
+  vals: list[int],
+}
+
+struct Err {
+  set: bool,
+  msg: text,
+}
+
+// Token list: kind 0 = number, 1 = name, 2 = operator (op holds the byte)
+struct Toks {
+  kind: list[int],
+  num: list[int],
+  name: list[text],
+  pos: int,
+}
+
+fn add_tok(ts: Toks, k: int, n: int, s: text) {
+  push(ts.kind, k)
+  push(ts.num, n)
+  push(ts.name, s)
+}
+
+fn eval(a: Ast, n: int, env: Env, err: Err) -> int {
+  let k: int = a.kind[n]
+  if k == 0 {
+    return a.val[n]
+  }
+  if k == 1 {
+    let idx: int = find_var(env, a.name[n])
+    if idx < 0 {
+      return fail(err, text_concat("undefined ", a.name[n]))
+    }
+    return env.vals[idx]
+  }
+  if k == 2 {
+    let v: int = eval(a, a.l[n], env, err)
+    if err.set {
+      return 0
+    }
+    return -v
+  }
+  let x: int = eval(a, a.l[n], env, err)
+  if err.set {
+    return 0
+  }
+  let y: int = eval(a, a.r[n], env, err)
+  if err.set {
+    return 0
+  }
+  let op: int = a.val[n]
+  if op == 43 {
+    return x + y
+  }
+  if op == 45 {
+    return x - y
+  }
+  if op == 42 {
+    return x * y
+  }
+  if y == 0 {
+    return fail(err, "division by zero")
+  }
+  if op == 47 {
+    return x / y
+  }
+  return x % y
+}
+
+fn fail(err: Err, m: text) -> int {
+  err.set = true
+  err.msg = m
+  return 0
+}
+
+fn find_var(env: Env, s: text) -> int {
+  for i in 0..list_len(env.names) {
+    if text_eq(env.names[i], s) {
+      return i
+    }
+  }
+  return -1
+}
+
+fn is_alpha(c: int) -> bool {
+  return c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95
+}
+
+fn is_digit(c: int) -> bool {
+  return c >= 48 && c <= 57
+}
+
+fn is_op(ts: Toks, c: int) -> bool {
+  return ts.pos < list_len(ts.kind) && ts.kind[ts.pos] == 2 && ts.num[ts.pos] == c
+}
+
+// Returns false on a lexical error.
+fn lex(t: text, ts: Toks) -> bool {
+  var i: int = 0
+  let n: int = text_len(t)
+  while i < n {
+    let c: int = ord(t, i)
+    if c == 32 {
+      i = i + 1
+    } else if is_digit(c) {
+      var j: int = i
+      while j < n && is_digit(ord(t, j)) {
+        j = j + 1
+      }
+      if j - i > 9 {
+        return false
+      }
+      add_tok(ts, 0, parse_int(substr(t, i, j)), "")
+      i = j
+    } else if is_alpha(c) {
+      var j: int = i
+      while j < n && (is_alpha(ord(t, j)) || is_digit(ord(t, j))) {
+        j = j + 1
+      }
+      add_tok(ts, 1, 0, substr(t, i, j))
+      i = j
+    } else if c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 40 || c == 41 || c == 61 {
+      add_tok(ts, 2, c, "")
+      i = i + 1
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let env: Env = Env { names: [], vals: [] }
+  for i in 0..list_len(lines) {
+    run_line(i + 1, lines[i], env)
+  }
+}
+
+fn node(a: Ast, k: int, v: int, l: int, r: int, s: text) -> int {
+  push(a.kind, k)
+  push(a.val, v)
+  push(a.l, l)
+  push(a.r, r)
+  push(a.name, s)
+  return list_len(a.kind) - 1
+}
+
+// Each parse function returns a node index, or -1 on syntax error.
+fn parse_expr(ts: Toks, a: Ast) -> int {
+  var left: int = parse_term(ts, a)
+  if left < 0 {
+    return -1
+  }
+  while is_op(ts, 43) || is_op(ts, 45) {
+    let op: int = ts.num[ts.pos]
+    ts.pos = ts.pos + 1
+    let right: int = parse_term(ts, a)
+    if right < 0 {
+      return -1
+    }
+    left = node(a, 3, op, left, right, "")
+  }
+  return left
+}
+
+fn parse_primary(ts: Toks, a: Ast) -> int {
+  if ts.pos >= list_len(ts.kind) {
+    return -1
+  }
+  let k: int = ts.kind[ts.pos]
+  if k == 0 {
+    ts.pos = ts.pos + 1
+    return node(a, 0, ts.num[ts.pos - 1], -1, -1, "")
+  }
+  if k == 1 {
+    ts.pos = ts.pos + 1
+    return node(a, 1, 0, -1, -1, ts.name[ts.pos - 1])
+  }
+  if is_op(ts, 40) {
+    ts.pos = ts.pos + 1
+    let inner: int = parse_expr(ts, a)
+    if inner < 0 {
+      return -1
+    }
+    if !is_op(ts, 41) {
+      return -1
+    }
+    ts.pos = ts.pos + 1
+    return inner
+  }
+  return -1
+}
+
+fn parse_term(ts: Toks, a: Ast) -> int {
+  var left: int = parse_unary(ts, a)
+  if left < 0 {
+    return -1
+  }
+  while is_op(ts, 42) || is_op(ts, 47) || is_op(ts, 37) {
+    let op: int = ts.num[ts.pos]
+    ts.pos = ts.pos + 1
+    let right: int = parse_unary(ts, a)
+    if right < 0 {
+      return -1
+    }
+    left = node(a, 3, op, left, right, "")
+  }
+  return left
+}
+
+fn parse_unary(ts: Toks, a: Ast) -> int {
+  if is_op(ts, 45) {
+    ts.pos = ts.pos + 1
+    let inner: int = parse_unary(ts, a)
+    if inner < 0 {
+      return -1
+    }
+    return node(a, 2, 0, inner, -1, "")
+  }
+  return parse_primary(ts, a)
+}
+
+fn report(ln: int, m: text) {
+  print_text(text_concat(text_concat(text_concat("ERROR ", int_to_text(ln)), ": "), m))
+}
+
+fn run_line(ln: int, t: text, env: Env) {
+  let ts: Toks = Toks { kind: [], num: [], name: [], pos: 0 }
+  if !lex(t, ts) {
+    report(ln, "syntax")
+    return
+  }
+  if list_len(ts.kind) == 0 {
+    return
+  }
+  let a: Ast = Ast { kind: [], val: [], l: [], r: [], name: [] }
+  var is_let: bool = false
+  var target: text = ""
+  if ts.kind[0] == 1 && text_eq(ts.name[0], "let") {
+    if list_len(ts.kind) < 3 || ts.kind[1] != 1 {
+      report(ln, "syntax")
+      return
+    }
+    is_let = true
+    target = ts.name[1]
+    ts.pos = 2
+    if !is_op(ts, 61) {
+      report(ln, "syntax")
+      return
+    }
+    ts.pos = 3
+  } else if ts.kind[0] == 1 && text_eq(ts.name[0], "print") {
+    ts.pos = 1
+  } else {
+    report(ln, "syntax")
+    return
+  }
+  let root: int = parse_expr(ts, a)
+  if root < 0 || ts.pos != list_len(ts.kind) {
+    report(ln, "syntax")
+    return
+  }
+  let err: Err = Err { set: false, msg: "" }
+  let v: int = eval(a, root, env, err)
+  if err.set {
+    report(ln, err.msg)
+    return
+  }
+  if is_let {
+    let idx: int = find_var(env, target)
+    if idx < 0 {
+      push(env.names, target)
+      push(env.vals, v)
+    } else {
+      env.vals[idx] = v
+    }
+  } else {
+    print_int(v)
+  }
+}

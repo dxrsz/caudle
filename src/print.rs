@@ -55,24 +55,70 @@ pub struct Pr<'a> {
     pub namer: &'a dyn Fn(&str) -> String,
     pub py: bool,
     pub doc: bool,
+    /// Print the short spellings (`+` on text, `len`, `m[k]`) in place of
+    /// the stored ones (`text_concat`, `list_len`, `map_get`).
+    pub sugar: bool,
+    /// Whether a definition has this name. A built-in that a definition
+    /// shadows keeps its `@` in the short form so the text means the same
+    /// when it is written back.
+    pub user: &'a dyn Fn(&str) -> bool,
+}
+
+fn nobody(_: &str) -> bool {
+    false
 }
 
 fn same(n: &str) -> String {
     n.to_string()
 }
 
+/// The explicit form the database keeps.
 pub fn stored() -> Pr<'static> {
-    Pr { namer: &same, py: false, doc: true }
+    Pr { namer: &same, py: false, doc: true, sugar: false, user: &nobody }
 }
 
+/// The stored form with the short spellings put back: what a model reads and edits.
+pub fn short() -> Pr<'static> {
+    Pr { namer: &same, py: false, doc: true, sugar: true, user: &nobody }
+}
+
+/// The Python-like view for people.
 pub fn reading() -> Pr<'static> {
-    Pr { namer: &same, py: true, doc: true }
+    Pr { namer: &same, py: true, doc: true, sugar: true, user: &nobody }
+}
+
+fn short_name(n: &str) -> Option<&'static str> {
+    Some(match n {
+        "print_int" | "print_text" | "print_bool" => "print",
+        "list_len" | "text_len" | "map_len" => "len",
+        "int_to_text" | "bool_to_text" => "str",
+        "map_has" => "has",
+        "map_get_or" => "get",
+        "map_remove" => "remove",
+        "map_keys" => "keys",
+        "sort_ints" | "sort_texts" => "sort",
+        "order_ints" | "order_texts" => "order",
+        _ => return None,
+    })
+}
+
+fn char_lit(c: u8) -> Option<String> {
+    Some(match c {
+        b'\n' => "'\\n'".into(),
+        b'\t' => "'\\t'".into(),
+        b'\'' => "'\\''".into(),
+        b'\\' => "'\\\\'".into(),
+        0 => "'\\0'".into(),
+        32..=126 => format!("'{}'", c as char),
+        _ => return None,
+    })
 }
 
 impl<'a> Pr<'a> {
     pub fn ty(&self, t: &Ty) -> String {
         match t {
             Ty::List(t) => format!("list[{}]", self.ty(t)),
+            Ty::Map(k, v) => format!("{}[{}, {}]", if self.py { "dict" } else { "map" }, self.ty(k), self.ty(v)),
             Ty::Struct(n) => (self.namer)(n),
             Ty::Text if self.py => "str".into(),
             Ty::Unit if self.py => "None".into(),
@@ -103,31 +149,51 @@ impl<'a> Pr<'a> {
             },
             EK::Str(s, _) => quote(s),
             EK::Local(n, _) => n.clone(),
+            EK::Char(c) => match (char_lit(*c), self.py) {
+                (Some(l), false) => l,
+                (Some(l), true) => format!("ord({l})"),
+                (None, _) => c.to_string(),
+            },
             EK::Call(n, args, _) => {
-                if self.py && args.len() == 2 && (n == "text_concat" || n == "text_eq") {
-                    let op = if n == "text_eq" { Op::Eq } else { Op::Add };
+                if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@text_eq") {
+                    let op = if n == "@text_eq" { Op::Eq } else { Op::Add };
                     return self.infix(op, &args[0], &args[1], min);
                 }
-                let name = match n.as_str() {
-                    "print_int" | "print_text" | "print_bool" if self.py => "print".to_string(),
-                    "list_len" | "text_len" if self.py => "len".to_string(),
-                    "int_to_text" | "bool_to_text" if self.py => "str".to_string(),
-                    n => (self.namer)(n),
+                if self.sugar && args.len() == 2 && n == "@map_get" {
+                    return format!("{}[{}]", self.expr(&args[0], 7), self.expr(&args[1], 1));
+                }
+                let name = match n.strip_prefix('@') {
+                    None => (self.namer)(n),
+                    Some(bare) if self.sugar => {
+                        let short = short_name(bare).unwrap_or(bare);
+                        if !self.py && (self.user)(short) { format!("@{short}") } else { short.to_string() }
+                    }
+                    Some(_) => n.clone(),
                 };
                 let a: Vec<String> = args.iter().map(|a| self.expr(a, 1)).collect();
                 format!("{name}({})", a.join(", "))
             }
             EK::Field(o, f, _) => format!("{}.{f}", self.expr(o, 7)),
             EK::Index(l, i) => format!("{}[{}]", self.expr(l, 7), self.expr(i, 1)),
-            EK::Bin(op, l, r) => self.infix(*op, l, r, min),
+            EK::Bin(op, l, r) => {
+                // `text_cmp(a, b) < 0` is how `a < b` on text is stored.
+                if let (true, EK::Call(n, args, _), EK::Int(0)) = (self.sugar, &l.kind, &r.kind) {
+                    if n == "@text_cmp" && args.len() == 2 && matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) {
+                        return self.infix(*op, &args[0], &args[1], min);
+                    }
+                }
+                self.infix(*op, l, r, min)
+            }
             EK::Neg(v) => Self::wrap(format!("-{}", self.expr(v, 6)), 6, min),
             EK::Not(v) => {
-                if self.py {
+                if self.sugar {
                     if let EK::Call(n, args, _) = &v.kind {
-                        if n == "text_eq" && args.len() == 2 {
+                        if n == "@text_eq" && args.len() == 2 {
                             return self.infix(Op::Ne, &args[0], &args[1], min);
                         }
                     }
+                }
+                if self.py {
                     Self::wrap(format!("not {}", self.expr(v, 6)), 2, min)
                 } else {
                     Self::wrap(format!("!{}", self.expr(v, 6)), 6, min)
@@ -146,6 +212,10 @@ impl<'a> Pr<'a> {
             EK::ListLit(items) => {
                 let a: Vec<String> = items.iter().map(|a| self.expr(a, 1)).collect();
                 format!("[{}]", a.join(", "))
+            }
+            EK::MapLit(entries) => {
+                let a: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", self.expr(k, 1), self.expr(v, 1))).collect();
+                format!("{{{}}}", a.join(", "))
             }
         }
     }
@@ -218,11 +288,24 @@ impl<'a> Pr<'a> {
                 self.block(body, ind + 1, out);
                 out.push_str(&close);
             }
+            SK::ForEach { var, list, body, .. } => {
+                out.push_str(&format!("{pad}for {var} in {}{open}\n", self.expr(list, 1)));
+                self.block(body, ind + 1, out);
+                out.push_str(&close);
+            }
             SK::Return(Some(v)) => out.push_str(&format!("{pad}return {}\n", self.expr(v, 1))),
             SK::Return(None) => out.push_str(&format!("{pad}return\n")),
             SK::Break => out.push_str(&format!("{pad}break\n")),
             SK::Continue => out.push_str(&format!("{pad}continue\n")),
-            SK::Expr(x) => out.push_str(&format!("{pad}{}\n", self.expr(x, 1))),
+            SK::Expr(x) => {
+                if let (true, EK::Call(n, a, _)) = (self.sugar, &x.kind) {
+                    if n == "@map_set" && a.len() == 3 {
+                        out.push_str(&format!("{pad}{}[{}] = {}\n", self.expr(&a[0], 7), self.expr(&a[1], 1), self.expr(&a[2], 1)));
+                        return;
+                    }
+                }
+                out.push_str(&format!("{pad}{}\n", self.expr(x, 1)))
+            }
         }
     }
 

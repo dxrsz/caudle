@@ -16,7 +16,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-1";
+pub const VERSION: &str = "cgen-2";
 
 struct Gen<'a> {
     db: &'a Db,
@@ -28,6 +28,11 @@ struct Gen<'a> {
     tmp: usize,
     lit: usize,
     ind: usize,
+    /// `id << 24 | -line of fn`, so adding a line gives the runtime's
+    /// location word for a statement.
+    tag: i64,
+    /// The location word of the statement being generated.
+    at: i64,
 }
 
 fn params(n: usize, name: &str) -> String {
@@ -56,6 +61,7 @@ impl<'a> Gen<'a> {
     fn expr(&mut self, e: &Expr) -> String {
         match &e.kind {
             EK::Int(n) => format!("INT64_C({n})"),
+            EK::Char(c) => c.to_string(),
             EK::Bool(b) => (*b as i64).to_string(),
             EK::Str(s, _) => {
                 self.lit += 1;
@@ -80,7 +86,11 @@ impl<'a> Gen<'a> {
                     Callee::Rt(i) => format!("tr_{}", RT[*i].0),
                     Callee::Unresolved => unreachable!(),
                 };
-                self.temp(&format!("{f}({})", a.join(", ")))
+                let t = self.temp(&format!("{f}({})", a.join(", ")));
+                if !self.release && matches!(callee, Callee::Fn(_)) {
+                    self.line(&format!("tr_at = INT64_C({});", self.at));
+                }
+                t
             }
             EK::Field(o, _, idx) => {
                 let o = self.expr(o);
@@ -146,6 +156,16 @@ impl<'a> Gen<'a> {
                 }
                 t
             }
+            EK::MapLit(entries) => {
+                let text = matches!(&e.ty, Ty::Map(k, _) if **k == Ty::Text) as i64;
+                let t = self.temp(&format!("tr_map_new({text})"));
+                for (k, v) in entries {
+                    let k = self.expr(k);
+                    let v = self.expr(v);
+                    self.line(&format!("tr_map_set({t}, {k}, {v});"));
+                }
+                t
+            }
         }
     }
 
@@ -158,6 +178,10 @@ impl<'a> Gen<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        if !self.release {
+            self.at = self.tag + s.line as i64;
+            self.line(&format!("tr_at = INT64_C({});", self.at));
+        }
         match &s.kind {
             SK::Let { init, slot, .. } => {
                 let v = self.expr(init);
@@ -212,6 +236,21 @@ impl<'a> Gen<'a> {
                 self.ind -= 1;
                 self.line("}");
             }
+            SK::ForEach { slot, list, body, .. } => {
+                self.line("{");
+                self.ind += 1;
+                let l = self.expr(list);
+                let l = self.temp(&l);
+                let i = self.temp("0");
+                self.line(&format!("for (; {i} < tr_list_len({l}); {i}++) {{"));
+                self.ind += 1;
+                self.line(&format!("v{slot} = tr_list_get({l}, {i});"));
+                self.ind -= 1;
+                self.block(body);
+                self.line("}");
+                self.ind -= 1;
+                self.line("}");
+            }
             SK::Return(Some(v)) => {
                 let v = self.expr(v);
                 self.line(&format!("return {v};"));
@@ -260,10 +299,11 @@ fn rt_protos() -> String {
 pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
-    let mut g = Gen { db, release: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, ind: 0 };
+    let tag = ((id as i64) << 24) - d.item.line as i64;
+    let mut g = Gen { db, release: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, ind: 0, tag, at: 0 };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
-    c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\n");
+    c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
     c.push_str(&rt_protos());
     c.push_str(&g.statics);
     for callee in &g.callees {
@@ -292,7 +332,7 @@ pub fn release_unit(db: &Db, main: usize, runtime: &str) -> String {
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, ind: 0 };
+        let mut g = Gen { db, release: true, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, ind: 0, tag: 0, at: 0 };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}", db.defs[id].item.name, g.out));

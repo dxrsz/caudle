@@ -1,0 +1,344 @@
+struct Book {
+  bids: list[Order],
+  asks: list[Order],
+  used: list[text],
+  trades: int,
+  volume: int,
+  notional: int,
+  owners: list[text],
+  pos_owner: list[text],
+  pos_bought: list[int],
+  pos_sold: list[int],
+}
+
+// A resting order.
+struct Order {
+  id: text,
+  price: int,
+  qty: int,
+  owner: text,
+}
+
+fn amend(book: Book, id: text, qty: int) -> bool {
+  var side: list[Order] = book.bids
+  var at: int = find(side, id)
+  if at < 0 {
+    side = book.asks
+    at = find(side, id)
+  }
+  if at < 0 {
+    print_text(text_concat("NOTFOUND ", id))
+    return true
+  }
+  if qty >= side[at].qty {
+    return false
+  }
+  side[at].qty = qty
+  print_text(text_concat(text_concat(text_concat("AMENDED ", id), " "), int_to_text(qty)))
+  return true
+}
+
+// Position of the resting order an incoming order at `price` trades with
+// first, or -1. `buying` is the side of the incoming order. Resting orders
+// with the same owner as the incoming one (unless "-") are skipped.
+fn best_match(resting: list[Order], buying: bool, price: int, owner: text) -> int {
+  var best: int = -1
+  for i in 0..list_len(resting) {
+    let p: int = resting[i].price
+    if buying && p > price || !buying && p < price {
+      continue
+    }
+    if !text_eq(owner, "-") && text_eq(resting[i].owner, owner) {
+      continue
+    }
+    if best < 0 || buying && p < resting[best].price || !buying && p > resting[best].price {
+      best = i
+    }
+  }
+  return best
+}
+
+fn cancel(book: Book, id: text) {
+  var side: list[Order] = book.bids
+  var at: int = find(side, id)
+  if at < 0 {
+    side = book.asks
+    at = find(side, id)
+  }
+  if at < 0 {
+    print_text(text_concat("NOTFOUND ", id))
+    return
+  }
+  print_text(text_concat(text_concat(text_concat("CANCELLED ", id), " "), int_to_text(side[at].qty)))
+  remove_at(side, at)
+}
+
+fn contains(xs: list[text], s: text) -> bool {
+  for i in 0..list_len(xs) {
+    if text_eq(xs[i], s) {
+      return true
+    }
+  }
+  return false
+}
+
+// The space-separated fields of a line.
+fn fields(line: text) -> list[text] {
+  let out: list[text] = []
+  var start: int = -1
+  for i in 0..text_len(line) {
+    if ord(line, i) == 32 {
+      if start >= 0 {
+        push(out, substr(line, start, i))
+        start = -1
+      }
+    } else if start < 0 {
+      start = i
+    }
+  }
+  if start >= 0 {
+    push(out, substr(line, start, text_len(line)))
+  }
+  return out
+}
+
+fn find(orders: list[Order], id: text) -> int {
+  for i in 0..list_len(orders) {
+    if text_eq(orders[i].id, id) {
+      return i
+    }
+  }
+  return -1
+}
+
+// Handles one input line. Returns false when the line is rejected.
+fn handle(book: Book, f: list[text]) -> bool {
+  let cmd: text = f[0]
+  if text_eq(cmd, "BUY") || text_eq(cmd, "SELL") {
+    if list_len(f) != 4 && list_len(f) != 5 {
+      return false
+    }
+    if !valid_number(f[2]) || !valid_number(f[3]) || contains(book.used, f[1]) {
+      return false
+    }
+    var owner: text = "-"
+    if list_len(f) == 5 {
+      owner = f[4]
+    }
+    if !text_eq(owner, "-") && !contains(book.owners, owner) {
+      push(book.owners, owner)
+    }
+    place(book, text_eq(cmd, "BUY"), f[1], parse_int(f[2]), parse_int(f[3]), owner)
+    return true
+  }
+  if text_eq(cmd, "CANCEL") && list_len(f) == 2 {
+    cancel(book, f[1])
+    return true
+  }
+  if text_eq(cmd, "AMEND") && list_len(f) == 3 {
+    if !valid_number(f[2]) {
+      return false
+    }
+    return amend(book, f[1], parse_int(f[2]))
+  }
+  if text_eq(cmd, "POSITION") && list_len(f) == 2 {
+    print_position(book, f[1])
+    return true
+  }
+  if text_eq(cmd, "BOOK") && list_len(f) == 1 {
+    print_levels("BIDS", book.bids, true)
+    print_levels("ASKS", book.asks, false)
+    return true
+  }
+  if text_eq(cmd, "TOP") && list_len(f) == 1 {
+    print_top(book)
+    return true
+  }
+  return false
+}
+
+fn has_int(xs: list[int], v: int) -> bool {
+  for i in 0..list_len(xs) {
+    if xs[i] == v {
+      return true
+    }
+  }
+  return false
+}
+
+fn main() {
+  let book: Book = Book { bids: [], asks: [], used: [], trades: 0, volume: 0, notional: 0, owners: [], pos_owner: [], pos_bought: [], pos_sold: [] }
+  let lines: list[text] = input()
+  for n in 0..list_len(lines) {
+    let f: list[text] = fields(lines[n])
+    if list_len(f) == 0 {
+      continue
+    }
+    if !handle(book, f) {
+      print_text(text_concat("REJECT ", int_to_text(n + 1)))
+    }
+  }
+  print_text(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat("SUMMARY trades=", int_to_text(book.trades)), " volume="), int_to_text(book.volume)), " notional="), int_to_text(book.notional)), " resting="), int_to_text(list_len(book.bids) + list_len(book.asks))), " owners="), int_to_text(list_len(book.owners))))
+}
+
+fn place(book: Book, buying: bool, id: text, price: int, quantity: int, owner: text) {
+  push(book.used, id)
+  var resting: list[Order] = book.bids
+  if buying {
+    resting = book.asks
+  }
+  var qty: int = quantity
+  while qty > 0 {
+    let at: int = best_match(resting, buying, price, owner)
+    if at < 0 {
+      break
+    }
+    let o: Order = resting[at]
+    var t: int = o.qty
+    if qty < t {
+      t = qty
+    }
+    if buying {
+      print_text(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat("TRADE ", id), " "), o.id), " "), int_to_text(o.price)), " "), int_to_text(t)))
+      let b: int = position_index(book, owner)
+      book.pos_bought[b] = book.pos_bought[b] + t
+      let s: int = position_index(book, o.owner)
+      book.pos_sold[s] = book.pos_sold[s] + t
+    } else {
+      print_text(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat("TRADE ", o.id), " "), id), " "), int_to_text(o.price)), " "), int_to_text(t)))
+      let b2: int = position_index(book, o.owner)
+      book.pos_bought[b2] = book.pos_bought[b2] + t
+      let s2: int = position_index(book, owner)
+      book.pos_sold[s2] = book.pos_sold[s2] + t
+    }
+    book.trades = book.trades + 1
+    book.volume = book.volume + t
+    book.notional = book.notional + t * o.price
+    qty = qty - t
+    o.qty = o.qty - t
+    if o.qty == 0 {
+      remove_at(resting, at)
+    }
+  }
+  if qty > 0 {
+    let rest: Order = Order { id: id, price: price, qty: qty, owner: owner }
+    if buying {
+      push(book.bids, rest)
+    } else {
+      push(book.asks, rest)
+    }
+  }
+}
+
+// Index of `owner` in the position table, adding it if new.
+fn position_index(book: Book, owner: text) -> int {
+  for i in 0..list_len(book.pos_owner) {
+    if text_eq(book.pos_owner[i], owner) {
+      return i
+    }
+  }
+  push(book.pos_owner, owner)
+  push(book.pos_bought, 0)
+  push(book.pos_sold, 0)
+  return list_len(book.pos_owner) - 1
+}
+
+fn print_levels(title: text, orders: list[Order], descending: bool) {
+  print_text(title)
+  let prices: list[int] = []
+  for i in 0..list_len(orders) {
+    if !has_int(prices, orders[i].price) {
+      push(prices, orders[i].price)
+    }
+  }
+  sort_ints(prices)
+  for k in 0..list_len(prices) {
+    var p: int = prices[k]
+    if descending {
+      p = prices[list_len(prices) - 1 - k]
+    }
+    var total: int = 0
+    var count: int = 0
+    let seen: list[text] = []
+    for i in 0..list_len(orders) {
+      if orders[i].price == p {
+        total = total + orders[i].qty
+        count = count + 1
+        if !contains(seen, orders[i].owner) {
+          push(seen, orders[i].owner)
+        }
+      }
+    }
+    print_text(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat(int_to_text(p), " "), int_to_text(total)), " "), int_to_text(count)), " "), int_to_text(list_len(seen))))
+  }
+}
+
+fn print_position(book: Book, owner: text) {
+  var bought: int = 0
+  var sold: int = 0
+  for i in 0..list_len(book.pos_owner) {
+    if text_eq(book.pos_owner[i], owner) {
+      bought = book.pos_bought[i]
+      sold = book.pos_sold[i]
+    }
+  }
+  print_text(text_concat(text_concat(text_concat(text_concat(text_concat("POSITION ", owner), " "), int_to_text(bought)), " "), int_to_text(sold)))
+}
+
+fn print_top(book: Book) {
+  var bid: text = "-"
+  var ask: text = "-"
+  var hi: int = 0
+  for i in 0..list_len(book.bids) {
+    if book.bids[i].price > hi {
+      hi = book.bids[i].price
+    }
+  }
+  if list_len(book.bids) > 0 {
+    bid = int_to_text(hi)
+  }
+  var lo: int = 0
+  for i in 0..list_len(book.asks) {
+    if lo == 0 || book.asks[i].price < lo {
+      lo = book.asks[i].price
+    }
+  }
+  if list_len(book.asks) > 0 {
+    ask = int_to_text(lo)
+  }
+  print_text(text_concat(text_concat(text_concat("TOP ", bid), " "), ask))
+}
+
+// Removes position `at`, keeping the order of the rest.
+fn remove_at(orders: list[Order], at: int) {
+  for i in at..list_len(orders) - 1 {
+    orders[i] = orders[i + 1]
+  }
+  pop(orders)
+}
+
+fn sort_ints(xs: list[int]) {
+  for i in 1..list_len(xs) {
+    let v: int = xs[i]
+    var j: int = i
+    while j > 0 && xs[j - 1] > v {
+      xs[j] = xs[j - 1]
+      j = j - 1
+    }
+    xs[j] = v
+  }
+}
+
+// 1 to 9 decimal digits, not zero.
+fn valid_number(s: text) -> bool {
+  if text_len(s) < 1 || text_len(s) > 9 {
+    return false
+  }
+  for i in 0..text_len(s) {
+    let c: int = ord(s, i)
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  return parse_int(s) > 0
+}

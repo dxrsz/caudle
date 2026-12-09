@@ -1,0 +1,266 @@
+struct Book {
+  bids: list[Ord],
+  asks: list[Ord],
+  ids: list[text],
+  trades: int,
+  volume: int,
+  nhi: int,
+  nlo: int,
+}
+
+struct Ord {
+  id: text,
+  price: int,
+  qty: int,
+}
+
+fn add_notional(b: Book, v: int) {
+  let base: int = 1000000000000000000
+  b.nlo = b.nlo + v
+  if b.nlo >= base {
+    b.nhi = b.nhi + b.nlo / base
+    b.nlo = b.nlo % base
+  }
+}
+
+// Returns remaining qty of the removed order, or -1.
+fn cancel_in(xs: list[Ord], id: text) -> int {
+  for i in 0..list_len(xs) {
+    if text_eq(xs[i].id, id) {
+      let q: int = xs[i].qty
+      remove_at(xs, i)
+      return q
+    }
+  }
+  return -1
+}
+
+fn do_buy(b: Book, id: text, price: int, qty: int) {
+  var left: int = qty
+  while left > 0 && list_len(b.asks) > 0 && b.asks[0].price <= price {
+    let r: Ord = b.asks[0]
+    var q: int = left
+    if r.qty < q {
+      q = r.qty
+    }
+    trade(b, id, r.id, r.price, q)
+    left = left - q
+    r.qty = r.qty - q
+    if r.qty == 0 {
+      remove_at(b.asks, 0)
+    }
+  }
+  if left > 0 {
+    var i: int = 0
+    while i < list_len(b.bids) && b.bids[i].price >= price {
+      i = i + 1
+    }
+    insert_at(b.bids, i, Ord { id: id, price: price, qty: left })
+  }
+}
+
+fn do_sell(b: Book, id: text, price: int, qty: int) {
+  var left: int = qty
+  while left > 0 && list_len(b.bids) > 0 && b.bids[0].price >= price {
+    let r: Ord = b.bids[0]
+    var q: int = left
+    if r.qty < q {
+      q = r.qty
+    }
+    trade(b, r.id, id, r.price, q)
+    left = left - q
+    r.qty = r.qty - q
+    if r.qty == 0 {
+      remove_at(b.bids, 0)
+    }
+  }
+  if left > 0 {
+    var i: int = 0
+    while i < list_len(b.asks) && b.asks[i].price <= price {
+      i = i + 1
+    }
+    insert_at(b.asks, i, Ord { id: id, price: price, qty: left })
+  }
+}
+
+// Handles one line; returns false if it must be rejected.
+fn handle(b: Book, f: list[text]) -> bool {
+  let cmd: text = f[0]
+  if text_eq(cmd, "BUY") || text_eq(cmd, "SELL") {
+    if list_len(f) != 4 {
+      return false
+    }
+    let price: int = parse_num(f[2])
+    let qty: int = parse_num(f[3])
+    if price < 0 || qty < 0 {
+      return false
+    }
+    if id_used(b, f[1]) {
+      return false
+    }
+    push(b.ids, f[1])
+    if text_eq(cmd, "BUY") {
+      do_buy(b, f[1], price, qty)
+    } else {
+      do_sell(b, f[1], price, qty)
+    }
+    return true
+  }
+  if text_eq(cmd, "CANCEL") {
+    if list_len(f) != 2 {
+      return false
+    }
+    var q: int = cancel_in(b.bids, f[1])
+    if q < 0 {
+      q = cancel_in(b.asks, f[1])
+    }
+    if q < 0 {
+      print_text(text_concat("NOTFOUND ", f[1]))
+    } else {
+      print_text(text_concat(text_concat(text_concat("CANCELLED ", f[1]), " "), int_to_text(q)))
+    }
+    return true
+  }
+  if text_eq(cmd, "BOOK") {
+    if list_len(f) != 1 {
+      return false
+    }
+    print_text("BIDS")
+    print_levels(b.bids)
+    print_text("ASKS")
+    print_levels(b.asks)
+    return true
+  }
+  if text_eq(cmd, "TOP") {
+    if list_len(f) != 1 {
+      return false
+    }
+    var bid: text = "-"
+    var ask: text = "-"
+    if list_len(b.bids) > 0 {
+      bid = int_to_text(b.bids[0].price)
+    }
+    if list_len(b.asks) > 0 {
+      ask = int_to_text(b.asks[0].price)
+    }
+    print_text(text_concat(text_concat(text_concat("TOP ", bid), " "), ask))
+    return true
+  }
+  return false
+}
+
+fn id_used(b: Book, id: text) -> bool {
+  for i in 0..list_len(b.ids) {
+    if text_eq(b.ids[i], id) {
+      return true
+    }
+  }
+  return false
+}
+
+fn insert_at(xs: list[Ord], i: int, o: Ord) {
+  push(xs, o)
+  var j: int = list_len(xs) - 1
+  while j > i {
+    xs[j] = xs[j - 1]
+    j = j - 1
+  }
+  xs[i] = o
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let b: Book = Book { bids: [], asks: [], ids: [], trades: 0, volume: 0, nhi: 0, nlo: 0 }
+  for i in 0..list_len(lines) {
+    let f: list[text] = split_spaces(lines[i])
+    if list_len(f) > 0 {
+      if !handle(b, f) {
+        print_text(text_concat("REJECT ", int_to_text(i + 1)))
+      }
+    }
+  }
+  let resting: int = list_len(b.bids) + list_len(b.asks)
+  print_text(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat("SUMMARY trades=", int_to_text(b.trades)), " volume="), int_to_text(b.volume)), " notional="), notional_text(b)), " resting="), int_to_text(resting)))
+}
+
+fn notional_text(b: Book) -> text {
+  if b.nhi == 0 {
+    return int_to_text(b.nlo)
+  }
+  var lo: text = int_to_text(b.nlo)
+  while text_len(lo) < 18 {
+    lo = text_concat("0", lo)
+  }
+  return text_concat(int_to_text(b.nhi), lo)
+}
+
+// 1 to 9 decimal digits, not zero. Returns the value or -1.
+fn parse_num(t: text) -> int {
+  let n: int = text_len(t)
+  if n < 1 || n > 9 {
+    return -1
+  }
+  for i in 0..n {
+    let c: int = ord(t, i)
+    if c < 48 || c > 57 {
+      return -1
+    }
+  }
+  let v: int = parse_int(t)
+  if v == 0 {
+    return -1
+  }
+  return v
+}
+
+fn print_levels(xs: list[Ord]) {
+  var i: int = 0
+  while i < list_len(xs) {
+    let p: int = xs[i].price
+    var total: int = 0
+    var count: int = 0
+    while i < list_len(xs) && xs[i].price == p {
+      total = total + xs[i].qty
+      count = count + 1
+      i = i + 1
+    }
+    print_text(text_concat(text_concat(text_concat(text_concat(int_to_text(p), " "), int_to_text(total)), " "), int_to_text(count)))
+  }
+}
+
+fn remove_at(xs: list[Ord], i: int) {
+  var j: int = i
+  while j + 1 < list_len(xs) {
+    xs[j] = xs[j + 1]
+    j = j + 1
+  }
+  let gone: Ord = pop(xs)
+}
+
+// Split a line on runs of spaces.
+fn split_spaces(t: text) -> list[text] {
+  let out: list[text] = []
+  var i: int = 0
+  let n: int = text_len(t)
+  while i < n {
+    while i < n && ord(t, i) == 32 {
+      i = i + 1
+    }
+    if i >= n {
+      break
+    }
+    let start: int = i
+    while i < n && ord(t, i) != 32 {
+      i = i + 1
+    }
+    push(out, substr(t, start, i))
+  }
+  return out
+}
+
+fn trade(b: Book, buy: text, sell: text, price: int, qty: int) {
+  print_text(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat(text_concat("TRADE ", buy), " "), sell), " "), int_to_text(price)), " "), int_to_text(qty)))
+  b.trades = b.trades + 1
+  b.volume = b.volume + qty
+  add_notional(b, price * qty)
+}

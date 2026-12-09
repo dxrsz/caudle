@@ -25,6 +25,10 @@
  * interpreter. */
 API void **tr_slots;
 API int64_t (*tr_host)(int64_t id, int64_t *argv, int64_t argc);
+/* Where execution is (definition id and line, packed), kept current by the
+ * interpreter and development code, and a host function that prints it. */
+API int64_t tr_at;
+API void (*tr_where)(int64_t at);
 #endif
 
 typedef struct { int64_t len; char d[]; } tr_text;
@@ -33,6 +37,9 @@ typedef struct { int64_t len, cap; int64_t *d; } tr_list;
 static void tr_die(const char *msg) {
   fflush(stdout);
   fprintf(stderr, "fault: %s\n", msg);
+#ifndef TR_STATIC
+  if (tr_where) tr_where(tr_at);
+#endif
   exit(2);
 }
 
@@ -218,8 +225,342 @@ API int64_t tr_input(void) {
 
 API int64_t tr_fault(int64_t tw) {
   tr_text *t = (tr_text *)tw;
-  fflush(stdout);
-  fprintf(stderr, "fault: %.*s\n", (int)t->len, t->d);
-  exit(2);
+  char *msg = tr_mem((size_t)t->len + 1);
+  memcpy(msg, t->d, (size_t)t->len);
+  msg[t->len] = 0;
+  tr_die(msg);
   return 0;
+}
+
+/* ---- text ---- */
+
+API int64_t tr_text_cmp(int64_t aw, int64_t bw) {
+  tr_text *a = (tr_text *)aw, *b = (tr_text *)bw;
+  int64_t n = a->len < b->len ? a->len : b->len;
+  int c = memcmp(a->d, b->d, (size_t)n);
+  if (c != 0) return c < 0 ? -1 : 1;
+  return a->len < b->len ? -1 : a->len > b->len;
+}
+
+API int64_t tr_split(int64_t tw, int64_t sw) {
+  tr_text *t = (tr_text *)tw, *s = (tr_text *)sw;
+  if (s->len == 0) tr_die("split: the separator is empty");
+  int64_t out = tr_list_new(8), start = 0, i = 0;
+  while (i + s->len <= t->len) {
+    if (memcmp(t->d + i, s->d, (size_t)s->len) == 0) {
+      tr_push(out, tr_text_new((int64_t)(t->d + start), i - start));
+      i += s->len;
+      start = i;
+    } else {
+      i++;
+    }
+  }
+  tr_push(out, tr_text_new((int64_t)(t->d + start), t->len - start));
+  return out;
+}
+
+static int tr_blank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+API int64_t tr_fields(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  int64_t out = tr_list_new(8), i = 0;
+  while (i < t->len) {
+    while (i < t->len && tr_blank(t->d[i])) i++;
+    int64_t start = i;
+    while (i < t->len && !tr_blank(t->d[i])) i++;
+    if (i > start) tr_push(out, tr_text_new((int64_t)(t->d + start), i - start));
+  }
+  return out;
+}
+
+API int64_t tr_trim(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  int64_t a = 0, b = t->len;
+  while (a < b && tr_blank(t->d[a])) a++;
+  while (b > a && tr_blank(t->d[b - 1])) b--;
+  return tr_text_new((int64_t)(t->d + a), b - a);
+}
+
+API int64_t tr_join(int64_t lw, int64_t sw) {
+  tr_list *l = (tr_list *)lw;
+  tr_text *s = (tr_text *)sw;
+  int64_t total = 0;
+  for (int64_t i = 0; i < l->len; i++) total += ((tr_text *)l->d[i])->len + (i ? s->len : 0);
+  tr_text *t = tr_mem(sizeof(tr_text) + (size_t)total);
+  t->len = total;
+  char *p = t->d;
+  for (int64_t i = 0; i < l->len; i++) {
+    tr_text *x = (tr_text *)l->d[i];
+    if (i) { memcpy(p, s->d, (size_t)s->len); p += s->len; }
+    memcpy(p, x->d, (size_t)x->len);
+    p += x->len;
+  }
+  return (int64_t)t;
+}
+
+API int64_t tr_find(int64_t tw, int64_t sw) {
+  tr_text *t = (tr_text *)tw, *s = (tr_text *)sw;
+  for (int64_t i = 0; i + s->len <= t->len; i++)
+    if (memcmp(t->d + i, s->d, (size_t)s->len) == 0) return i;
+  return -1;
+}
+
+static int64_t tr_recase(int64_t tw, int upper) {
+  tr_text *t = (tr_text *)tw;
+  tr_text *o = (tr_text *)tr_text_new((int64_t)t->d, t->len);
+  for (int64_t i = 0; i < o->len; i++) {
+    char c = o->d[i];
+    if (upper && c >= 'a' && c <= 'z') o->d[i] = (char)(c - 32);
+    if (!upper && c >= 'A' && c <= 'Z') o->d[i] = (char)(c + 32);
+  }
+  return (int64_t)o;
+}
+API int64_t tr_lower(int64_t t) { return tr_recase(t, 0); }
+API int64_t tr_upper(int64_t t) { return tr_recase(t, 1); }
+
+/* Whether parse_int would accept the text. */
+API int64_t tr_is_int(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  int64_t i = 0, neg = 0;
+  uint64_t v = 0;
+  if (i < t->len && (t->d[i] == '-' || t->d[i] == '+')) neg = t->d[i++] == '-';
+  if (i == t->len) return 0;
+  for (; i < t->len; i++) {
+    if (t->d[i] < '0' || t->d[i] > '9') return 0;
+    if (v > (UINT64_MAX - 9) / 10) return 0;
+    v = v * 10 + (uint64_t)(t->d[i] - '0');
+  }
+  return v <= (uint64_t)INT64_MAX + (uint64_t)neg;
+}
+
+/* ---- ints ---- */
+
+API int64_t tr_min(int64_t a, int64_t b) { return a < b ? a : b; }
+API int64_t tr_max(int64_t a, int64_t b) { return a > b ? a : b; }
+API int64_t tr_abs(int64_t a) { return a < 0 ? (int64_t)(0 - (uint64_t)a) : a; }
+
+/* ---- lists ---- */
+
+API int64_t tr_insert(int64_t lw, int64_t i, int64_t v) {
+  tr_list *l = (tr_list *)lw;
+  if ((uint64_t)i > (uint64_t)l->len) tr_range(i, l->len);
+  tr_push(lw, 0);
+  memmove(l->d + i + 1, l->d + i, (size_t)(l->len - 1 - i) * 8);
+  l->d[i] = v;
+  return 0;
+}
+
+API int64_t tr_remove_at(int64_t lw, int64_t i) {
+  tr_list *l = (tr_list *)lw;
+  if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
+  int64_t v = l->d[i];
+  memmove(l->d + i, l->d + i + 1, (size_t)(l->len - 1 - i) * 8);
+  l->len--;
+  return v;
+}
+
+API int64_t tr_repeat(int64_t v, int64_t n) {
+  if (n < 0) tr_die("repeat: the count is negative");
+  int64_t out = tr_list_new(n);
+  tr_list *l = (tr_list *)out;
+  for (int64_t i = 0; i < n; i++) l->d[i] = v;
+  l->len = n;
+  return out;
+}
+
+API int64_t tr_reverse(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  for (int64_t a = 0, b = l->len - 1; a < b; a++, b--) {
+    int64_t t = l->d[a];
+    l->d[a] = l->d[b];
+    l->d[b] = t;
+  }
+  return 0;
+}
+
+API int64_t tr_slice(int64_t lw, int64_t from, int64_t to) {
+  tr_list *l = (tr_list *)lw;
+  if (from < 0 || to < from || to > l->len) {
+    char buf[112];
+    snprintf(buf, sizeof buf, "slice range %lld..%lld is out of range (length %lld)", (long long)from,
+             (long long)to, (long long)l->len);
+    tr_die(buf);
+  }
+  int64_t out = tr_list_new(to - from);
+  tr_list *o = (tr_list *)out;
+  memcpy(o->d, l->d + from, (size_t)(to - from) * 8);
+  o->len = to - from;
+  return out;
+}
+
+/* Stable merge sort of positions by the values they refer to. */
+static int tr_before(int64_t a, int64_t b, int text) { return text ? tr_text_cmp(a, b) < 0 : a < b; }
+
+static void tr_msort(int64_t *idx, int64_t *tmp, int64_t n, const int64_t *vals, int text) {
+  if (n < 2) return;
+  int64_t h = n / 2;
+  tr_msort(idx, tmp, h, vals, text);
+  tr_msort(idx + h, tmp, n - h, vals, text);
+  int64_t a = 0, b = h, k = 0;
+  while (a < h && b < n) tmp[k++] = tr_before(vals[idx[b]], vals[idx[a]], text) ? idx[b++] : idx[a++];
+  while (a < h) tmp[k++] = idx[a++];
+  while (b < n) tmp[k++] = idx[b++];
+  memcpy(idx, tmp, (size_t)n * 8);
+}
+
+static int64_t tr_order(int64_t lw, int text) {
+  tr_list *l = (tr_list *)lw;
+  int64_t out = tr_list_new(l->len);
+  tr_list *o = (tr_list *)out;
+  int64_t *tmp = tr_mem((size_t)l->len * 8);
+  for (int64_t i = 0; i < l->len; i++) o->d[i] = i;
+  o->len = l->len;
+  tr_msort(o->d, tmp, l->len, l->d, text);
+  free(tmp);
+  return out;
+}
+API int64_t tr_order_ints(int64_t l) { return tr_order(l, 0); }
+API int64_t tr_order_texts(int64_t l) { return tr_order(l, 1); }
+
+static int64_t tr_sort(int64_t lw, int text) {
+  tr_list *l = (tr_list *)lw, *o = (tr_list *)tr_order(lw, text);
+  for (int64_t i = 0; i < l->len; i++) o->d[i] = l->d[o->d[i]];
+  memcpy(l->d, o->d, (size_t)l->len * 8);
+  return 0;
+}
+API int64_t tr_sort_ints(int64_t l) { return tr_sort(l, 0); }
+API int64_t tr_sort_texts(int64_t l) { return tr_sort(l, 1); }
+
+/* ---- maps: hash table that remembers insertion order ---- */
+
+typedef struct { int64_t key, val; uint64_t hash; int64_t live; } tr_ent;
+typedef struct {
+  int64_t text;   /* keys are text (1) or int (0) */
+  int64_t len;    /* live entries */
+  int64_t used;   /* entries in e, live or removed */
+  int64_t cap;
+  tr_ent *e;
+  int64_t slots;  /* size of idx, a power of two */
+  int64_t *idx;   /* 0 = empty, else entry position + 1 */
+} tr_map;
+
+API int64_t tr_map_new(int64_t text) {
+  tr_map *m = tr_mem(sizeof(tr_map));
+  m->text = text;
+  m->len = m->used = 0;
+  m->cap = 8;
+  m->e = tr_mem((size_t)m->cap * sizeof(tr_ent));
+  m->slots = 16;
+  m->idx = calloc((size_t)m->slots, 8);
+  if (!m->idx) tr_die("out of memory");
+  return (int64_t)m;
+}
+
+static uint64_t tr_hash(const tr_map *m, int64_t k) {
+  if (!m->text) {
+    uint64_t x = (uint64_t)k + 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return x ^ (x >> 31);
+  }
+  const tr_text *t = (const tr_text *)k;
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (int64_t i = 0; i < t->len; i++) h = (h ^ (unsigned char)t->d[i]) * 0x100000001b3ull;
+  return h;
+}
+
+/* Position of the live entry for k, or -1. */
+static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
+  for (uint64_t s = h & (uint64_t)(m->slots - 1);; s = (s + 1) & (uint64_t)(m->slots - 1)) {
+    int64_t at = m->idx[s];
+    if (at == 0) return -1;
+    const tr_ent *e = &m->e[at - 1];
+    if (e->live && e->hash == h && (m->text ? tr_text_eq(e->key, k) : e->key == k)) return at - 1;
+  }
+}
+
+static void tr_map_place(tr_map *m, int64_t pos) {
+  uint64_t s = m->e[pos].hash & (uint64_t)(m->slots - 1);
+  while (m->idx[s]) s = (s + 1) & (uint64_t)(m->slots - 1);
+  m->idx[s] = pos + 1;
+}
+
+API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
+  tr_map *m = (tr_map *)mw;
+  uint64_t h = tr_hash(m, k);
+  int64_t at = tr_map_find(m, k, h);
+  if (at >= 0) {
+    m->e[at].val = v;
+    return 0;
+  }
+  if (m->used == m->cap || (m->used + 1) * 2 > m->slots) {
+    /* Rebuild without the removed entries, growing if still crowded. */
+    int64_t n = 0;
+    for (int64_t i = 0; i < m->used; i++)
+      if (m->e[i].live) m->e[n++] = m->e[i];
+    m->used = n;
+    while (m->cap < (n + 1) * 2) m->cap *= 2;
+    m->e = realloc(m->e, (size_t)m->cap * sizeof(tr_ent));
+    while (m->slots < m->cap * 2) m->slots *= 2;
+    free(m->idx);
+    m->idx = calloc((size_t)m->slots, 8);
+    if (!m->e || !m->idx) tr_die("out of memory");
+    for (int64_t i = 0; i < n; i++) tr_map_place(m, i);
+  }
+  tr_ent *e = &m->e[m->used];
+  e->key = k;
+  e->val = v;
+  e->hash = h;
+  e->live = 1;
+  tr_map_place(m, m->used++);
+  m->len++;
+  return 0;
+}
+
+API int64_t tr_map_has(int64_t mw, int64_t k) {
+  tr_map *m = (tr_map *)mw;
+  return tr_map_find(m, k, tr_hash(m, k)) >= 0;
+}
+
+API int64_t tr_map_get_or(int64_t mw, int64_t k, int64_t d) {
+  tr_map *m = (tr_map *)mw;
+  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  return at < 0 ? d : m->e[at].val;
+}
+
+API int64_t tr_map_get(int64_t mw, int64_t k) {
+  tr_map *m = (tr_map *)mw;
+  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  if (at < 0) {
+    char buf[160];
+    if (m->text) {
+      tr_text *t = (tr_text *)k;
+      snprintf(buf, sizeof buf, "map has no key \"%.*s\"", (int)(t->len > 100 ? 100 : t->len), t->d);
+    } else {
+      snprintf(buf, sizeof buf, "map has no key %lld", (long long)k);
+    }
+    tr_die(buf);
+  }
+  return m->e[at].val;
+}
+
+API int64_t tr_map_remove(int64_t mw, int64_t k) {
+  tr_map *m = (tr_map *)mw;
+  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  if (at >= 0) {
+    m->e[at].live = 0;
+    m->len--;
+  }
+  return 0;
+}
+
+API int64_t tr_map_len(int64_t mw) { return ((tr_map *)mw)->len; }
+
+/* Keys in the order they were first added. */
+API int64_t tr_map_keys(int64_t mw) {
+  tr_map *m = (tr_map *)mw;
+  int64_t out = tr_list_new(m->len);
+  for (int64_t i = 0; i < m->used; i++)
+    if (m->e[i].live) tr_push(out, m->e[i].key);
+  return out;
 }

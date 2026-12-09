@@ -26,7 +26,8 @@ write
 
 read
   ls [TEXT]           one-line signatures, optionally only names containing TEXT
-  show NAME...|--all  the stored form (the form `put` accepts)
+  show NAME...|--all  the definition text, ready to edit and `put` back
+                      (--stored prints the fully explicit form the database keeps)
   view NAME...|--all  a Python-like reading view (not accepted by `put`)
   deps NAME           the definitions whose interfaces NAME relies on
   users NAME          the definitions that rely on NAME's interface
@@ -146,6 +147,27 @@ unsafe extern "C" fn host_call(id: i64, argv: *const i64, argc: i64) -> i64 {
     m.call(id as usize, std::slice::from_raw_parts(argv, argc as usize))
 }
 
+static mut PLACE: *const (PathBuf, Vec<String>) = std::ptr::null();
+
+/// Called by the runtime when a program faults: prints the function and the
+/// source line it was on. Lines are counted from the `fn` line, so they stay
+/// right when the comment above a function changes.
+unsafe extern "C" fn where_hook(at: i64) {
+    let (dir, names) = &*PLACE;
+    let (id, rel) = ((at >> 24) as usize, (at & 0xff_ffff) as usize);
+    let Some(name) = names.get(id).filter(|n| !n.is_empty()) else { return };
+    // Show the line as `tern show` prints it, not as it is stored.
+    let text = std::fs::read_to_string(db::def_path(dir, id)).unwrap_or_default();
+    let body = text.split_once('\n').map_or("", |p| p.1);
+    let Some(item) = parse_items(body).ok().and_then(|mut v| v.pop()) else { return };
+    let shown = print::short().item(&item);
+    let line = item.doc.len() + rel;
+    match shown.lines().nth(line) {
+        Some(src) => eprintln!("  at {name}, line {} of `tern show {name}`: {}", line + 1, src.trim()),
+        None => eprintln!("  at {name}"),
+    }
+}
+
 fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Option<usize>) -> R<()> {
     let start = Instant::now();
     let main = main_id(db)?;
@@ -180,21 +202,30 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
                 .spawn();
         }
     }
-    let mut fns: Vec<Option<&FnDef>> = vec![None; slots];
+    let mut fns: Vec<Option<(&FnDef, u32)>> = vec![None; slots];
     for id in &interpreted {
         if let ItemKind::Fn(f) = &db.defs[id].item.kind {
-            fns[*id] = Some(f);
+            fns[*id] = Some((f, db.defs[id].item.line));
         }
     }
+    let mut names = vec![String::new(); slots];
+    for d in db.defs.values() {
+        names[d.id] = d.item.name.clone();
+    }
+    let place = (db.dir.clone(), names);
     let mut rt = Vec::new();
     for (name, _) in check::RT {
         rt.push(native::sym(rt_lib, &format!("tr_{name}"))?);
     }
     let n_native = native_fns.iter().filter(|p| !p.is_null()).count();
-    let machine = interp::Machine { fns, native: native_fns, rt };
+    let at = native::sym(rt_lib, "tr_at")? as *mut i64;
+    let (push, list_len, map_set) = (check::rt_id("push"), check::rt_id("list_len"), check::rt_id("map_set"));
+    let machine = interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = host_call as *const () as usize;
+        *(native::sym(rt_lib, "tr_where")? as *mut usize) = where_hook as *const () as usize;
+        PLACE = &place;
         MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
     }
     let ready = start.elapsed();
@@ -297,8 +328,17 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "show" | "view" => {
-            let pr = if cmd == "show" { print::stored() } else { print::reading() };
-            let texts: Vec<String> = select(db, rest)?.iter().map(|d| pr.item(&d.item)).collect();
+            let stored = has("--stored");
+            let names: Vec<String> = rest.iter().filter(|a| *a != "--stored").cloned().collect();
+            let pr = match (cmd, stored) {
+                ("view", _) => print::reading(),
+                (_, true) => print::stored(),
+                _ => print::short(),
+            };
+            let fns: std::collections::HashSet<String> = db.names.keys().cloned().collect();
+            let user = |n: &str| fns.contains(n);
+            let pr = print::Pr { user: &user, ..pr };
+            let texts: Vec<String> = select(db, &names)?.iter().map(|d| pr.item(&d.item)).collect();
             print!("{}", texts.join("\n"));
         }
         "deps" | "users" => {

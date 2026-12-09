@@ -18,6 +18,7 @@ pub const RT: &[(&str, usize)] = &[
     ("list_get", 2),
     ("list_set", 3),
     ("text_new", 2),
+    ("map_new", 1),
     ("print_int", 1),
     ("print_text", 1),
     ("print_bool", 1),
@@ -35,8 +36,37 @@ pub const RT: &[(&str, usize)] = &[
     ("parse_int", 1),
     ("input", 0),
     ("fault", 1),
+    ("text_cmp", 2),
+    ("map_get", 2),
+    ("map_set", 3),
+    ("map_has", 2),
+    ("map_get_or", 3),
+    ("map_remove", 2),
+    ("map_keys", 1),
+    ("map_len", 1),
+    ("sort_ints", 1),
+    ("sort_texts", 1),
+    ("order_ints", 1),
+    ("order_texts", 1),
+    ("split", 2),
+    ("fields", 1),
+    ("trim", 1),
+    ("join", 2),
+    ("find", 2),
+    ("lower", 1),
+    ("upper", 1),
+    ("is_int", 1),
+    ("min", 2),
+    ("max", 2),
+    ("abs", 1),
+    ("insert", 3),
+    ("remove_at", 2),
+    ("repeat", 2),
+    ("reverse", 1),
+    ("slice", 3),
 ];
-pub const INTERNAL: usize = 7;
+pub const INTERNAL: usize = 8;
+pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
 pub const RT_ALLOC: usize = 2;
@@ -46,7 +76,7 @@ pub const RT_LIST_SET: usize = 5;
 pub const RT_TEXT_NEW: usize = 6;
 
 /// Short spellings accepted on input and expanded once, at write time.
-pub const SUGAR: &[&str] = &["print", "len", "str"];
+pub const SUGAR: &[&str] = &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order"];
 
 pub fn rt_id(name: &str) -> usize {
     RT.iter().position(|(n, _)| *n == name).expect("runtime function")
@@ -72,7 +102,13 @@ struct Ck<'a> {
     ret: Ty,
     deps: BTreeSet<String>,
     loops: usize,
+    errors: Vec<String>,
+    /// Set when the statement being checked reads a binding whose own
+    /// definition failed; errors in such a statement are consequences, not news.
+    touched: std::cell::Cell<bool>,
 }
+
+const MAX_ERRORS: usize = 6;
 
 fn e<T>(line: u32, msg: String) -> R<T> {
     Err(format!("line {line}: {msg}"))
@@ -82,7 +118,7 @@ fn returns(body: &[Stmt]) -> bool {
     match body.last().map(|s| &s.kind) {
         Some(SK::Return(_)) => true,
         Some(SK::If(_, t, f)) => returns(t) && returns(f),
-        Some(SK::Expr(Expr { kind: EK::Call(n, _, _), .. })) => n == "fault",
+        Some(SK::Expr(Expr { kind: EK::Call(n, _, _), .. })) => n == "@fault",
         _ => false,
     }
 }
@@ -92,7 +128,16 @@ fn returns(body: &[Stmt]) -> bool {
 pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
     let line = item.line;
     let upper = item.name.as_bytes()[0].is_ascii_uppercase();
-    let mut ck = Ck { env, scopes: vec![Vec::new()], n: 0, ret: Ty::Unit, deps: BTreeSet::new(), loops: 0 };
+    let mut ck = Ck {
+        env,
+        scopes: vec![Vec::new()],
+        n: 0,
+        ret: Ty::Unit,
+        deps: BTreeSet::new(),
+        loops: 0,
+        errors: Vec::new(),
+        touched: std::cell::Cell::new(false),
+    };
     match &mut item.kind {
         ItemKind::Struct(fields) => {
             if !upper {
@@ -119,6 +164,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 ck.declare(&p.name, p.ty.clone(), false, line)?;
             }
             ck.stmts(&mut f.body)?;
+            if !ck.errors.is_empty() {
+                return Err(ck.errors.join("\n"));
+            }
             if f.ret != Ty::Unit && !returns(&f.body) {
                 return e(line, format!("`{}` must end with `return` on every path (it returns {})", item.name, f.ret));
             }
@@ -133,6 +181,12 @@ impl<'a> Ck<'a> {
     fn ty(&mut self, t: &Ty, line: u32) -> R<()> {
         match t {
             Ty::List(t) => self.ty(t, line),
+            Ty::Map(k, v) => {
+                if !matches!(**k, Ty::Int | Ty::Text) {
+                    return e(line, format!("map keys must be int or text, not {k}"));
+                }
+                self.ty(v, line)
+            }
             Ty::Struct(n) => {
                 if !self.env.structs.contains_key(n) {
                     return e(line, format!("unknown type `{n}`"));
@@ -158,7 +212,11 @@ impl<'a> Ck<'a> {
     }
 
     fn lookup(&self, name: &str) -> Option<&(String, usize, Ty, bool)> {
-        self.scopes.iter().flatten().find(|v| v.0 == name)
+        let v = self.scopes.iter().flatten().find(|v| v.0 == name);
+        if matches!(v, Some((_, _, Ty::Error, _))) {
+            self.touched.set(true);
+        }
+        v
     }
 
     fn block(&mut self, body: &mut [Stmt]) -> R<()> {
@@ -168,9 +226,21 @@ impl<'a> Ck<'a> {
         r
     }
 
+    /// Checks each statement, collecting errors instead of stopping at the
+    /// first, so one write reports everything wrong with a definition.
     fn stmts(&mut self, body: &mut [Stmt]) -> R<()> {
         for s in body {
-            self.stmt(s)?;
+            self.touched.set(false);
+            if let Err(err) = self.stmt(s) {
+                if let SK::Let { name, .. } = &s.kind {
+                    if self.scopes.iter().flatten().all(|v| v.0 != *name) {
+                        self.scopes.last_mut().unwrap().push((name.clone(), 0, Ty::Error, true));
+                    }
+                }
+                if !self.touched.get() && self.errors.len() < MAX_ERRORS {
+                    self.errors.push(err);
+                }
+            }
         }
         Ok(())
     }
@@ -201,6 +271,19 @@ impl<'a> Ck<'a> {
                 *slot = self.declare(name, init.ty.clone(), *mutable, line)?;
             }
             SK::Assign(target, value) => {
+                // `m[k] = v` on a map is stored as the call `map_set(m, k, v)`.
+                if let EK::Index(m, k) = &mut target.kind {
+                    self.expr(m, None)?;
+                    if let Ty::Map(kt, vt) = m.ty.clone() {
+                        self.want(k, &kt, "the map key")?;
+                        self.want(value, &vt, "the stored value")?;
+                        let SK::Assign(target, value) = std::mem::replace(&mut s.kind, SK::Break) else { unreachable!() };
+                        let EK::Index(m, k) = target.kind else { unreachable!() };
+                        let call = EK::Call("@map_set".into(), vec![*m, *k, value], Callee::Rt(rt_id("map_set")));
+                        s.kind = SK::Expr(Expr { kind: call, ty: Ty::Unit, line });
+                        return Ok(());
+                    }
+                }
                 self.expr(target, None)?;
                 if let EK::Local(name, _) = &target.kind {
                     if !self.lookup(name).unwrap().3 {
@@ -226,6 +309,22 @@ impl<'a> Ck<'a> {
                 self.want(hi, &Ty::Int, "a range end")?;
                 self.scopes.push(Vec::new());
                 *slot = self.declare(var, Ty::Int, false, line)?;
+                self.loops += 1;
+                let r = self.stmts(body);
+                self.loops -= 1;
+                self.scopes.pop();
+                r?;
+            }
+            SK::ForEach { var, slot, list, body } => {
+                self.expr(list, None)?;
+                let elem = match &list.ty {
+                    Ty::List(t) => (**t).clone(),
+                    Ty::Map(..) => return e(line, "`for` cannot walk a map directly; write `for k in keys(m)`".into()),
+                    Ty::Text => return e(line, "`for` cannot walk a text; write `for i in 0..len(t)` and use `ord(t, i)`".into()),
+                    t => return e(line, format!("`for x in ...` needs a list (or a range `a..b`), found {t}")),
+                };
+                self.scopes.push(Vec::new());
+                *slot = self.declare(var, elem, false, line)?;
                 self.loops += 1;
                 let r = self.stmts(body);
                 self.loops -= 1;
@@ -263,10 +362,19 @@ impl<'a> Ck<'a> {
             self.expr(r, None)?;
             let (lt, rt) = (l.ty.clone(), r.ty.clone());
             let both = |t: Ty| lt == t && rt == t;
+            if both(Ty::Text) && matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) {
+                // `a < b` on text is stored as `text_cmp(a, b) < 0`.
+                let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                let call = EK::Call("@text_cmp".into(), vec![*l, *r], Callee::Rt(rt_id("text_cmp")));
+                let cmp = Box::new(Expr { kind: call, ty: Ty::Int, line });
+                x.kind = EK::Bin(op, cmp, Box::new(Expr { kind: EK::Int(0), ty: Ty::Int, line }));
+                x.ty = Ty::Bool;
+                return Ok(());
+            }
             if both(Ty::Text) && matches!(op, Op::Add | Op::Eq | Op::Ne) {
                 let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
                 let name = if op == Op::Add { "text_concat" } else { "text_eq" };
-                let call = EK::Call(name.into(), vec![*l, *r], Callee::Rt(rt_id(name)));
+                let call = EK::Call(format!("@{name}"), vec![*l, *r], Callee::Rt(rt_id(name)));
                 if op == Op::Ne {
                     x.kind = EK::Not(Box::new(Expr { kind: call, ty: Ty::Bool, line }));
                 } else {
@@ -285,8 +393,26 @@ impl<'a> Ck<'a> {
             };
             return Ok(());
         }
+        if let EK::Index(l, i) = &mut x.kind {
+            self.expr(l, None)?;
+            match l.ty.clone() {
+                Ty::List(t) => {
+                    self.want(i, &Ty::Int, "a list index")?;
+                    x.ty = *t;
+                }
+                Ty::Map(k, v) => {
+                    // `m[k]` on a map is stored as the call `map_get(m, k)`.
+                    self.want(i, &k, "the map key")?;
+                    let EK::Index(l, i) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                    x.kind = EK::Call("@map_get".into(), vec![*l, *i], Callee::Rt(rt_id("map_get")));
+                    x.ty = *v;
+                }
+                t => return e(line, format!("only a list or map can be indexed, found {t} (for text use `substr` or `ord`)")),
+            }
+            return Ok(());
+        }
         let ty = match &mut x.kind {
-            EK::Int(_) => Ty::Int,
+            EK::Int(_) | EK::Char(_) => Ty::Int,
             EK::Bool(_) => Ty::Bool,
             EK::Str(..) => Ty::Text,
             EK::Local(name, slot) => match self.lookup(name) {
@@ -310,14 +436,6 @@ impl<'a> Ck<'a> {
                 *idx = i;
                 self.deps.insert(s.clone());
                 fields[i].1.clone()
-            }
-            EK::Index(l, i) => {
-                self.expr(l, None)?;
-                self.want(i, &Ty::Int, "a list index")?;
-                match &l.ty {
-                    Ty::List(t) => (**t).clone(),
-                    t => return e(line, format!("only a list can be indexed, found {t} (for text use `substr` or `ord`)")),
-                }
             }
             EK::Neg(v) => {
                 self.want(v, &Ty::Int, "the operand of `-`")?;
@@ -372,15 +490,49 @@ impl<'a> Ck<'a> {
                     }
                 }
             }
-            EK::Bin(..) => unreachable!(),
+            EK::MapLit(entries) => {
+                let (mut kt, mut vt) = match want {
+                    Some(Ty::Map(k, v)) => (Some((**k).clone()), Some((**v).clone())),
+                    _ => (None, None),
+                };
+                for (k, v) in entries.iter_mut() {
+                    self.expr(k, kt.as_ref())?;
+                    self.expr(v, vt.as_ref())?;
+                    match (&kt, &vt) {
+                        (Some(a), Some(b)) if *a != k.ty || *b != v.ty => {
+                            return e(k.line, format!("map entries must all be {a}: {b}, found {}: {}", k.ty, v.ty));
+                        }
+                        (Some(_), Some(_)) => {}
+                        _ => {
+                            kt = Some(k.ty.clone());
+                            vt = Some(v.ty.clone());
+                        }
+                    }
+                }
+                match (kt, vt) {
+                    (Some(k), Some(v)) => {
+                        let t = Ty::Map(Box::new(k), Box::new(v));
+                        self.ty(&t, line)?;
+                        t
+                    }
+                    _ => return e(line, "an empty map needs a type here: write `let m: map[text, int] = {}`".into()),
+                }
+            }
+            EK::Bin(..) | EK::Index(..) => unreachable!(),
         };
         x.ty = ty;
         Ok(())
     }
 
     fn call(&mut self, name: &mut String, args: &mut [Expr], callee: &mut Callee, line: u32) -> R<Ty> {
+        // A definition wins over a built-in of the same name, unless the call
+        // is written `@name`. The stored form always marks built-ins with `@`,
+        // so adding a definition later cannot change what stored code means.
         let env = self.env;
-        if let Some((id, params, ret)) = env.fns.get(name.as_str()) {
+        let forced = name.starts_with('@');
+        if forced {
+            name.remove(0);
+        } else if let Some((id, params, ret)) = env.fns.get(name.as_str()) {
             if params.len() != args.len() {
                 return e(line, format!("`{name}` takes {} argument(s), {} given", params.len(), args.len()));
             }
@@ -395,8 +547,13 @@ impl<'a> Ck<'a> {
             return e(line, format!("unknown function `{name}`"));
         }
         for i in 0..args.len() {
+            // What the first argument says about this one, so `[]` and `{}` can be typed.
             let elem = match (name.as_str(), i, args.first().map(|a| &a.ty)) {
-                ("push", 1, Some(Ty::List(t))) => Some(t.as_ref().clone()),
+                ("push", 1, Some(Ty::List(t))) | ("insert", 2, Some(Ty::List(t))) => Some(t.as_ref().clone()),
+                ("has" | "map_has" | "get" | "map_get_or" | "remove" | "map_remove" | "map_get" | "map_set", 1, Some(Ty::Map(k, _))) => {
+                    Some(k.as_ref().clone())
+                }
+                ("get" | "map_get_or" | "map_set", 2, Some(Ty::Map(_, v))) => Some(v.as_ref().clone()),
                 _ => None,
             };
             self.expr(&mut args[i], elem.as_ref())?;
@@ -421,13 +578,78 @@ impl<'a> Ck<'a> {
             ("parse_int", [Text]) => ("parse_int", Int),
             ("input", []) => ("input", List(Box::new(Text))),
             ("fault", [Text]) => ("fault", Unit),
+            ("text_cmp", [Text, Text]) => ("text_cmp", Int),
+            ("len" | "map_len", [Map(..)]) => ("map_len", Int),
+            ("has" | "map_has", [Map(k, _), k2]) if **k == *k2 => ("map_has", Bool),
+            ("get" | "map_get_or", [Map(k, v), k2, d]) if **k == *k2 && **v == *d => ("map_get_or", (**v).clone()),
+            ("map_get", [Map(k, v), k2]) if **k == *k2 => ("map_get", (**v).clone()),
+            ("map_set", [Map(k, v), k2, v2]) if **k == *k2 && **v == *v2 => ("map_set", Unit),
+            ("remove" | "map_remove", [Map(k, _), k2]) if **k == *k2 => ("map_remove", Unit),
+            ("keys" | "map_keys", [Map(k, _)]) => ("map_keys", List(k.clone())),
+            ("sort" | "sort_ints", [List(t)]) if **t == Int => ("sort_ints", Unit),
+            ("sort" | "sort_texts", [List(t)]) if **t == Text => ("sort_texts", Unit),
+            ("order" | "order_ints", [List(t)]) if **t == Int => ("order_ints", List(Box::new(Int))),
+            ("order" | "order_texts", [List(t)]) if **t == Text => ("order_texts", List(Box::new(Int))),
+            ("split", [Text, Text]) => ("split", List(Box::new(Text))),
+            ("fields", [Text]) => ("fields", List(Box::new(Text))),
+            ("trim", [Text]) => ("trim", Text),
+            ("join", [List(t), Text]) if **t == Text => ("join", Text),
+            ("find", [Text, Text]) => ("find", Int),
+            ("lower", [Text]) => ("lower", Text),
+            ("upper", [Text]) => ("upper", Text),
+            ("is_int", [Text]) => ("is_int", Bool),
+            ("min", [Int, Int]) => ("min", Int),
+            ("max", [Int, Int]) => ("max", Int),
+            ("abs", [Int]) => ("abs", Int),
+            ("insert", [List(t), Int, v]) if **t == *v => ("insert", Unit),
+            ("remove_at", [List(t), Int]) => ("remove_at", (**t).clone()),
+            ("repeat", [v, Int]) if *v != Unit => ("repeat", List(Box::new(v.clone()))),
+            ("reverse", [List(_)]) => ("reverse", Unit),
+            ("slice", [List(t), Int, Int]) => ("slice", List(t.clone())),
             _ => {
                 let got: Vec<String> = tys.iter().map(|t| t.to_string()).collect();
-                return e(line, format!("`{name}` does not accept ({})", got.join(", ")));
+                return e(line, format!("`{name}` does not accept ({}); it is {}", got.join(", "), usage(name)));
             }
         };
-        *name = stored.to_string();
+        *name = format!("@{stored}");
         *callee = Callee::Rt(rt_id(stored));
         Ok(ret)
+    }
+}
+
+/// The accepted argument types of a built-in, for error messages.
+fn usage(name: &str) -> &'static str {
+    match name {
+        "print" => "print(int | bool | text)",
+        "len" => "len(list | text | map)",
+        "str" => "str(int | bool)",
+        "push" => "push(list[T], T)",
+        "pop" => "pop(list[T]) -> T",
+        "insert" => "insert(list[T], index, T)",
+        "remove_at" => "remove_at(list[T], index) -> T",
+        "repeat" => "repeat(T, count) -> list[T]",
+        "reverse" => "reverse(list[T])",
+        "slice" => "slice(list[T], from, to) -> list[T]",
+        "sort" => "sort(list[int] | list[text])",
+        "order" => "order(list[int] | list[text]) -> list[int]",
+        "has" => "has(map[K, V], K) -> bool",
+        "get" => "get(map[K, V], K, default V) -> V",
+        "remove" => "remove(map[K, V], K)",
+        "keys" => "keys(map[K, V]) -> list[K]",
+        "substr" => "substr(text, from, to) -> text",
+        "ord" => "ord(text, index) -> int",
+        "chr" => "chr(int) -> text",
+        "parse_int" => "parse_int(text) -> int",
+        "is_int" => "is_int(text) -> bool",
+        "split" => "split(text, separator text) -> list[text]",
+        "fields" => "fields(text) -> list[text]",
+        "join" => "join(list[text], separator text) -> text",
+        "find" => "find(text, text) -> int",
+        "trim" | "lower" | "upper" => "(text) -> text",
+        "min" | "max" => "(int, int) -> int",
+        "abs" => "abs(int) -> int",
+        "input" => "input() -> list[text]",
+        "fault" => "fault(text)",
+        _ => "a stored-form built-in; see SPEC.md",
     }
 }

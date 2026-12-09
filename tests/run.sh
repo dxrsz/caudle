@@ -22,6 +22,9 @@ modes() {
       release) "$db/prog" < "$in" > "$W/$name.$mode.out" 2>&1 ;;
     esac
     echo "exit $?" >> "$W/$name.$mode.out"
+    # Where a fault happened is reported by the interpreter and development
+    # code but not by release builds; it is checked separately below.
+    grep -v '^  at ' "$W/$name.$mode.out" > "$W/tmp.out"; mv "$W/tmp.out" "$W/$name.$mode.out"
   done
 }
 
@@ -46,6 +49,10 @@ load semantics
 { cat tests/semantics.out; echo "exit 0"; } > "$W/want"
 check semantics /dev/null "$W/want" "semantics"
 
+load features
+{ cat tests/features.out; echo "exit 0"; } > "$W/want"
+check features /dev/null "$W/want" "features (maps, sorting, text, lists)"
+
 load faults
 n=1
 for msg in "list index 3 is out of range (length 3)" "division by zero" "pop from an empty list" \
@@ -56,6 +63,19 @@ for msg in "list index 3 is out of range (length 3)" "division by zero" "pop fro
   check faults "$W/in" "$W/want" "fault $n: $msg"
   n=$((n + 1))
 done
+
+# A fault names the function and shows the source line, interpreted or compiled.
+echo 7 > "$W/in"
+want='  at pick, line 2 of `tern show pick`: return xs[i]'
+for flags in "--interp --no-warm" "--no-warm"; do
+  "$T" --db "$W/faults.db" run $flags < "$W/in" 2>&1 | grep -qxF "$want" || { echo "FAIL fault location [$flags]"; fail=1; }
+done
+echo "ok   faults report the function and source line"
+
+# One write reports every independent error in a definition, not just the first.
+printf 'fn bad(n: int) -> int {\n  let a = n + "x"\n  let b = a + 1\n  nope(n)\n  let c: text = 5\n  return c\n}\n' > "$W/bad.tn"
+n=$("$T" --db "$W/faults.db" put "$W/bad.tn" 2>&1 | grep -c '^error in fn')
+[ "$n" = 3 ] && echo "ok   a write reports all errors in a definition" || { echo "FAIL expected 3 errors, got $n"; fail=1; }
 
 load orderbook
 for in in tests/orderbook/*.in; do
@@ -75,6 +95,17 @@ printf 'fn three(a: int, b: int) -> int {\n  return a + b\n}\n' | "$T" --db "$W/
 "$T" --db "$W/semantics.db" mv note record > /dev/null
 "$T" --db "$W/semantics.db" status | grep -q "15 functions, 15 with current" && echo "ok   rename recompiles nothing" || { echo "FAIL rename invalidated compiled code"; fail=1; }
 "$T" --db "$W/semantics.db" run --no-warm | cmp -s - tests/semantics.out || { echo "FAIL run after rename"; fail=1; }
+
+# A definition may share a name with a built-in. Code stored before it exists
+# keeps meaning the built-in, including after a show/put round trip.
+D="$W/shadow.db"
+printf 'fn count(xs: list[int]) -> int {\n  return len(xs) + find("abc", "c")\n}\nfn main() {\n  print(count([1, 2]))\n}\n' | "$T" --db "$D" put > /dev/null
+printf 'fn len(xs: list[int]) -> int {\n  return 100\n}\nfn find(a: int) -> int {\n  return a\n}\n' | "$T" --db "$D" put > /dev/null
+"$T" --db "$D" show count | "$T" --db "$D" put > /dev/null
+a=$("$T" --db "$D" run --interp --no-warm)
+printf 'fn main() {\n  print(len([1, 2]) + @len([1, 2]) + find(5))\n}\n' | "$T" --db "$D" put > /dev/null
+b=$("$T" --db "$D" run --interp --no-warm)
+[ "$a" = 4 ] && [ "$b" = 107 ] && echo "ok   definitions can share names with built-ins" || { echo "FAIL shadowing: $a $b"; fail=1; }
 
 # Crash safety. A write killed before its journal is in place changes nothing;
 # one killed after that point is finished by the next command, whatever it is.

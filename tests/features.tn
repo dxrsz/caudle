@@ -1,0 +1,112 @@
+struct Tally { word: text, count: int }
+
+fn show_ints(xs: list[int]) -> text {
+  let parts: list[text] = []
+  for x in xs { push(parts, str(x)) }
+  return "[" + join(parts, ",") + "]"
+}
+
+fn maps() {
+  let m: map[text, int] = {}
+  for w in fields("  the cat\tand the hat and THE end ") {
+    let k = lower(w)
+    m[k] = get(m, k, 0) + 1
+  }
+  print(len(m))
+  print(join(keys(m), " "))
+  print(m["the"] + m["and"])
+  print(has(m, "cat") && !has(m, "dog"))
+  remove(m, "cat")
+  remove(m, "nope")
+  m["zed"] = 9
+  m["cat"] = 5
+  print(join(keys(m), " "))
+  let n: map[int, text] = {3: "three", -1: "minus", 0: "zero"}
+  n[3] = n[3] + "!"
+  var total = 0
+  for k in keys(n) { total += k * 10 + len(n[k]) }
+  print(total)
+  print(get(n, 7, "none") + n[3])
+  let big: map[int, int] = {}
+  for i in 0..5000 { big[i * 7919 % 10007] = i }
+  for i in 0..5000 { if i % 3 == 0 { remove(big, i * 7919 % 10007) } }
+  for i in 5000..6000 { big[i * 7919 % 10007] = i }
+  var sum = 0
+  for k in keys(big) { sum += big[k] }
+  print(len(big))
+  print(sum)
+  let nested: map[text, list[int]] = {"a": [1], "b": []}
+  push(nested["b"], 4)
+  push(nested["a"], 2)
+  print(show_ints(nested["a"]) + show_ints(nested["b"]))
+}
+
+fn sorting() {
+  let xs = [5, -2, 9, 0, 5, 3]
+  sort(xs)
+  print(show_ints(xs))
+  let ws = ["pear", "Apple", "fig", "apple", "", "figs"]
+  sort(ws)
+  print(join(ws, "|"))
+  let counts = [3, 1, 3, 2]
+  let words = ["b", "z", "a", "c"]
+  let by_word = order(words)
+  let neg: list[int] = []
+  for i in by_word { push(neg, -counts[i]) }
+  let by_count = order(neg)
+  let out: list[Tally] = []
+  for j in by_count { push(out, Tally { word: words[by_word[j]], count: counts[by_word[j]] }) }
+  for t in out { print(t.word + " " + str(t.count)) }
+  print("a" < "b" && "ab" > "a" && "a" <= "a" && !("b" >= "c"))
+  print(show_ints(order(["b", "a", "b", "a"])))
+}
+
+fn texts() {
+  print(join(split("a,b,,c", ","), "|"))
+  print(len(split("", ",")))
+  print(join(split("a--b--", "--"), "|") + "!")
+  print("[" + trim("  \t x y \n") + "]")
+  print(find("hello", "ll") + find("hello", "z") + find("hello", ""))
+  print(upper("Mixed 9z") + lower("Mixed 9Z"))
+  print(is_int("12") && is_int("-0") && !is_int("") && !is_int("1 ") && !is_int("99999999999999999999"))
+  print('a' + '\n' + '\'' + '0')
+  print(ord("#", 0) == '#')
+  print(min(3, -4) + max(3, -4) * abs(-5))
+}
+
+fn lists() {
+  let xs = repeat(0, 4)
+  xs[2] = 7
+  insert(xs, 0, 1)
+  insert(xs, len(xs), 9)
+  print(show_ints(xs))
+  print(remove_at(xs, 3))
+  reverse(xs)
+  print(show_ints(xs))
+  print(show_ints(slice(xs, 1, 3)) + show_ints(slice(xs, 2, 2)))
+  var n = 10
+  n -= 3
+  n *= 4
+  n /= 5
+  n %= 4
+  xs[0] += 100
+  print(n + xs[0])
+  let grid = repeat(repeat(1, 2), 2)
+  grid[0][0] = 5
+  print(grid[1][0])
+  let ys = [1, 2, 3]
+  var seen = 0
+  for y in ys {
+    if y == 2 { push(ys, 10) }
+    if y == 3 { continue }
+    seen += y
+  }
+  print(seen)
+}
+
+fn main() {
+  maps()
+  sorting()
+  texts()
+  lists()
+}

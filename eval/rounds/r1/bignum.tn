@@ -1,0 +1,308 @@
+fn add_big(a: list[int], b: list[int]) -> list[int] {
+  let out: list[int] = []
+  var carry: int = 0
+  var n: int = list_len(a)
+  if list_len(b) > n {
+    n = list_len(b)
+  }
+  for i in 0..n {
+    var s: int = carry
+    if i < list_len(a) {
+      s = s + a[i]
+    }
+    if i < list_len(b) {
+      s = s + b[i]
+    }
+    push(out, s % 10000)
+    carry = s / 10000
+  }
+  if carry > 0 {
+    push(out, carry)
+  }
+  return out
+}
+
+// -1, 0 or 1 as a <, ==, > b (both trimmed).
+fn cmp_big(a: list[int], b: list[int]) -> int {
+  if list_len(a) != list_len(b) {
+    if list_len(a) < list_len(b) {
+      return -1
+    }
+    return 1
+  }
+  var k: int = list_len(a) - 1
+  while k >= 0 {
+    if a[k] != b[k] {
+      if a[k] < b[k] {
+        return -1
+      }
+      return 1
+    }
+    k = k - 1
+  }
+  return 0
+}
+
+fn digit_sum(t: text) -> int {
+  var s: int = 0
+  for i in 0..text_len(t) {
+    s = s + ord(t, i) - 48
+  }
+  return s
+}
+
+// Result text for one non-blank line, or "" for an error.
+fn eval_line(f: list[text]) -> text {
+  let cmd: text = f[0]
+  let nargs: int = list_len(f) - 1
+  for i in 1..list_len(f) {
+    if !is_num(f[i]) {
+      return ""
+    }
+  }
+  if text_eq(cmd, "ADD") || text_eq(cmd, "SUB") || text_eq(cmd, "MUL") || text_eq(cmd, "CMP") {
+    if nargs != 2 {
+      return ""
+    }
+    let a: list[int] = from_text(f[1])
+    let b: list[int] = from_text(f[2])
+    if text_eq(cmd, "ADD") {
+      return to_text(add_big(a, b))
+    }
+    if text_eq(cmd, "MUL") {
+      return to_text(mul_big(a, b))
+    }
+    let c: int = cmp_big(a, b)
+    if text_eq(cmd, "CMP") {
+      if c < 0 {
+        return "LT"
+      }
+      if c == 0 {
+        return "EQ"
+      }
+      return "GT"
+    }
+    if c < 0 {
+      return text_concat("-", to_text(sub_big(b, a)))
+    }
+    return to_text(sub_big(a, b))
+  }
+  if text_eq(cmd, "FACT") {
+    if nargs != 1 {
+      return ""
+    }
+    let n: list[int] = from_text(f[1])
+    if cmp_big(n, [400]) > 0 {
+      return ""
+    }
+    return to_text(fact_big(n[0]))
+  }
+  if text_eq(cmd, "POW") {
+    if nargs != 2 {
+      return ""
+    }
+    if text_len(f[1]) > 20 {
+      return ""
+    }
+    let n: list[int] = from_text(f[2])
+    if cmp_big(n, [200]) > 0 {
+      return ""
+    }
+    return to_text(pow_big(from_text(f[1]), n[0]))
+  }
+  if text_eq(cmd, "DIGITS") {
+    if nargs != 1 {
+      return ""
+    }
+    return int_to_text(digit_sum(f[1]))
+  }
+  return ""
+}
+
+fn fact_big(n: int) -> list[int] {
+  var acc: list[int] = [1]
+  for i in 2..n + 1 {
+    acc = mul_big(acc, from_text(int_to_text(i)))
+  }
+  return acc
+}
+
+// Little-endian base-10000 limbs from decimal text.
+fn from_text(t: text) -> list[int] {
+  let out: list[int] = []
+  var end: int = text_len(t)
+  while end > 0 {
+    var start: int = end - 4
+    if start < 0 {
+      start = 0
+    }
+    var v: int = 0
+    for k in start..end {
+      v = v * 10 + ord(t, k) - 48
+    }
+    push(out, v)
+    end = start
+  }
+  if list_len(out) == 0 {
+    push(out, 0)
+  }
+  trim(out)
+  return out
+}
+
+// True when t is 1 to 300 decimal digits.
+fn is_num(t: text) -> bool {
+  let n: int = text_len(t)
+  if n < 1 || n > 300 {
+    return false
+  }
+  for i in 0..n {
+    let c: int = ord(t, i)
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  return true
+}
+
+// Concatenate texts pairwise to avoid quadratic joining.
+fn join_all(parts: list[text]) -> text {
+  var cur: list[text] = parts
+  while list_len(cur) > 1 {
+    let nxt: list[text] = []
+    var i: int = 0
+    while i + 1 < list_len(cur) {
+      push(nxt, text_concat(cur[i], cur[i + 1]))
+      i = i + 2
+    }
+    if i < list_len(cur) {
+      push(nxt, cur[i])
+    }
+    cur = nxt
+  }
+  return cur[0]
+}
+
+fn main() {
+  let lines: list[text] = input()
+  for i in 0..list_len(lines) {
+    let f: list[text] = split_fields(lines[i])
+    if list_len(f) == 0 {
+      continue
+    }
+    let r: text = eval_line(f)
+    if text_eq(r, "") {
+      print_text(text_concat("ERROR ", int_to_text(i + 1)))
+    } else {
+      print_text(r)
+    }
+  }
+}
+
+fn mul_big(a: list[int], b: list[int]) -> list[int] {
+  let out: list[int] = []
+  for i in 0..list_len(a) + list_len(b) {
+    push(out, 0)
+  }
+  for i in 0..list_len(a) {
+    var carry: int = 0
+    let ai: int = a[i]
+    for j in 0..list_len(b) {
+      let cur: int = out[i + j] + ai * b[j] + carry
+      out[i + j] = cur % 10000
+      carry = cur / 10000
+    }
+    var k: int = i + list_len(b)
+    while carry > 0 {
+      let cur: int = out[k] + carry
+      out[k] = cur % 10000
+      carry = cur / 10000
+      k = k + 1
+    }
+  }
+  trim(out)
+  return out
+}
+
+fn pad4(v: int) -> text {
+  var s: text = int_to_text(v)
+  while text_len(s) < 4 {
+    s = text_concat("0", s)
+  }
+  return s
+}
+
+fn pow_big(a: list[int], n: int) -> list[int] {
+  var result: list[int] = [1]
+  var base: list[int] = a
+  var e: int = n
+  while e > 0 {
+    if e % 2 == 1 {
+      result = mul_big(result, base)
+    }
+    e = e / 2
+    if e > 0 {
+      base = mul_big(base, base)
+    }
+  }
+  return result
+}
+
+// Split a line into fields separated by one or more spaces.
+fn split_fields(line: text) -> list[text] {
+  let out: list[text] = []
+  var i: int = 0
+  let n: int = text_len(line)
+  while i < n {
+    if ord(line, i) == 32 {
+      i = i + 1
+      continue
+    }
+    var j: int = i
+    while j < n && ord(line, j) != 32 {
+      j = j + 1
+    }
+    push(out, substr(line, i, j))
+    i = j
+  }
+  return out
+}
+
+// a - b where a >= b.
+fn sub_big(a: list[int], b: list[int]) -> list[int] {
+  let out: list[int] = []
+  var borrow: int = 0
+  for i in 0..list_len(a) {
+    var s: int = a[i] - borrow
+    if i < list_len(b) {
+      s = s - b[i]
+    }
+    if s < 0 {
+      s = s + 10000
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    push(out, s)
+  }
+  trim(out)
+  return out
+}
+
+fn to_text(a: list[int]) -> text {
+  let n: int = list_len(a)
+  let parts: list[text] = [int_to_text(a[n - 1])]
+  var k: int = n - 2
+  while k >= 0 {
+    push(parts, pad4(a[k]))
+    k = k - 1
+  }
+  return join_all(parts)
+}
+
+// Drop high zero limbs, keeping at least one limb.
+fn trim(a: list[int]) {
+  while list_len(a) > 1 && a[list_len(a) - 1] == 0 {
+    pop(a)
+  }
+}

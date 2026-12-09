@@ -6,30 +6,37 @@ submitting definitions to `tern put`.
 
 ## Working with the database
 
+Every command takes `--db DIR` first: `tern --db work.db ls`. The database is a
+**directory** (created if missing; delete it with `rm -r`). Without `--db` the
+directory is `$TERN_DB`, or `./tern.db`.
+
 | Command | Effect |
 |---|---|
 | `tern ls [TEXT]` | One-line signatures of all definitions (or those whose name contains TEXT). |
-| `tern show NAME...` | The stored text of definitions. `--all` for everything. |
+| `tern show NAME...` | The text of definitions, ready to edit and `put` back. `--all` for everything. |
 | `tern put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). |
 | `tern rm NAME...` | Remove definitions. Refused while anything else uses them. |
 | `tern mv OLD NEW` | Rename a definition and every reference to it. |
 | `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
-| `tern run` | Run `fn main()`. |
+| `tern run` | Run `fn main()`. Standard input and output are the program's. |
 
 Rules for `put`:
 
 - A definition whose name already exists replaces the old one. Any other name is added.
 - The write is checked before anything is stored. If any definition fails to
-  check, **nothing is changed** and the errors are printed. Line numbers refer
-  to the text you submitted.
+  check, **nothing is changed** and every error found is printed. Line numbers
+  refer to the text you submitted.
 - Changing a function's parameter or result types, or a struct's fields,
   changes its *interface*. Every stored definition that uses it is rechecked.
   If one no longer checks, the write is refused: submit the fixed users in the
-  same `put`.
+  same `put`. In particular, adding a field to a struct breaks every
+  `Name { ... }` literal of it, so resubmit those functions too.
 - Editing only a function's body never affects any other definition.
 
-You may write the short forms below. The database stores an expanded form
-(`tern show` prints it), and that form is also valid input.
+`show` prints what you would write, with one difference: every `let` and `var`
+carries its type. The database itself keeps a more explicit form
+(`show --stored`), in which built-in operations are named exactly, for example
+`@text_concat(a, b)` for `a + b`. Both forms are valid input to `put`.
 
 ## Definitions
 
@@ -40,12 +47,7 @@ struct Point { x: int, y: int }
 fn manhattan(a: Point, b: Point) -> int {
   let dx = a.x - b.x
   let dy = a.y - b.y
-  return abs_int(dx) + abs_int(dy)
-}
-
-fn abs_int(n: int) -> int {
-  if n < 0 { return -n }
-  return n
+  return abs(dx) + abs(dy)
 }
 
 fn main() {
@@ -57,19 +59,33 @@ fn main() {
   Struct names start with a capital letter.
 - Parameter types are required. Omit `-> type` when a function returns nothing.
 - A function takes at most 8 parameters.
-- A function that returns a value must end in `return` on every path.
+- A function that returns a value must end in `return` on every path (or in a
+  call to `fault`).
 - Definitions may refer to each other in any order and may be recursive.
-- There are no global variables. Pass state as arguments.
+- There are no global variables. Pass state as arguments; a struct or list
+  passed to a function is shared, not copied, so the function can change it.
+- A definition may have the same name as a built-in function and then takes
+  its place in calls. Write `@name(...)` to call the built-in regardless.
 - Comments inside a function body are accepted but not stored.
 
 ## Types
 
-`int` (64-bit signed, wraps on overflow), `bool`, `text` (bytes), `list[T]`,
-and struct names. There is no null, no floating point, and no user generics.
+| Type | Notes |
+|---|---|
+| `int` | 64-bit signed; `+ - *` wrap around on overflow. |
+| `bool` | `true`, `false`. |
+| `text` | A sequence of bytes. Cannot be changed in place. |
+| `list[T]` | Growable, zero-based. |
+| `map[K, V]` | K is `int` or `text`. Remembers the order keys were first added. |
+| `Name` | A struct. |
 
-Lists and structs are references: assigning or passing one does not copy it,
-and a change made through one name is visible through the others. Text cannot
-be changed in place.
+There is no null, no floating point, no tuples, no enums or sum types, no
+function values and no user generics. To return several things, return a
+struct. To report failure, return a struct with an `ok: bool` field, or a
+sentinel such as `-1`.
+
+Lists, maps and structs are **references**: assigning or passing one does not
+copy it, and a change made through one name is visible through the others.
 
 ## Statements
 
@@ -77,55 +93,147 @@ One statement per line (or separate with `;`). A line may continue after a
 binary operator, or anywhere inside `( )` or `[ ]`.
 
 ```
-let x = 5                 // cannot be reassigned
+let x = 5                 // cannot be reassigned; the type is inferred
 var total = 0             // can be reassigned
-let xs: list[int] = []    // an empty list needs its type from the context
+let xs: list[int] = []    // an empty list or map needs its type from the context
+let m: map[text, int] = {}
 total = total + x
+total += x                // also -= *= /= %=
 xs[0] = 7                 // faults if the index is out of range
+m["k"] = 1                // adds or replaces
 p.x = 3
+orders[i].qty = 4         // any mix of index and field
 if a < b { ... } else if a == b { ... } else { ... }
 while cond { ... }
 for i in 0..n { ... }     // i = 0, 1, ..., n - 1; the bounds are evaluated once
+for x in xs { ... }       // each item of a list, in order
+for k in keys(m) { ... }  // a map is walked through its keys
 return value
 break
 continue
 ```
 
-A name cannot be declared twice where the first is still visible (no
-shadowing). Function parameters and loop variables cannot be reassigned.
+- An empty `[]` or `{}` takes its type from where it is used: a typed `let`, a
+  function argument, a `return`, a struct field, an assignment.
+- A name cannot be declared while another binding of that name is visible (no
+  shadowing). Once a block ends its names are free again, so two loops in a
+  row may both use `i`, and both branches of an `if` may declare the same name.
+- Function parameters and loop variables cannot be reassigned.
+- In `for i in a..b`, the whole of `a` and `b` are the bounds: `0..n + 1` runs
+  to `n`.
+- `for x in xs` looks at positions 0, 1, 2, ... for as long as they exist, so
+  items pushed during the loop are visited too.
 
 ## Expressions
 
-- Literals: `42`, `true`, `false`, `"text"` with escapes `\n \t \" \\`.
+- Literals: `42`, `true`, `false`, `"text"` with escapes `\n \t \" \\`, and
+  characters `'a'`, `'\n'`, `'\''`, `'\\'`, `'\0'`. A character is an `int`:
+  the byte value. `ord(line, i) == '#'`.
 - Arithmetic on ints: `+ - * / %`. Division truncates toward zero and the
-  remainder takes the sign of the left operand. Dividing by zero is a fault.
-- Comparison: `== !=` on two ints, two bools or two texts; `< <= > >=` on ints.
+  remainder takes the sign of the left operand (`-7 / 2` is `-3`, `-7 % 2` is
+  `-1`). Dividing by zero is a fault.
+- Comparison: `== !=` on two ints, two bools or two texts. `< <= > >=` on two
+  ints, or two texts (byte order, so `"B" < "a"` and `"a" < "ab"`).
 - Logic on bools: `&& || !`, short-circuit.
 - `+` on two texts joins them. Convert other values first: `"n = " + str(n)`.
+  Each `+` copies both sides; to build a long text from many pieces, push them
+  to a `list[text]` and `join` once.
 - Precedence, loosest first: `||`, `&&`, comparisons, `+ -`, `* / %`, unary `- !`.
 - Operands and arguments are evaluated left to right.
-- `xs[i]` (zero-based), `value.field`, `Name { field: value, ... }` (every
-  field, any order), `[a, b, c]`.
+- `xs[i]` (zero-based; fault if out of range), `m[key]` (fault if the key is
+  absent), `value.field`, `Name { field: value, ... }` (every field, any
+  order), `[a, b, c]`, `{key: value, ...}`.
 
 ## Built-in functions
 
+Output and input:
+
 | Call | Result |
 |---|---|
-| `print(x)` | Prints an int, bool or text and a line break. |
-| `len(x)` | Number of items in a list, or bytes in a text. |
-| `str(x)` | Text form of an int or bool. |
-| `push(xs, v)` | Appends `v` to the list. |
-| `pop(xs)` | Removes and returns the last item. Fault if empty. |
-| `substr(t, from, to)` | Bytes `from` up to but not including `to`. Fault if out of range. |
-| `ord(t, i)` | The byte at position `i` as an int. |
-| `chr(n)` | A one-byte text, `n` from 0 to 255. |
-| `parse_int(t)` | The int written in `t` (optional sign, then digits). Fault otherwise. |
-| `input()` | Every line of standard input, as `list[text]`. |
+| `print(x)` | Prints an int, bool or text, then a line break. |
+| `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line; a last line without one is still returned; a `\r` before a line break is removed. Empty input gives an empty list. |
 | `fault(t)` | Stops the program with the message `t`. |
 
-`print`, `len`, `str`, and `+ == !=` on text are short forms. The stored form
-names the exact operation: `print_int`, `print_text`, `print_bool`,
-`list_len`, `text_len`, `int_to_text`, `bool_to_text`, `text_concat`,
-`text_eq`. Either spelling is accepted.
+Text (positions count bytes, from 0):
 
-A fault prints `fault: message` to standard error and exits with code 2.
+| Call | Result |
+|---|---|
+| `len(t)` | Number of bytes. |
+| `str(x)` | Text form of an int or bool. |
+| `substr(t, from, to)` | Bytes `from` up to but not including `to`. Fault unless `0 <= from <= to <= len(t)`. |
+| `ord(t, i)` | The byte at position `i` as an int. Fault if out of range. |
+| `chr(n)` | A one-byte text, `n` from 0 to 255. |
+| `find(t, part)` | Position of the first occurrence of `part`, or `-1`. |
+| `split(t, sep)` | The pieces of `t` between occurrences of `sep`. `split("a,,b", ",")` is `["a", "", "b"]`; `split("", ",")` is `[""]`. `sep` must not be empty. |
+| `fields(t)` | The pieces of `t` separated by runs of spaces and tabs, with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
+| `join(parts, sep)` | The texts of a `list[text]` with `sep` between them. |
+| `trim(t)` | Without leading and trailing spaces, tabs and line ends. |
+| `lower(t)`, `upper(t)` | ASCII letters changed, other bytes kept. |
+| `is_int(t)` | Whether `parse_int(t)` would succeed. |
+| `parse_int(t)` | The int written in `t`: an optional `+` or `-`, then one or more digits, nothing else. Leading zeros are fine. Fault if it is not of that form or does not fit in 64 bits. |
+
+Ints: `min(a, b)`, `max(a, b)`, `abs(n)`.
+
+Lists:
+
+| Call | Result |
+|---|---|
+| `len(xs)` | Number of items. |
+| `push(xs, v)` | Appends `v`. |
+| `pop(xs)` | Removes and returns the last item. Fault if empty. |
+| `insert(xs, i, v)` | Inserts `v` before position `i` (`i` may equal `len(xs)`). |
+| `remove_at(xs, i)` | Removes and returns the item at `i`; later items move down. |
+| `slice(xs, from, to)` | A new list of positions `from` up to but not including `to`. |
+| `reverse(xs)` | Reverses in place. |
+| `repeat(v, n)` | A new list of `n` copies of `v`. A list or struct `v` is shared by all positions, not copied: build a grid by pushing a fresh `repeat(0, cols)` for each row. |
+| `sort(xs)` | Sorts a `list[int]` or `list[text]` in place, ascending. |
+| `order(xs)` | For a `list[int]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
+
+There is no sort with a custom comparison. Sort records by building a key
+list and using `order`. For two keys, sort by the minor key first and then
+stably by the major one:
+
+```
+// words by count, highest first; equal counts alphabetically
+let by_word = order(words)                    // positions, alphabetical
+let key: list[int] = []
+for i in by_word { push(key, -counts[i]) }    // major key, in that order
+for j in order(key) {
+  let i = by_word[j]
+  print(words[i] + " " + str(counts[i]))
+}
+```
+
+Maps:
+
+| Call | Result |
+|---|---|
+| `len(m)` | Number of keys. |
+| `has(m, k)` | Whether the key is present. |
+| `get(m, k, default)` | The value for `k`, or `default` if absent. |
+| `m[k]` | The value for `k`. Fault if absent. |
+| `m[k] = v` | Adds or replaces. |
+| `remove(m, k)` | Removes the key if present. |
+| `keys(m)` | A new `list[K]` of the keys, in the order they were first added. |
+
+`m[k] += 1` needs the key to exist; to count, write `m[k] = get(m, k, 0) + 1`.
+
+## Faults
+
+A fault prints `fault: message` to standard error and exits with code 2. Under
+`tern run` a second line names the function and shows the source line:
+
+```
+fault: list index 3 is out of range (length 3)
+  at pick, line 2 of `tern show pick`: return xs[i]
+```
+
+## The more explicit stored names
+
+`print`, `len`, `str`, `has`, `get`, `remove`, `keys`, `sort`, `order`, and the
+operators on text and maps are short forms. `show --stored` names the exact
+operation: `@print_int`, `@print_text`, `@print_bool`, `@list_len`,
+`@text_len`, `@map_len`, `@int_to_text`, `@bool_to_text`, `@text_concat`,
+`@text_eq`, `@text_cmp`, `@map_get`, `@map_set`, `@map_has`, `@map_get_or`,
+`@map_remove`, `@map_keys`, `@sort_ints`, `@sort_texts`, `@order_ints`,
+`@order_texts`. You never need to write these.

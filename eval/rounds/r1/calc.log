@@ -1,0 +1,23 @@
+1796775124	put calc.tn	ok
+1796775129	run	ok
+1796775129	run	ok
+1796775133	run	ok
+1796775133	run	ok
+1796775133	show main	ok
+1796775136	run	ok
+1796775177	check	ok
+1796775178	warm	ok
+1796775178	build -o /var/folders/3z/1q3kjvtn4lb2bs7x97d1sd540000gn/T/tmp.qAfBbDUZMJ/prog	ok
+1796775178	run --interp --no-warm	ok
+1796775178	run --no-warm	ok
+1796775178	run --interp --no-warm	ok
+1796775178	run --no-warm	ok
+1796775178	run --interp --no-warm	ok
+1796775178	run --no-warm	ok
+1796775178	run --interp --no-warm	ok
+1796775178	run --no-warm	ok
+1796775178	run --interp --no-warm	ok
+1796775178	run --no-warm	ok
+1796775178	run --interp --no-warm	ok
+1796775178	run --no-warm	ok
+1796775277	show --all	ok

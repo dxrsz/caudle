@@ -1,0 +1,48 @@
+1796775095	put t1.tern	ok
+1796775096	run	ok
+1796775096	run	ok
+1796775096	run	ok
+1796775096	run	ok
+1796775096	run	ok
+1796775096	show main	ok
+1796775108	put prog.tern	ok
+1796775113	run	ok
+1796775113	run	ok
+1796775113	run	ok
+1796775113	run	ok
+1796775120	run	ok
+1796775120	run	ok
+1796775120	run	ok
+1796775121	run	ok
+1796775121	run	ok
+1796775121	run	ok
+1796775121	run	ok
+1796775121	run	ok
+1796775126	run	ok
+1796775126	rm nosuch	no definition named `nosuch`
+1796775126	put	error in fn `bad`: line 1: `<` cannot be applied to text and text
+1796775126	put	error in fn `main`: line 1: `x` is already defined here; choose another name
+1796775132	put	syntax error, line 1: expected `..`, found `{`
+1796775132	put	ok
+1796775132	rm probe	ok
+1796775132	ls	ok
+1796775166	check	ok
+1796775166	warm	ok
+1796775166	build -o /var/folders/3z/1q3kjvtn4lb2bs7x97d1sd540000gn/T/tmp.StZf2hP74U/prog	ok
+1796775166	run --interp --no-warm	ok
+1796775166	run --no-warm	ok
+1796775166	run --interp --no-warm	ok
+1796775166	run --no-warm	ok
+1796775166	run --interp --no-warm	ok
+1796775166	run --no-warm	ok
+1796775166	run --interp --no-warm	ok
+1796775166	run --no-warm	ok
+1796775166	run --interp --no-warm	ok
+1796775166	run --no-warm	ok
+1796775166	run --interp --no-warm	ok
+1796775166	run --no-warm	ok
+1796775166	run --interp --no-warm	ok
+1796775166	run --no-warm	ok
+1796775166	run --interp --no-warm	ok
+1796775166	run --no-warm	ok
+1796775277	show --all	ok

@@ -14,7 +14,7 @@
 //! * `lock`          an OS file lock: shared while reading, exclusive while writing
 //! * `journal`       a write in progress; see `commit`
 
-use crate::check::{check_item, is_builtin, Env};
+use crate::check::{check_item, Env};
 use crate::print::{stored, Pr};
 use crate::syntax::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -82,7 +82,7 @@ fn crash_point(name: &str) {
     }
 }
 
-fn def_path(dir: &Path, id: usize) -> PathBuf {
+pub fn def_path(dir: &Path, id: usize) -> PathBuf {
     dir.join("defs").join(format!("{id}.tn"))
 }
 
@@ -238,7 +238,7 @@ impl Db {
 
     fn own_hash(&self, id: usize) -> String {
         let namer = self.id_namer();
-        hash(&Pr { namer: &namer, py: false, doc: false }.item(&self.defs[&id].item))
+        hash(&Pr { namer: &namer, py: false, doc: false, sugar: false, user: &|_| false }.item(&self.defs[&id].item))
     }
 
     /// Reads the full stored text of the given definitions.
@@ -352,9 +352,6 @@ impl Db {
         let mut submitted: Vec<(usize, &'static str)> = Vec::new();
         let mut changed: Vec<String> = Vec::new();
         for item in items {
-            if is_builtin(&item.name) {
-                return Err(format!("`{}` is a built-in function; choose another name\nnothing was changed", item.name));
-            }
             if submitted.iter().any(|(id, _)| self.defs[id].item.name == item.name) {
                 return Err(format!("`{}` is defined twice in the input\nnothing was changed", item.name));
             }
@@ -407,7 +404,9 @@ impl Db {
                     } else {
                         ""
                     };
-                    errors.push(format!("error in {} `{}`{why}: {e}", d.item.kind_word(), d.item.name));
+                    for line in e.lines() {
+                        errors.push(format!("error in {} `{}`{why}: {line}", d.item.kind_word(), d.item.name));
+                    }
                 }
             }
         }
@@ -462,7 +461,7 @@ impl Db {
     /// stored definitions were rewritten.
     pub fn mv(&mut self, old: &str, new: &str) -> R<usize> {
         let id = self.get(old)?.id;
-        if self.names.contains_key(new) || is_builtin(new) || KEYWORDS.contains(&new) {
+        if self.names.contains_key(new) || KEYWORDS.contains(&new) {
             return Err(format!("the name `{new}` is taken"));
         }
         let ok = !new.is_empty()
@@ -496,7 +495,7 @@ impl Db {
     /// it unchanged.
     pub fn key(&self, id: usize, salt: &str) -> String {
         let namer = self.id_namer();
-        let pr = Pr { namer: &namer, py: false, doc: false };
+        let pr = Pr { namer: &namer, py: false, doc: false, sugar: false, user: &|_| false };
         let d = &self.defs[&id];
         let mut s = format!("{salt}\n{}\n", d.own);
         let mut deps: Vec<usize> = d.deps.iter().filter_map(|n| self.names.get(n).copied()).collect();
@@ -546,7 +545,11 @@ fn rename_expr(e: &mut Expr, old: &str, new: &str) {
             fields.iter_mut().for_each(|f| rename_expr(&mut f.1, old, new));
         }
         EK::ListLit(items) => items.iter_mut().for_each(|a| rename_expr(a, old, new)),
-        EK::Int(_) | EK::Bool(_) | EK::Str(..) | EK::Local(..) => {}
+        EK::MapLit(entries) => entries.iter_mut().for_each(|(k, v)| {
+            rename_expr(k, old, new);
+            rename_expr(v, old, new);
+        }),
+        EK::Int(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Local(..) => {}
     }
 }
 
@@ -575,6 +578,10 @@ fn rename_block(body: &mut [Stmt], old: &str, new: &str) {
             SK::For { lo, hi, body, .. } => {
                 rename_expr(lo, old, new);
                 rename_expr(hi, old, new);
+                rename_block(body, old, new);
+            }
+            SK::ForEach { list, body, .. } => {
+                rename_expr(list, old, new);
                 rename_block(body, old, new);
             }
             SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, old, new),

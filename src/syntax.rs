@@ -15,7 +15,11 @@ pub enum Ty {
     Text,
     Unit,
     List(Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
     Struct(String),
+    /// The type of a binding whose value failed to check; it only exists
+    /// while more errors are being collected.
+    Error,
 }
 
 impl std::fmt::Display for Ty {
@@ -26,6 +30,8 @@ impl std::fmt::Display for Ty {
             Ty::Text => write!(f, "text"),
             Ty::Unit => write!(f, "nothing"),
             Ty::List(t) => write!(f, "list[{t}]"),
+            Ty::Map(k, v) => write!(f, "map[{k}, {v}]"),
+            Ty::Error => write!(f, "?"),
             Ty::Struct(n) => write!(f, "{n}"),
         }
     }
@@ -66,6 +72,8 @@ pub struct Expr {
 pub enum EK {
     Int(i64),
     Bool(bool),
+    /// A byte written as a character, `'a'`. An int.
+    Char(u8),
     /// The cell caches the runtime text object the interpreter made for it.
     Str(String, Cell<i64>),
     Local(String, usize),
@@ -77,6 +85,7 @@ pub enum EK {
     Not(Box<Expr>),
     StructLit(String, Vec<(String, Expr, usize)>),
     ListLit(Vec<Expr>),
+    MapLit(Vec<(Expr, Expr)>),
 }
 
 pub struct Stmt {
@@ -90,6 +99,8 @@ pub enum SK {
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
     For { var: String, slot: usize, lo: Expr, hi: Expr, body: Vec<Stmt> },
+    /// `for x in xs`: visits positions 0, 1, ... while they exist.
+    ForEach { var: String, slot: usize, list: Expr, body: Vec<Stmt> },
     Return(Option<Expr>),
     Break,
     Continue,
@@ -131,12 +142,13 @@ impl Item {
 
 pub const KEYWORDS: &[&str] = &[
     "fn", "struct", "let", "var", "if", "else", "while", "for", "in", "return", "break",
-    "continue", "true", "false", "int", "bool", "text", "list",
+    "continue", "true", "false", "int", "bool", "text", "list", "map",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
     Int(i64),
+    Char(u8),
     Str(String),
     Ident(String),
     Sym(&'static str),
@@ -148,6 +160,7 @@ enum Tok {
 fn show(t: &Tok) -> String {
     match t {
         Tok::Int(n) => format!("`{n}`"),
+        Tok::Char(_) => "a character".into(),
         Tok::Str(_) => "a text literal".into(),
         Tok::Ident(s) => format!("`{s}`"),
         Tok::Sym(s) => format!("`{s}`"),
@@ -157,7 +170,7 @@ fn show(t: &Tok) -> String {
     }
 }
 
-const SYMS2: &[&str] = &["->", "..", "==", "!=", "<=", ">=", "&&", "||"];
+const SYMS2: &[&str] = &["->", "..", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%="];
 const SYMS1: &[&str] = &[
     "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!",
 ];
@@ -193,6 +206,24 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                 .parse::<i64>()
                 .map_err(|_| format!("line {line}: integer `{}` does not fit in 64 bits", &src[s..i]))?;
             out.push((Tok::Int(n), line));
+        } else if c == b'\'' {
+            let (v, len) = match (b.get(i + 1), b.get(i + 2), b.get(i + 3)) {
+                (Some(b'\\'), Some(x), Some(b'\'')) => {
+                    let v = match x {
+                        b'n' => b'\n',
+                        b't' => b'\t',
+                        b'\'' => b'\'',
+                        b'\\' => b'\\',
+                        b'0' => 0,
+                        _ => return Err(format!("line {line}: unknown escape in character (use \\n \\t \\' \\\\ \\0)")),
+                    };
+                    (v, 4)
+                }
+                (Some(&x), Some(b'\''), _) if x != b'\\' && x != b'\'' && x < 128 => (x, 3),
+                _ => return Err(format!("line {line}: a character is one ASCII byte in single quotes, like 'a'; text uses double quotes")),
+            };
+            out.push((Tok::Char(v), line));
+            i += len;
         } else if c == b'"' {
             i += 1;
             let mut s = Vec::new();
@@ -220,8 +251,10 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             i += 1;
             let s = String::from_utf8(s).map_err(|_| format!("line {line}: text literal is not valid UTF-8"))?;
             out.push((Tok::Str(s), line));
-        } else if c.is_ascii_alphabetic() || c == b'_' {
+        } else if c.is_ascii_alphabetic() || c == b'_' || (c == b'@' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic())) {
+            // `@name` always means the built-in, even if a definition has that name.
             let s = i;
+            i += 1;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                 i += 1;
             }
@@ -326,6 +359,14 @@ impl Parser {
                         self.expect("]")?;
                         Ty::List(Box::new(t))
                     }
+                    "map" => {
+                        self.expect("[")?;
+                        let k = self.ty()?;
+                        self.expect(",")?;
+                        let v = self.ty()?;
+                        self.expect("]")?;
+                        Ty::Map(Box::new(k), Box::new(v))
+                    }
                     _ => Ty::Struct(s),
                 })
             }
@@ -421,9 +462,12 @@ impl Parser {
                 }
                 self.p += 1;
                 let lo = self.expr()?;
-                self.expect("..")?;
-                let hi = self.expr()?;
-                SK::For { var, slot: 0, lo, hi, body: self.block()? }
+                if self.eat("..") {
+                    let hi = self.expr()?;
+                    SK::For { var, slot: 0, lo, hi, body: self.block()? }
+                } else {
+                    SK::ForEach { var, slot: 0, list: lo, body: self.block()? }
+                }
             }
             "return" => {
                 self.p += 1;
@@ -442,8 +486,28 @@ impl Parser {
                 SK::Continue
             }
             _ => {
+                let start = self.p;
                 let e = self.expr()?;
-                if self.eat("=") {
+                let compound = match self.peek() {
+                    Tok::Sym("+=") => Some(Op::Add),
+                    Tok::Sym("-=") => Some(Op::Sub),
+                    Tok::Sym("*=") => Some(Op::Mul),
+                    Tok::Sym("/=") => Some(Op::Div),
+                    Tok::Sym("%=") => Some(Op::Mod),
+                    _ => None,
+                };
+                if let Some(op) = compound {
+                    if !matches!(e.kind, EK::Local(..) | EK::Index(..) | EK::Field(..)) {
+                        return Err(format!("line {line}: only a variable, `list[i]` or `value.field` can be assigned to"));
+                    }
+                    // `a += b` is stored as `a = a + b`: read the target a second time.
+                    let after = self.p + 1;
+                    self.p = start;
+                    let again = self.expr()?;
+                    self.p = after;
+                    let rhs = self.expr()?;
+                    SK::Assign(e, ex(EK::Bin(op, Box::new(again), Box::new(rhs)), line))
+                } else if self.eat("=") {
                     if !matches!(e.kind, EK::Local(..) | EK::Index(..) | EK::Field(..)) {
                         return Err(format!("line {line}: only a variable, `list[i]` or `value.field` can be assigned to"));
                     }
@@ -546,9 +610,31 @@ impl Parser {
                 self.p += 1;
                 Ok(ex(EK::Int(n), line))
             }
+            Tok::Char(c) => {
+                self.p += 1;
+                Ok(ex(EK::Char(c), line))
+            }
             Tok::Str(s) => {
                 self.p += 1;
                 Ok(ex(EK::Str(s, Cell::new(0)), line))
+            }
+            Tok::Sym("{") => {
+                self.p += 1;
+                let mut entries = Vec::new();
+                loop {
+                    self.skip_nl();
+                    if self.eat("}") {
+                        break;
+                    }
+                    let k = self.expr()?;
+                    self.expect(":")?;
+                    entries.push((k, self.expr()?));
+                    self.skip_nl();
+                    if !self.eat(",") && !self.is_sym("}") {
+                        return self.err("`,` or `}`");
+                    }
+                }
+                Ok(ex(EK::MapLit(entries), line))
             }
             Tok::Ident(s) if s == "true" || s == "false" => {
                 self.p += 1;

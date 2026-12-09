@@ -9,12 +9,19 @@ use crate::syntax::*;
 use std::ffi::c_void;
 
 pub struct Machine<'a> {
-    /// Resolved functions by id; `None` for ids that are compiled or unused.
-    pub fns: Vec<Option<&'a FnDef>>,
+    /// Resolved functions by id, each with the line its `fn` is on; `None`
+    /// for ids that are compiled or unused.
+    pub fns: Vec<Option<(&'a FnDef, u32)>>,
+    /// The runtime's record of where execution is: `id << 24 | line`, with
+    /// lines counted from the `fn` line.
+    pub at: *mut i64,
     /// Compiled entry points by id; null when the definition is interpreted.
     pub native: Vec<*mut c_void>,
     /// Runtime functions in `check::RT` order.
     pub rt: Vec<*mut c_void>,
+    pub push: usize,
+    pub list_len: usize,
+    pub map_set: usize,
 }
 
 enum Flow {
@@ -56,10 +63,10 @@ impl<'a> Machine<'a> {
         if !native.is_null() {
             return unsafe { call_ptr(native, args) };
         }
-        let f = self.fns[id].expect("definition is neither compiled nor resolved");
+        let (f, base) = self.fns[id].expect("definition is neither compiled nor resolved");
         let mut frame = vec![0i64; f.nlocals.max(args.len())];
         frame[..args.len()].copy_from_slice(args);
-        match self.exec(&f.body, &mut frame) {
+        match self.exec(&f.body, &mut frame, ((id as i64) << 24) - base as i64) {
             Flow::Ret(v) => v,
             _ => 0,
         }
@@ -70,8 +77,9 @@ impl<'a> Machine<'a> {
         unsafe { call_ptr(self.rt[i], args) }
     }
 
-    fn exec(&self, body: &[Stmt], f: &mut [i64]) -> Flow {
+    fn exec(&self, body: &[Stmt], f: &mut [i64], tag: i64) -> Flow {
         for s in body {
+            unsafe { *self.at = tag + s.line as i64 };
             match &s.kind {
                 SK::Let { init, slot, .. } => f[*slot] = self.eval(init, f),
                 SK::Assign(target, value) => match &target.kind {
@@ -91,14 +99,14 @@ impl<'a> Machine<'a> {
                 },
                 SK::If(c, t, e) => {
                     let branch = if self.eval(c, f) != 0 { t } else { e };
-                    match self.exec(branch, f) {
+                    match self.exec(branch, f, tag) {
                         Flow::Next => {}
                         other => return other,
                     }
                 }
                 SK::While(c, body) => {
                     while self.eval(c, f) != 0 {
-                        match self.exec(body, f) {
+                        match self.exec(body, f, tag) {
                             Flow::Break => break,
                             Flow::Ret(v) => return Flow::Ret(v),
                             _ => {}
@@ -110,7 +118,20 @@ impl<'a> Machine<'a> {
                     let hi = self.eval(hi, f);
                     while i < hi {
                         f[*slot] = i;
-                        match self.exec(body, f) {
+                        match self.exec(body, f, tag) {
+                            Flow::Break => break,
+                            Flow::Ret(v) => return Flow::Ret(v),
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
+                SK::ForEach { slot, list, body, .. } => {
+                    let l = self.eval(list, f);
+                    let mut i = 0;
+                    while i < self.rt(self.list_len, &[l]) {
+                        f[*slot] = self.rt(RT_LIST_GET, &[l, i]);
+                        match self.exec(body, f, tag) {
                             Flow::Break => break,
                             Flow::Ret(v) => return Flow::Ret(v),
                             _ => {}
@@ -132,6 +153,7 @@ impl<'a> Machine<'a> {
     fn eval(&self, e: &Expr, f: &mut [i64]) -> i64 {
         match &e.kind {
             EK::Int(n) => *n,
+            EK::Char(c) => *c as i64,
             EK::Bool(b) => *b as i64,
             EK::Str(s, cache) => {
                 let mut v = cache.get();
@@ -148,7 +170,12 @@ impl<'a> Machine<'a> {
                     a[i] = self.eval(x, f);
                 }
                 match callee {
-                    Callee::Fn(id) => self.call(*id, &a[..args.len()]),
+                    Callee::Fn(id) => {
+                        let here = unsafe { *self.at };
+                        let v = self.call(*id, &a[..args.len()]);
+                        unsafe { *self.at = here };
+                        v
+                    }
                     Callee::Rt(i) => self.rt(*i, &a[..args.len()]),
                     Callee::Unresolved => unreachable!(),
                 }
@@ -206,18 +233,21 @@ impl<'a> Machine<'a> {
             EK::ListLit(items) => {
                 let vals: Vec<i64> = items.iter().map(|x| self.eval(x, f)).collect();
                 let l = self.rt(RT_LIST_NEW, &[vals.len() as i64]);
-                let push = rt_push();
                 for v in vals {
-                    self.rt(push, &[l, v]);
+                    self.rt(self.push, &[l, v]);
                 }
                 l
             }
+            EK::MapLit(entries) => {
+                let text = matches!(&e.ty, Ty::Map(k, _) if **k == Ty::Text) as i64;
+                let m = self.rt(RT_MAP_NEW, &[text]);
+                for (k, v) in entries {
+                    let k = self.eval(k, f);
+                    let v = self.eval(v, f);
+                    self.rt(self.map_set, &[m, k, v]);
+                }
+                m
+            }
         }
     }
-}
-
-fn rt_push() -> usize {
-    use std::sync::OnceLock;
-    static ID: OnceLock<usize> = OnceLock::new();
-    *ID.get_or_init(|| rt_id("push"))
 }
