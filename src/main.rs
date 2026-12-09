@@ -6,6 +6,7 @@ mod native;
 mod print;
 mod rust;
 mod syntax;
+mod wasm;
 
 use db::Db;
 use std::collections::HashMap;
@@ -43,6 +44,9 @@ run
                       --mix 0|1 interprets every other function, for testing
   warm                compile every function that is not current
   build -o FILE       optimised standalone executable
+  build --wasm DIR NAME...
+                      the named functions for the browser: a WebAssembly
+                      object and Rust bindings, for a wasm32 Rust crate to use
   status              how many functions have current compiled code
 ";
 
@@ -269,7 +273,8 @@ fn build(db: &mut Db, out: &Path) -> R<()> {
         extra.extend(rust::link_args(db, &glue));
         rust_fns = glue.fns;
     }
-    std::fs::write(&src, cgen::release_unit(db, main, native::RUNTIME, &rust_fns)).map_err(|e| format!("{}: {e}", src.display()))?;
+    let unit = cgen::release_unit(db, Some(main), native::RUNTIME, &rust_fns, None, false);
+    std::fs::write(&src, unit).map_err(|e| format!("{}: {e}", src.display()))?;
     native::executable(&src, out, &extra)?;
     println!("built {} from {} definitions in {} ms", out.display(), ids.len(), start.elapsed().as_millis());
     Ok(())
@@ -403,6 +408,10 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             // --mix 0|1 (for testing): interpret every function with that id parity.
             let mix = rest.iter().position(|a| a == "--mix").and_then(|i| rest.get(i + 1)).and_then(|v| v.parse().ok());
             run(db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix)?
+        }
+        "build" if rest.first().map(|s| s.as_str()) == Some("--wasm") => {
+            let Some(dir) = rest.get(1) else { return Err("usage: tern build --wasm DIR NAME...".into()) };
+            println!("{}", wasm::build(db, Path::new(dir), &rest[2..])?);
         }
         "build" => {
             let [flag, out] = rest else { return Err("usage: tern build -o FILE".into()) };

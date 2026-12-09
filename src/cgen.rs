@@ -427,12 +427,14 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
 }
 
 /// The whole program as one C file. Every function must be resolved.
-pub fn release_unit(db: &Db, main: usize, runtime: &str, rust: &[usize]) -> String {
-    let mut c = format!("#define TR_STATIC\n{}{runtime}\n", if rust.is_empty() { "" } else { "#define TR_EXTERN\n" });
+/// `only` limits the functions included (a browser build takes just what it
+/// needs); `visible` makes the runtime's functions linkable from outside.
+pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize], only: Option<&BTreeSet<usize>>, visible: bool) -> String {
+    let mut c = format!("#define TR_STATIC\n{}{runtime}\n", if rust.is_empty() && !visible { "" } else { "#define TR_EXTERN\n" });
     for id in rust {
         c.push_str(&format!("extern int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
     }
-    let ids = db.fn_ids();
+    let ids: Vec<usize> = db.fn_ids().into_iter().filter(|id| only.map_or(true, |o| o.contains(id))).collect();
     for id in &ids {
         c.push_str(&format!("static int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
     }
@@ -451,6 +453,8 @@ pub fn release_unit(db: &Db, main: usize, runtime: &str, rust: &[usize]) -> Stri
     let entries: Vec<String> =
         (0..size).map(|i| if callable.contains(&i) { format!("(void *)tn_f{i}") } else { "0".into() }).collect();
     c.push_str(&format!("void *tr_fn_table[] = {{ {} }};\n", entries.join(", ")));
-    c.push_str(&format!("int main(void) {{\n  tn_f{main}();\n  return 0;\n}}\n"));
+    if let Some(main) = main {
+        c.push_str(&format!("int main(void) {{\n  tn_f{main}();\n  return 0;\n}}\n"));
+    }
     c
 }

@@ -1,0 +1,11 @@
+("APPLE FIG PEAR", 16)
+Ok(3.5)
+Err("cannot divide 7 by zero")
+265252859812191058636308480000000
+["6.25", "2.5", "97.65625", "6", "true", "1.5", "00006"]
+[(0, "a"), (1, "b"), (4, "c")]
+said hi
+5.0
+1300000
+memory pages under 64: true
+a fault stops the call: true

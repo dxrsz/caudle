@@ -1,0 +1,44 @@
+struct Acc { total: int, words: list[text] }
+
+// Upper-cases each word and counts bytes; exercises structs, lists, maps and text.
+fn shout(words: list[text]) -> (text, int) {
+  let acc = Acc { total: 0, words: [] }
+  let seen: map[text, int] = {}
+  for w in words {
+    acc.total += len(w)
+    seen[w] = get(seen, w, 0) + 1
+    if seen[w] == 1 { push(acc.words, upper(w)) }
+  }
+  sort(acc.words)
+  return (join(acc.words, " "), acc.total)
+}
+
+fn checked_ratio(a: int, b: int) -> result[float] {
+  if b == 0 { return err("cannot divide " + str(a) + " by zero") }
+  return ok(float(a) / float(b))
+}
+
+fn factorial_text(n: int) -> text {
+  var f = big(1)
+  for i in 2..n + 1 { f = f * i }
+  return str(f)
+}
+
+fn describe(x: float, flag: bool) -> list[text] {
+  return [str(x), str(sqrt(x)), str(pow(x, 2.5)), str(round(x)), str(flag), str(7.5 % 2.0), pad_left(str(int(x)), 5, "0")]
+}
+
+fn pairs(n: int) -> list[(int, text)] {
+  let out: list[(int, text)] = []
+  for i in 0..n { push(out, (i * i, chr('a' + i))) }
+  return out
+}
+
+fn boom(xs: list[int]) -> int {
+  return xs[5]
+}
+
+fn say(t: text) {
+  print("said " + t)
+  print(parse_float("2.5") * 2)
+}
