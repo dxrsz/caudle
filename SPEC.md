@@ -13,7 +13,7 @@ directory is `$TERN_DB`, or `./tern.db`.
 | Command | Effect |
 |---|---|
 | `tern index [SCOPE]` | The scopes as a tree, each definition as its one-line signature. The way to see what a program contains. A database of more than 300 definitions shows its scopes with counts; `tern index SCOPE` lists one, `--depth N` limits nesting, `--all` lists everything. |
-| `tern find ...` | Definitions by `--name PATTERN` (`*` matches anything), `--sig TEXT` (text in the signature, such as a type's name), `--text TEXT` (text in the body, with the lines), `--uses NAME` (direct users) or `--reaches NAME` (uses it through any chain of calls). `--in SCOPE` limits the search. Options combine. |
+| `tern find ...` | Definitions by `--name PATTERN` (`*` matches anything), `--sig TEXT` (text in the signature, such as a type's name), `--text TEXT` (text in the body, with the lines), `--uses NAME` (direct users) or `--reaches NAME` (uses it through any chain of calls). `--makes STRUCT` lists where a struct is constructed. `--in SCOPE` limits the search. Options combine. `--text` searches bodies, not the comment above a definition or its first line. |
 | `tern ls [TEXT]` | One-line signatures of all definitions (or those whose name contains TEXT). |
 | `tern show NAME...` | The text of definitions, ready to edit and `put` back. A scope's name (`money` or `money::`) shows everything in it; `--all` shows everything. |
 | `tern put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). |
@@ -21,8 +21,9 @@ directory is `$TERN_DB`, or `./tern.db`.
 | `tern mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `tern mv NAME... SCOPE::` moves several into a scope, keeping their names; `tern mv OLD:: NEW::` moves a whole scope. |
 | `tern add-param 'NAME: TYPE' FN...` | Give functions a new last parameter and make every caller supply it, through as many levels of callers as it takes. See "Changing many definitions at once". |
 | `tern add-field STRUCT 'NAME: TYPE' --default EXPR` | Give a struct a new last field and set it to the default everywhere one is made (`Struct { ... }`), as one checked write. `--dry-run` to look first. |
+| `tern rm-param FN NAME` | Take a parameter away from a function and its argument away from every call. Refused while the function still uses it. `--dry-run` to look first. |
 | `tern replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. |
-| `tern test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test; `--list` says where each stands. |
+| `tern test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test; `--list` says where each stands; `--uncovered [SCOPE]` lists the functions no passing test called when it last ran. |
 | `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
 | `tern run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
 
@@ -81,7 +82,11 @@ fn main() {
   its place in calls. Write `@name(...)` to call the built-in regardless. This
   includes the stored names listed at the end, such as `sort_ints`; `tern ls`
   marks every definition that does this.
-- Comments inside a function body are accepted but not stored.
+- Comments are kept: the block above a definition, and comments inside a
+  body. A comment at the end of a line of code is moved to the line above
+  it. (Comments inside a struct, an enum, a `match` between its arms, or a
+  list written over several lines are not kept.)
+- A write notes any variable that is set but never used.
 
 ### Tests
 
@@ -565,6 +570,7 @@ Text (positions count bytes, from 0):
 | `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. A text of only separators gives an empty list. |
 | `words(t)` | The longest runs of ASCII letters: `words("Don't stop9now")` is `["Don", "t", "stop", "now"]`. |
 | `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)`, `shift_left(a, n)`, `shift_right(a, n)` | Bit operations on ints (there are no `&`, `^`, `<<` operators). `shift_right` keeps the sign. |
+| `trim_left(t)`, `trim_right(t)` | `t` without blanks at the start, or at the end. |
 | `pad_right(t, width, fill)` | The same, with the fill added on the right. |
 | `read_all()` | Everything on standard input as one text, byte for byte: nothing removed, nothing split. Use it instead of `input()` when line ends or a missing last line break matter. |
 | `pad_left(t, width, fill)` | `t` with the one-byte text `fill` added on the left until it is `width` bytes long: `pad_left(str(7), 3, "0")` is `"007"`. Longer text is returned unchanged. |

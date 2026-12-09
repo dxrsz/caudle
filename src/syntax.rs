@@ -153,6 +153,9 @@ pub enum SK {
     Expr(Expr),
     /// `expect condition`, in a test: the test fails here if it is false.
     Expect(Expr),
+    /// A comment on a line of its own inside a body. Kept, because the
+    /// reason for a line is often worth more than the line.
+    Comment(String),
     /// `with name = value { ... }`: the context has that value for
     /// everything the body does and calls, and its old value afterwards.
     With { name: String, id: usize, value: Expr, body: Vec<Stmt> },
@@ -820,11 +823,26 @@ impl Parser {
         self.expect("{")?;
         let mut out = Vec::new();
         loop {
-            self.skip();
+            while matches!(self.peek(), Tok::Nl) || self.is_sym(";") {
+                self.p += 1;
+            }
+            if let Tok::Comment(c) = self.peek().clone() {
+                out.push(Stmt { kind: SK::Comment(c), line: self.line() });
+                self.p += 1;
+                continue;
+            }
             if self.eat("}") {
                 return Ok(out);
             }
-            out.push(self.stmt()?);
+            let st = self.stmt()?;
+            // A comment after a statement on its line is kept on the line above it.
+            if let Tok::Comment(c) = self.peek().clone() {
+                if self.p > 0 && self.toks[self.p].1 == self.toks[self.p - 1].1 {
+                    out.push(Stmt { kind: SK::Comment(c), line: st.line });
+                    self.p += 1;
+                }
+            }
+            out.push(st);
             if !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym(";") && !self.is_sym("}") {
                 return self.err("the end of the statement");
             }

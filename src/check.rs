@@ -120,6 +120,8 @@ pub const RT: &[(&str, usize)] = &[
     ("is_ok", 1),
     ("pad_right", 3),
     ("read_all", 0),
+    ("trim_left", 1),
+    ("trim_right", 1),
     ("bit_and", 2),
     ("bit_or", 2),
     ("bit_xor", 2),
@@ -200,6 +202,10 @@ struct Ck<'a> {
     in_test: bool,
     /// Errors found beyond the ones listed.
     dropped: usize,
+    /// Variables made with `let` or `var`: slot, name, line. And the slots
+    /// that something has read or assigned.
+    lets: Vec<(usize, String, u32)>,
+    used: std::cell::RefCell<std::collections::HashSet<usize>>,
     errors: Vec<String>,
     /// Set when the statement being checked reads a binding whose own
     /// definition failed; errors in such a statement are consequences, not news.
@@ -207,6 +213,10 @@ struct Ck<'a> {
 }
 
 const MAX_ERRORS: usize = 6;
+
+/// Things noticed while checking that are not errors: the definition's
+/// name, and the remark. Whoever asked for the check takes them.
+pub static NOTES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
 impl Env {
     /// Records what one definition offers to the others.
@@ -247,7 +257,7 @@ fn e<T>(line: u32, msg: String) -> R<T> {
 }
 
 fn returns(body: &[Stmt]) -> bool {
-    match body.last().map(|s| &s.kind) {
+    match body.iter().rev().find(|s| !matches!(s.kind, SK::Comment(_))).map(|s| &s.kind) {
         Some(SK::Return(_)) => true,
         Some(SK::If(_, t, f)) => returns(t) && returns(f),
         // A `match` without `else` covers every variant (the checker insists).
@@ -272,6 +282,8 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         loops: 0,
         in_test: false,
         dropped: 0,
+        lets: Vec::new(),
+        used: std::cell::RefCell::new(std::collections::HashSet::new()),
         errors: Vec::new(),
         touched: std::cell::Cell::new(false),
     };
@@ -321,6 +333,14 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 return Err(ck.errors.join("\n"));
             }
             f.nlocals = ck.n;
+            // Not an error, but nearly always a mistake or a leftover.
+            let used = ck.used.borrow();
+            let mut notes = NOTES.lock().unwrap();
+            for (slot, name, at) in &ck.lets {
+                if !used.contains(slot) {
+                    notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
+                }
+            }
         }
         ItemKind::Test(f) => {
             if upper {
@@ -342,6 +362,14 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 return Err(ck.errors.join("\n"));
             }
             f.nlocals = ck.n;
+            // Not an error, but nearly always a mistake or a leftover.
+            let used = ck.used.borrow();
+            let mut notes = NOTES.lock().unwrap();
+            for (slot, name, at) in &ck.lets {
+                if !used.contains(slot) {
+                    notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
+                }
+            }
         }
         ItemKind::RustFn { params, ret, .. } => {
             if upper {
@@ -469,6 +497,9 @@ impl<'a> Ck<'a> {
 
     fn lookup(&self, name: &str) -> Option<&(String, usize, Ty, bool)> {
         let v = self.scopes.iter().flatten().find(|v| v.0 == name);
+        if let Some(v) = v {
+            self.used.borrow_mut().insert(v.1);
+        }
         if matches!(v, Some((_, _, Ty::Error, _))) {
             self.touched.set(true);
         }
@@ -555,6 +586,9 @@ impl<'a> Ck<'a> {
                     *ty = Some(inferred);
                 }
                 *slot = self.declare(name, init.ty.clone(), *mutable, line)?;
+                if name != "_" && !name.starts_with('_') {
+                    self.lets.push((*slot, name.clone(), line));
+                }
             }
             SK::Assign(target, value) => {
                 // `m[k] = v` on a map is stored as the call `map_set(m, k, v)`.
@@ -595,6 +629,7 @@ impl<'a> Ck<'a> {
                 self.block(t)?;
                 self.block(f)?;
             }
+            SK::Comment(_) => {}
             SK::Expect(c) => {
                 if !self.in_test {
                     return e(line, "`expect` belongs in a test (`test name { ... }`); in a function, use `if` and `fault`".into());
@@ -1268,6 +1303,8 @@ impl<'a> Ck<'a> {
             ("is_alpha", [Int]) => ("is_alpha", Bool),
             ("is_space", [Int]) => ("is_space", Bool),
             ("trim", [Text]) => ("trim", Text),
+            ("trim_left", [Text]) => ("trim_left", Text),
+            ("trim_right", [Text]) => ("trim_right", Text),
             ("join", [List(t), Text]) if **t == Text => ("join", Text),
             ("find", [Text, Text]) => ("find", Int),
             ("lower", [Text]) => ("lower", Text),

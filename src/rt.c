@@ -781,6 +781,20 @@ API int64_t tr_trim(int64_t tw) {
   return tr_text_new((int64_t)(t->d + a), b - a);
 }
 
+API int64_t tr_trim_left(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  int64_t a = 0;
+  while (a < t->len && tr_blank(t->d[a])) a++;
+  return tr_text_new((int64_t)(t->d + a), t->len - a);
+}
+
+API int64_t tr_trim_right(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  int64_t b = t->len;
+  while (b > 0 && tr_blank(t->d[b - 1])) b--;
+  return tr_text_new((int64_t)t->d, b);
+}
+
 API int64_t tr_join(int64_t lw, int64_t sw) {
   tr_list *l = (tr_list *)lw;
   tr_text *s = (tr_text *)sw;

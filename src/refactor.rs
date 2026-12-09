@@ -115,7 +115,7 @@ fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 each_expr(body, f);
             }
             SK::Return(Some(v)) | SK::Expr(v) => walk(v, f),
-            SK::Return(None) | SK::Break | SK::Continue => {}
+            SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
         }
     }
 }
@@ -438,4 +438,87 @@ pub fn makes(item: &Item, target: &str) -> usize {
         }
     });
     n
+}
+
+/// Takes a parameter away from a function and its argument away from every
+/// call. Refused if the function still uses it, if the function is passed
+/// as a value, or if an argument that would go is itself a call (removing
+/// it would stop that call happening). Returns the text to `put` and how
+/// many calls change.
+pub fn rm_param(db: &mut Db, target: &str, name: &str) -> R<(String, usize)> {
+    let id = db.get(target)?.id;
+    let users = db.dependents(target);
+    db.load(&[id])?;
+    db.load(&users)?;
+    let mut item = db.defs[&id].item.clone();
+    let ItemKind::Fn(f) = &mut item.kind else { return Err(format!("`{target}` is not a function written in Tern")) };
+    let Some(at) = f.params.iter().position(|p| p.name == name) else {
+        return Err(format!("`{target}` has no parameter called `{name}`"));
+    };
+    // Passing it straight on to itself is not a use: those arguments go too.
+    let (mut uses, mut passed_on) = (0, 0);
+    let mut probe = f.body.clone();
+    each_expr(&mut probe, &mut |e| match &e.kind {
+        EK::Local(n, _) if n == name => uses += 1,
+        EK::Call(n, args, _) if n == target => {
+            if matches!(args.get(at).map(|a| &a.kind), Some(EK::Local(m, _)) if m == name) {
+                passed_on += 1;
+            }
+        }
+        _ => {}
+    });
+    if uses > passed_on {
+        return Err(format!("`{target}` still uses `{name}`; change its body first\nnothing was changed"));
+    }
+    f.params.remove(at);
+    let all: HashSet<String> = db.names.keys().cloned().collect();
+    let mut changed: BTreeSet<usize> = users.iter().copied().collect();
+    changed.insert(id);
+    let mut text = String::new();
+    let mut calls = 0;
+    let mut problems = Vec::new();
+    for u in changed {
+        let mut it = if u == id { item.clone() } else { db.defs[&u].item.clone() };
+        let uname = it.name.clone();
+        let locals = locals_of(&it);
+        let (ItemKind::Fn(g) | ItemKind::Test(g)) = &mut it.kind else { continue };
+        if locals.iter().any(|l| l == target) {
+            continue;
+        }
+        let mut here = 0;
+        each_expr(&mut g.body, &mut |e| match &mut e.kind {
+            EK::Call(n, args, _) if n == target && args.len() > at => {
+                let gone = args.remove(at);
+                let mut holder = vec![Stmt { kind: SK::Expr(gone), line: 0 }];
+                let mut has_call = false;
+                each_expr(&mut holder, &mut |k| {
+                    if matches!(k.kind, EK::Call(..)) {
+                        has_call = true;
+                    }
+                });
+                if has_call {
+                    problems.push(format!("in `{uname}`, the argument that would go is a call, which would then not happen; change that call by hand first"));
+                }
+                here += 1;
+            }
+            EK::Local(n, _) | EK::FnRef(n, _) if n == target => {
+                problems.push(format!("`{uname}` uses `{target}` as a value (passes it to something); its type would change"));
+            }
+            _ => {}
+        });
+        if here > 0 || u == id {
+            calls += here;
+            let it = relative(&all, &it);
+            let scope = scope_of(&it.name).to_string();
+            let user = |n: &str| db.lookup(&scope, n).is_some();
+            text.push_str(&Pr { user: &user, ..short() }.item(&it));
+            text.push('\n');
+        }
+    }
+    if !problems.is_empty() {
+        problems.sort();
+        problems.dedup();
+        return Err(format!("{}\nnothing was changed", problems.join("\n")));
+    }
+    Ok((text, calls))
 }

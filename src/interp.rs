@@ -404,6 +404,7 @@ impl<'a> Machine<'a> {
                     stop!(self);
                     return Flow::Ret(v);
                 }
+                SK::Comment(_) => {}
                 SK::Break => return Flow::Break,
                 SK::Continue => return Flow::Continue,
                 // `m[k] = f()?` is stored as `map_set(m, k, f()?)`.

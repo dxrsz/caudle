@@ -17,7 +17,7 @@ write
                       checked first, applied only if the whole database still checks
   rm NAME...          remove definitions nothing else uses (`SCOPE::` for all in a scope)
   mv OLD NEW          rename a definition and every reference to it; the new
-                      name may be in another scope
+                      name may be in another scope (--dry-run lists who uses it)
   mv NAME... SCOPE::  move definitions into a scope, keeping their names
   mv OLD:: NEW::      move a whole scope (`::` alone is the top level)
   add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]
@@ -26,6 +26,9 @@ write
                       one with a parameter of that name passes it on, and any
                       other gains the parameter too, and so on up through its
                       callers. `main` passes the default. One checked write.
+  rm-param FN NAME [--dry-run]
+                      take a parameter away from a function and its argument
+                      away from every call; refused while the function uses it
   add-field STRUCT 'NAME: TYPE' [--default EXPR] [--dry-run]
                       give a struct a new last field, and set it to the
                       default everywhere one is made. One checked write.
@@ -69,6 +72,8 @@ run
                       loads it and picks up changes (--remove FILE; no
                       arguments lists them)
   test --list         every test: pass, FAIL or pending
+  test --uncovered [SCOPE]
+                      the functions no passing test called when it last ran
   test [NAME|SCOPE...] [--all]
                       run the tests whose results could have changed since
                       they last ran (every write does this too, for up to a
@@ -669,16 +674,41 @@ fn index(db: &mut Db, rest: &[String]) -> R<()> {
         None => None,
     };
     let mut skip = false;
-    let scope = rest
+    let mut scopes: Vec<String> = rest
         .iter()
         .filter(|a| {
             let flag = a.starts_with("--") || skip;
             skip = *a == "--depth";
             !flag
         })
-        .next()
         .map(|s| s.trim_end_matches("::").to_string())
-        .unwrap_or_default();
+        .collect();
+    if scopes.is_empty() {
+        scopes.push(String::new());
+    }
+    // Functions that only tests call: helpers for them, not the program.
+    let reach = |db: &Db, roots: Vec<usize>| {
+        let mut all = std::collections::BTreeSet::new();
+        for r in roots {
+            all.extend(tests::closure(db, r));
+        }
+        all
+    };
+    let from_main = reach(db, db.names.get("main").copied().into_iter().collect());
+    let from_tests = reach(db, db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Test(_))).map(|d| d.id).collect());
+    let has_main = db.names.contains_key("main");
+    let only_tests: std::collections::BTreeSet<usize> = from_tests.iter().copied().filter(|id| has_main && !from_main.contains(id)).collect();
+    for (i, scope) in scopes.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        index_one(db, scope, all, depth, &only_tests)?;
+    }
+    Ok(())
+}
+
+fn index_one(db: &mut Db, scope: &str, all: bool, depth: Option<usize>, only_tests: &std::collections::BTreeSet<usize>) -> R<()> {
+    let scope = scope.to_string();
     let names = db.in_scope(&scope);
     if names.is_empty() {
         return Err(if scope.is_empty() { "the database is empty".into() } else { format!("no scope named `{scope}`") });
@@ -692,7 +722,7 @@ fn index(db: &mut Db, rest: &[String]) -> R<()> {
         println!("{scope}::    ({} definitions)", names.len());
     }
     let mut out = String::new();
-    index_scope(db, &scope, base, depth, outline, &mut out);
+    index_scope(db, &scope, base, depth, outline, only_tests, &mut out);
     print!("{out}");
     if outline {
         println!("\n{} definitions: showing scopes only. `tern index SCOPE` lists one; `tern index --all` lists everything.", names.len());
@@ -700,7 +730,7 @@ fn index(db: &mut Db, rest: &[String]) -> R<()> {
     Ok(())
 }
 
-fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline: bool, out: &mut String) {
+fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline: bool, only_tests: &std::collections::BTreeSet<usize>, out: &mut String) {
     let level = if scope.is_empty() { 0 } else { scope.split("::").count() };
     let pad = "  ".repeat(level - base + if base > 0 { 1 } else { 0 });
     let inside = db.in_scope(scope);
@@ -739,14 +769,22 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
             let own = item.name.clone();
             let namer = |x: &str| if x == own { syntax::leaf(x).to_string() } else { x.to_string() };
             let pr = print::Pr { namer: &namer, ..print::short() };
-            let doc = match db.defs[&id].item.doc.first() {
+            let mut doc = match db.defs[&id].item.doc.first() {
                 Some(d) => format!("    // {}", d.trim()),
                 None => String::new(),
             };
-            out.push_str(&format!("{pad}{}{doc}\n", pr.sig(&item)));
+            if only_tests.contains(&id) && matches!(db.defs[&id].item.kind, ItemKind::Fn(_)) {
+                doc.push_str("    (only tests use this)");
+            }
+            out.push_str(&format!("{pad}{}{doc}\n", clip(&pr.sig(&item))));
         }
     }
-    if outline && scopes.len() > 12 {
+    // A long run of small scopes with nothing inside them but definitions.
+    let small = |c: &String| {
+        let inside = db.in_scope(c);
+        inside.len() <= 12 && inside.iter().all(|n| syntax::scope_of(n) == c)
+    };
+    if outline && scopes.len() > 12 && scopes.iter().all(small) {
         // Many scopes side by side: one line for the lot.
         let total: usize = scopes.iter().map(|c| db.in_scope(c).len()).sum();
         out.push_str(&format!(
@@ -762,7 +800,7 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
         out.push_str(&format!("{pad}{}::    ({n} definition{})\n", syntax::leaf(&child), if n == 1 { "" } else { "s" }));
         let deeper = depth.map_or(true, |d| level + 1 - base < d);
         if deeper {
-            index_scope(db, &child, base, depth, outline, out);
+            index_scope(db, &child, base, depth, outline, only_tests, out);
         }
     }
 }
@@ -882,11 +920,16 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         lines += gone.len().max(come.len());
         if sample.len() < 5 {
             let mut s = format!("  {}:", item.name);
+            // For a long line, the stretch where the two differ.
+            let from = match (gone.first(), come.first()) {
+                (Some(a), Some(b)) => a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count().saturating_sub(50),
+                _ => 0,
+            };
             for l in gone.iter().take(6) {
-                s.push_str(&format!("\n    - {}", clip(l.trim())));
+                s.push_str(&format!("\n    - {}", clip_from(l, from)));
             }
             for l in come.iter().take(6) {
-                s.push_str(&format!("\n    + {}", clip(l.trim())));
+                s.push_str(&format!("\n    + {}", clip_from(l, from)));
             }
             if gone.len() > 6 || come.len() > 6 {
                 s.push_str("\n    ...");
@@ -933,6 +976,16 @@ fn clip(line: &str) -> String {
     }
     let cut: String = line.chars().take(150).collect();
     format!("{cut} ... ({} characters)", line.chars().count())
+}
+
+/// A long line from where it starts to matter.
+fn clip_from(line: &str, from: usize) -> String {
+    let n = line.chars().count();
+    if n <= 160 {
+        return line.trim().to_string();
+    }
+    let part: String = line.chars().skip(from).take(150).collect();
+    format!("{}{}{} ({n} characters)", if from > 0 { "... " } else { "" }, part.trim(), if from + 150 < n { " ..." } else { "" })
 }
 
 /// `tern find`: definitions by name, signature, body text or what they use.
@@ -1006,15 +1059,14 @@ fn find(db: &mut Db, rest: &[String]) -> R<()> {
             let scope = syntax::scope_of(&item.name).to_string();
             let user = |n: &str| db.lookup(&scope, n).is_some();
             let shown = print::Pr { user: &user, ..print::short() }.item(&item);
-            let hits: Vec<(usize, &str)> = shown.lines().enumerate().filter(|(_, l)| l.contains(want.as_str())).collect();
+            // The body only: not the comment above the definition, and not
+            // its first line, which `--name` and `--sig` search.
+            let head = db.defs[&id].item.doc.len();
+            let hits: Vec<(usize, &str)> = shown.lines().enumerate().filter(|(i, l)| *i > head && l.contains(want.as_str())).collect();
             if !hits.is_empty() {
                 count += 1;
                 println!("{}", print::stored().sig(&db.defs[&id].item));
                 for (line, src) in hits {
-                    // For `--makes`, the signature line names the type but makes nothing.
-                    if makes.is_some() && line == db.defs[&id].item.doc.len() {
-                        continue;
-                    }
                     println!("    {} | {}", line + 1, clip(src.trim()));
                 }
             }
@@ -1073,7 +1125,7 @@ fn real_main() -> R<()> {
     };
     let rest = &args[1..];
     const COMMANDS: &[&str] = &[
-        "put", "rm", "mv", "add-param", "add-field", "replace", "index", "find", "ls", "show", "view", "deps", "users", "check", "reindex", "test",
+        "put", "rm", "mv", "add-param", "rm-param", "add-field", "replace", "index", "find", "ls", "show", "view", "deps", "users", "check", "reindex", "test",
         "run", "warm", "build", "bundle", "status", "help", "--help", "-h",
     ];
     // Checked before the database is opened, which would create it.
@@ -1127,7 +1179,7 @@ fn real_main() -> R<()> {
             return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats and --mix 0|1"));
         }
     }
-    let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "replace" | "add-field");
+    let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "rm-param" | "replace" | "add-field");
     // What `put` is given is read before the database is locked. In
     // `tern show x | sed ... | tern put`, the `show` needs the database too,
     // and would wait for ever for a `put` that was waiting for it.
@@ -1278,6 +1330,36 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "index" => index(db, rest)?,
+        "test" if has("--uncovered") => {
+            // Functions that no passing test called when it last ran. This
+            // is what tests executed, not what they could reach.
+            let scope = rest.iter().find(|a| !a.starts_with("--")).map(|s| s.trim_end_matches("::").to_string()).unwrap_or_default();
+            let recs = tests::load(&db.dir);
+            let mut called = std::collections::BTreeSet::new();
+            let mut stale = 0;
+            for d in db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Test(_))) {
+                match recs.get(&d.id).and_then(|rs| rs.iter().find(|r| tests::current(db, d.id, r))) {
+                    Some(r) if r.pass => called.extend(r.executed.iter().copied()),
+                    Some(_) => {}
+                    None => stale += 1,
+                }
+            }
+            let mut names: Vec<&str> = db
+                .defs
+                .values()
+                .filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && !called.contains(&d.id) && syntax::within(&d.item.name, &scope) && d.item.name != "main")
+                .map(|d| d.item.name.as_str())
+                .collect();
+            names.sort();
+            let total = db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && syntax::within(&d.item.name, &scope) && d.item.name != "main").count();
+            for n in &names {
+                println!("{}", print::stored().sig(&db.defs[&db.names[*n]].item));
+            }
+            println!("{} of {total} function(s) are not called by any passing test", names.len());
+            if stale > 0 {
+                println!("({stale} test(s) have no current result and were not counted; run `tern test`)");
+            }
+        }
         "test" if has("--list") => {
             // Every test and where it stands, without running anything.
             let recs = tests::load(&db.dir);
@@ -1312,6 +1394,18 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         }
         "add-param" => add_param(db, rest)?,
         "replace" => replace(db, rest)?,
+        "rm-param" => {
+            let plain: Vec<&String> = rest.iter().filter(|a| !a.starts_with("--")).collect();
+            let [target, name] = plain.as_slice() else { return Err("usage: tern rm-param FN NAME [--dry-run]".into()) };
+            let (text, calls) = refactor::rm_param(db, target, name)?;
+            println!("`{target}` loses `{name}`; {calls} call(s) no longer pass it");
+            if has("--dry-run") {
+                println!("dry run: nothing was changed");
+            } else {
+                let report = db.put(&text)?;
+                println!("{}", report.last().map_or("", |s| s.as_str()));
+            }
+        }
         "add-field" => {
             const USAGE: &str = "usage: tern add-field STRUCT 'NAME: TYPE' [--default EXPR] [--dry-run]";
             let default = rest.iter().position(|a| a == "--default").and_then(|i| rest.get(i + 1)).cloned();
@@ -1382,6 +1476,23 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let n = db.mv_many(&pairs)?;
             println!("moved {n} definition(s) into `{}`: {}", if to.is_empty() { "the top level" } else { to }, pairs.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
         }
+        "mv" if has("--dry-run") => {
+            let plain: Vec<&String> = rest.iter().filter(|a| *a != "--dry-run").collect();
+            let [old, new] = plain.as_slice() else { return Err("usage: tern mv OLD NEW --dry-run  (one definition)".into()) };
+            let d = db.get(old)?;
+            if db.names.contains_key(new.as_str()) {
+                return Err(format!("the name `{new}` is taken"));
+            }
+            let users = db.dependents(old);
+            println!("{} `{old}` would become `{new}`; {} definition(s) use it:", d.item.kind_word(), users.len());
+            for id in users.iter().take(20) {
+                println!("  {}", db.defs[id].item.name);
+            }
+            if users.len() > 20 {
+                println!("  ... and {} more", users.len() - 20);
+            }
+            println!("dry run: nothing was changed");
+        }
         "mv" => {
             let [old, new] = rest else { return Err("usage: tern mv OLD NEW   |   tern mv OLDSCOPE:: NEWSCOPE::".into()) };
             let n = db.mv(old, new)?;
@@ -1399,7 +1510,11 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
             let _ = n;
             let users = db.dependents(new).len();
-            println!("renamed `{old}` to `{new}`; {users} definition(s) that use it now show the new name (they refer to it by id, so one file was rewritten and nothing recompiled)");
+            if users == 0 {
+                println!("renamed `{old}` to `{new}`");
+            } else {
+                println!("renamed `{old}` to `{new}`; {users} definition(s) that use it now show the new name (they refer to it by id, so one file was rewritten and nothing recompiled)");
+            }
         }
         "ls" => {
             let mut lines: Vec<String> = db

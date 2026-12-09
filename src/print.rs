@@ -390,6 +390,11 @@ impl<'a> Pr<'a> {
                 out.push_str(&close);
             }
             SK::Expect(c) => out.push_str(&format!("{pad}expect {}\n", self.expr(c, 1))),
+            SK::Comment(c) => {
+                let mark = if py { "#" } else { "//" };
+                out.push_str(format!("{pad}{mark} {c}").trim_end());
+                out.push('\n');
+            }
             SK::With { name, value, body, .. } => {
                 out.push_str(&format!("{pad}with {} = {}{open}\n", (self.namer)(name), self.expr(value, 1)));
                 self.block(body, ind + 1, out);

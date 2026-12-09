@@ -480,6 +480,7 @@ impl Db {
         }
         let todo: Vec<usize> = todo.into_iter().collect();
         self.load(&todo)?;
+        crate::check::NOTES.lock().unwrap().clear();
         let env = self.env();
         let mut errors = Vec::new();
         for id in &todo {
@@ -538,7 +539,13 @@ impl Db {
         let write: Vec<usize> = todo
             .iter()
             .copied()
-            .filter(|id| std::fs::read_to_string(def_path(&self.dir, *id)).ok() != Some(self.def_text(*id)))
+            .filter(|id| {
+                let now = self.def_text(*id);
+                let stored = std::fs::read_to_string(def_path(&self.dir, *id)).ok();
+                // The same text, or the same definition set out differently
+                // (an older version of this tool wrote lists on one line).
+                stored.as_deref() != Some(now.as_str()) && stored.as_deref().and_then(reprint).as_deref() != Some(now.as_str())
+            })
             .collect();
         // Rust is checked by the Rust compiler, before anything is stored.
         if write.iter().any(|id| crate::rust::is_rust(&self.defs[id].item)) {
@@ -552,6 +559,18 @@ impl Db {
             .filter(|(id, _)| write.contains(id))
             .map(|(id, note)| format!("ok  {} ({note})", stored().sig(&self.defs[id].item)))
             .collect();
+        // Remarks from checking what was submitted (not what was merely
+        // rechecked, which the submitter did not write).
+        let notes: Vec<(String, String)> = std::mem::take(&mut *crate::check::NOTES.lock().unwrap());
+        for (id, _) in &submitted {
+            let name = &self.defs[id].item.name;
+            for (_, note) in notes.iter().filter(|(n, _)| n == name) {
+                let line = format!("note: in `{name}`, {note}");
+                if !report.contains(&line) {
+                    report.push(line);
+                }
+            }
+        }
         // A new function named like a built-in changes what that name means
         // around it. Legal, and worth saying at the moment it happens.
         for (id, note) in &submitted {
@@ -735,6 +754,19 @@ impl Db {
     pub fn fn_ids(&self) -> Vec<usize> {
         self.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_))).map(|d| d.id).collect()
     }
+}
+
+/// A stored definition file as this version of the tool would write it.
+fn reprint(file: &str) -> Option<String> {
+    let (head, body) = file.split_once('\n')?;
+    let mut deps: Vec<&str> = head.strip_prefix("@deps")?.split_whitespace().collect();
+    deps.sort_by_key(|d| ref_id(d).unwrap_or(usize::MAX));
+    let mut items = parse_items(body).ok()?;
+    if items.len() != 1 {
+        return None;
+    }
+    let item = items.pop()?;
+    Some(format!("@deps {}\n{}", deps.join(" "), stored().item(&item)))
 }
 
 /// What `name` means when written in `scope`: the nearest definition of that
@@ -927,7 +959,7 @@ fn rename_block(body: &mut [Stmt], map: Map, values: bool) {
                 rename_expr(value, map, values);
                 rename_block(body, map, values);
             }
-            SK::Return(None) | SK::Break | SK::Continue => {}
+            SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
         }
     }
 }

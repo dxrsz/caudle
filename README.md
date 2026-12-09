@@ -567,8 +567,9 @@ out again, which is most of why the cost is that low.
 - Functions are values, but only named ones: there are no closures. A
   function held in a struct field or list must be put in a variable to call it. It is not yet a systems language; it shows the tooling shape
   around a small one.
-- Comments inside function bodies are dropped on write. Only the comment block
-  above a definition is kept.
+- Comments inside a body are kept, but a comment at the end of a line of code
+  moves to the line above it, and comments inside a struct, an enum or a
+  list set out over several lines are dropped.
 - The reading view is output only.
 - Development-compiled code was about 3x slower than the release build on the
   benchmark above (indirect calls, a location store per statement, no inlining

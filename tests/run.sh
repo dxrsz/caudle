@@ -340,6 +340,17 @@ printf 'context zone: text = "UTC"\nstruct P { x: int }\nfn mk(zone: text) -> P 
 av b5 add-field P 'z: text' --default 'zone' 2>&1 | grep -q 'would mean the variable'; reg $? "a default that a local variable would capture is refused"
 printf 'context zone: text = "UTC"\nfn h(zone: text) -> int {\n  with zone = "X" { return 1 }\n}\n' | av b6 put 2>&1 | grep -q 'here is a variable'; reg $? "with on a name that is a variable there is refused"
 
+# From the third round.
+KD="$W/round3.db"; r3() { "$T" --db "$KD" "$@"; }
+printf 'fn f(n: int) -> int {\n  // why: doubles\n  let unused = 3\n  let m = n * 2 // twice n\n  if m > 3 {\n    // big\n    return m\n  }\n  return 0\n  // never\n}\ntest t {\n  // 2 doubled is 4\n  expect f(2) == 4\n  expect trim_right("  a  ") + trim_left("  b ") == "  ab "\n}\nfn main() {\n  print(f(5))\n}\n' | r3 put > "$W/o"
+grep -q 'note: in `f`, line 3: `unused` is set but never used' "$W/o" && [ "$(r3 show f t | grep -c '//')" = 5 ] && r3 show --all | r3 put | grep -q '3 definition(s) submitted are the same' && [ "$(r3 run --interp --no-warm)" = 10 ] && r3 warm > /dev/null && [ "$(r3 run --no-warm)" = 10 ]; reg $? "comments inside bodies are kept and read back; an unused variable is noted"
+printf 'fn leaf(n: int, cur: text) -> text {\n  return str(n)\n}\nfn mid(n: int, cur: text) -> text {\n  return leaf(n, cur) + leaf(n + 1, cur)\n}\nfn walk(n: int, cur: text) -> int {\n  if n == 0 { return 0 }\n  return 1 + walk(n - 1, cur)\n}\nfn main() {\n  print(mid(1, "GBP"))\n  print(walk(3, "x"))\n}\n' | r3 put > /dev/null
+r3 rm-param mid cur 2>&1 | grep -q 'still uses `cur`' && r3 rm-param leaf cur | grep -q '2 call(s) no longer pass it' && r3 rm-param mid cur > /dev/null && r3 rm-param walk cur > /dev/null && [ "$(r3 run --interp --no-warm | tr '\n' ' ')" = "12 3 " ]; reg $? "rm-param removes a parameter and its argument everywhere, and refuses while it is used"
+r3 mv mid middle --dry-run | grep -q '1 definition(s) use it' && r3 show mid > /dev/null; reg $? "mv --dry-run says who uses a name and changes nothing"
+r3 test --uncovered | grep -q 'of 4 function(s) are not called by any passing test'; reg $? "test --uncovered lists functions no passing test ran"
+r3 find --text walk | grep -q '5 | return 1 + walk(n - 1)' && ! r3 find --text walk | grep -q '1 | fn walk'; reg $? "find --text searches bodies, not first lines"
+[ "$(r3 index f leaf 2> /dev/null | wc -l | tr -d ' ')" != 0 ] || r3 index nosuch 2>&1 | grep -q 'no scope'; reg $? "index takes several scopes"
+
 # Small things a developer trips on.
 UD="$W/ux.db"; ux() { "$T" --db "$UD" "$@"; }
 printf 'struct Doc { text: text, list: list[int] }\nfn first(d: Doc) -> int {\n  let map = {"a": 1}\n  let text = d.text\n  return d.list[0] + map["a"] + len(text)\n}\nfn main() {\n  print(first(Doc { text: "ab", list: [5] }))\n}\n' | ux put > /dev/null && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "text, list and map can be the names of variables and fields"

@@ -415,7 +415,7 @@ impl<'a> Gen<'a> {
                 self.line("continue;");
             }
             // Tests are only ever interpreted.
-            SK::Expect(_) => {}
+            SK::Expect(_) | SK::Comment(_) => {}
             SK::With { id, value, body, .. } => {
                 let v = self.expr(value);
                 self.line(&format!("tr_ctx_push(INT64_C({id}), {v});"));
