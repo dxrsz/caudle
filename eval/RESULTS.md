@@ -405,3 +405,17 @@ writers and with slow builds, and this system had one writer and a build
 that takes a third of a second.
 
 Data: `eval/wide/results_large.tsv`.
+
+### Check that small programs did not get harder
+
+Scopes, contexts and the new commands made SPEC.md longer and changed the
+parser. Three of the original tasks were run again, one agent each, with the
+current binary and reference.
+
+| Task | Hidden tests | Tokens | Tool calls | Seconds | Baseline (tokens / calls / seconds) |
+|---|---|---|---|---|---|
+| orderbook | 8/8 | 76,312 | 4 | 27.8 | 77,178 / 5 / 36.1 |
+| calc | 6/6 | 76,635 | 4 | 33.5 | 77,124 / 6 / 39.9 |
+| amend | 8/8 | 82,731 | 6 | 51.8 | 82,448 / 8 / 45.4 |
+
+Every first write was accepted. No worse than before, and no better.
