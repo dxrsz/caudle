@@ -52,7 +52,8 @@ tern --db rust.db put examples/rust.tn    # Rust functions and the regex crate
 tern --db rust.db run < /dev/null
 ```
 
-Tests: `tests/run.sh` runs every test program fully interpreted, fully
+Tests: `tests/tracker.sh` is the end-to-end test of the web application
+below. `tests/run.sh` runs every test program fully interpreted, fully
 compiled, half and half both ways round, and as a release executable, and
 requires identical output, faults and exit codes. It also kills writes midway
 to check recovery. `tests/rust.sh` covers Rust interop (needs the network once).
@@ -135,9 +136,23 @@ each function you name, from the signature you give it:
   functions, so the interpreter, development code and release builds call it
   the same way. Release builds link it statically.
 
-What it does not do: bind a crate's API without you naming the functions, let
-Rust call back into Tern, or pass structs, enums and maps across. Ints, floats,
-bools, text, lists, tuples and Rust handles do cross.
+Rust can call back into Tern. A `rust fn` may take a Tern function as a
+parameter and gets a Rust closure for it, so Rust code that owns a loop can
+drive a Tern program. Tern values Rust has no type for (structs, enums, maps)
+cross as opaque `tern::Any` values that Rust can hold and hand back, which is
+how a callback gets its state.
+
+- A function value is its definition id. Calling one goes through the same
+  table that lets compiled and interpreted definitions call each other, so a
+  callback may land in compiled or interpreted code.
+- A Rust value lent to a `rust fn` cannot be used again until that call
+  returns. Otherwise a callback could reach the same value while its caller
+  holds `&mut` to it. This is checked at run time and is a fault.
+- Callbacks from another thread are refused: the runtime is single-threaded.
+
+What it does not do: bind a crate's API without you naming the functions, give
+Rust a view inside Tern structs, or let a callback capture variables (there
+are no closures; state is passed as an argument).
 
 ### A game
 
@@ -156,10 +171,30 @@ tern --db breakout.db build -o breakout && ./breakout
 TERN_AUTOPLAY=1 ./breakout                       # watch it play itself
 ```
 
-Tern owns the game loop and calls Rust each frame, because Rust cannot call
-back into Tern. That rules out libraries that insist on owning the loop. On
-macOS a window must be created on the first thread, so `tern run` runs the
-program there.
+Here Tern owns the game loop and calls Rust each frame. On macOS a window must
+be created on the first thread, so `tern run` runs the program there.
+
+### A web application
+
+[examples/tracker.tn](examples/tracker.tn) is an issue tracker served over
+HTTP, about 430 lines, on the Rust crate `tiny_http`. Here Rust owns the
+control flow: `serve` runs the accept loop and calls the Tern function
+`handle` for each request, and `each_line` reads the log file and calls
+`replay` for each line. Routing, validation, state, the storage format, JSON
+and HTML are Tern, using enums with `match`, `result` with `?`, maps, tuples
+and `sort_by`.
+
+```
+tern --db tracker.db put examples/tracker.tn
+tern --db tracker.db run &
+curl -d 'title=First+issue&labels=bug' localhost:8087/issues
+curl 'localhost:8087/issues?status=all'
+curl -X POST localhost:8087/shutdown
+```
+
+`tests/tracker.sh` starts it interpreted, compiled and as a release
+executable, sends each the same 29 requests with `curl`, restarts it to check
+the log replays, and requires identical responses.
 
 ## Measurements
 
@@ -263,13 +298,13 @@ tern.db/
 - Floats and big integers are stored as calls into the runtime. In release
   builds the C compiler inlines them; in development builds each operation is
   a call.
-- `?` works only as the whole right-hand side of a statement. It is not yet a systems language; it shows the tooling shape
+- `?` works only as the whole right-hand side of a statement.
+- Functions are values, but only named ones: there are no closures. A
+  function held in a struct field or list must be put in a variable to call it. It is not yet a systems language; it shows the tooling shape
   around a small one.
 - Comments inside function bodies are dropped on write. Only the comment block
   above a definition is kept.
 - The reading view is output only.
-- A function can be passed by name only to `sort_by`; there are no function
-  values in general.
 - Development-compiled code was about 3x slower than the release build on the
   benchmark above (indirect calls, a location store per statement, no inlining
   across definitions). Release builds do not report where a fault happened.

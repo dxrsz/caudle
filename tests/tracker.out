@@ -1,0 +1,29 @@
+POST /issues -> 201 {"id":1,"title":"Crash on empty input","body":"Stack trace:\nline 2","status":"open","labels":["bug","parser"],"comments":[]}
+POST /issues -> 201 {"id":2,"title":"Add \"dark\" mode <ui>","body":"","status":"open","labels":["feature","ui"],"comments":[]}
+POST /issues -> 201 {"id":3,"title":"Slow startup","body":"","status":"open","labels":["bug"],"comments":[]}
+POST /issues -> 400 {"error":"`title` is required"}
+POST /issues -> 400 {"error":"`title` must be one line"}
+POST /issues/1/comments -> 201 {"id":1,"title":"Crash on empty input","body":"Stack trace:\nline 2","status":"open","labels":["bug","parser"],"comments":["Reproduced on main"]}
+POST /issues/1/comments -> 400 {"error":"`text` is required"}
+POST /issues/9/comments -> 404 {"error":"no issue 9"}
+POST /issues/2/close -> 200 {"id":2,"title":"Add \"dark\" mode <ui>","body":"","status":"closed","labels":["feature","ui"],"comments":[]}
+POST /issues/2/close -> 409 {"error":"issue 2 is already closed"}
+POST /issues/3/close -> 200 {"id":3,"title":"Slow startup","body":"","status":"closed","labels":["bug"],"comments":[]}
+POST /issues/3/reopen -> 200 {"id":3,"title":"Slow startup","body":"","status":"open","labels":["bug"],"comments":[]}
+POST /issues/1/reopen -> 409 {"error":"issue 1 is already open"}
+GET /issues -> 200 [{"id":1,"title":"Crash on empty input","body":"Stack trace:\nline 2","status":"open","labels":["bug","parser"],"comments":["Reproduced on main"]},{"id":3,"title":"Slow startup","body":"","status":"open","labels":["bug"],"comments":[]}]
+GET /issues?status=closed -> 200 [{"id":2,"title":"Add \"dark\" mode <ui>","body":"","status":"closed","labels":["feature","ui"],"comments":[]}]
+GET /issues?status=all&label=BUG -> 200 [{"id":1,"title":"Crash on empty input","body":"Stack trace:\nline 2","status":"open","labels":["bug","parser"],"comments":["Reproduced on main"]},{"id":3,"title":"Slow startup","body":"","status":"open","labels":["bug"],"comments":[]}]
+GET /issues?status=all&q=DARK -> 200 [{"id":2,"title":"Add \"dark\" mode <ui>","body":"","status":"closed","labels":["feature","ui"],"comments":[]}]
+GET /issues?status=maybe -> 400 {"error":"`status` must be open, closed or all"}
+GET /issues/2 -> 200 {"id":2,"title":"Add \"dark\" mode <ui>","body":"","status":"closed","labels":["feature","ui"],"comments":[]}
+GET /issues/77 -> 404 {"error":"no issue 77"}
+GET /issues/abc -> 404 {"error":"not found"}
+GET /issues/1/comments -> 405 {"error":"method not allowed"}
+DELETE /issues/1 -> 405 {"error":"method not allowed"}
+GET /nothing -> 404 {"error":"not found"}
+GET /stats -> 200 {"open":2,"closed":1,"comments":1,"requests":26,"labels":{"bug":2,"feature":1,"parser":1,"ui":1}}
+<li class="open"><b>#1</b> Crash on empty input 
+<li class="closed"><b>#2</b> Add &quot;dark&quot; mode &lt;ui&gt; 
+<li class="open"><b>#3</b> Slow startup 
+POST /shutdown -> 200 bye

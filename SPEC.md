@@ -88,9 +88,10 @@ fn main() {
 | `map[K, V]` | K is `int` or `text`. Remembers the order keys were first added. |
 | `(A, B)` | A tuple of two or more values, possibly of different types. |
 | `result[T]` | Either a `T` or an error message (see "Results"). |
+| `fn(A, B) -> R` | A function (see "Functions as values"). |
 | `Name` | A struct, or an enum: one of several variants (see "Enums"). |
 
-There is no null, no function values and no user generics. To return several
+There is no null and no user generics. To return several
 things, return a tuple or a struct. To report failure, return a `result[T]`.
 For a set, use `map[K, bool]` with `has`.
 
@@ -191,6 +192,32 @@ match distance("0,0", "3,4") {
 - `match` on a result has the arms `Ok(value)` and `Err(message)`.
   `is_ok(r)` tests without unpacking. An arm binds each field to one name; if
   the value is a tuple, take it apart inside the arm: `Ok(p) { let (a, b) = p }`.
+
+## Functions as values
+
+The name of a function, used without calling it, is a value. Its type is
+written like a signature without names: `fn(int, int) -> int`, or `fn(text)`
+for a function that returns nothing.
+
+```
+fn double(n: int) -> int { return n * 2 }
+
+fn apply_twice(f: fn(int) -> int, x: int) -> int {
+  return f(f(x))
+}
+
+print(apply_twice(double, 5))            // 20
+let table: map[text, fn(int) -> int] = {"double": double}
+let g = table["double"]                  // hold it in a variable to call it
+print(g(21))
+```
+
+- Only named functions are values. There are no anonymous functions and
+  nothing is captured: to give a function state, pass the state as an
+  argument (`fn(game: Game, key: int)`).
+- A function value is called through a variable or parameter: `f(x)`. To call
+  one held in a struct field or a list, put it in a `let` first.
+- `rust fn`s are values too, and function values cannot be compared.
 
 ## Enums
 
@@ -417,12 +444,57 @@ fn main() {
   gives the value and `Err` stops the program with that error.
 - `rust fn` has a Tern signature and a Rust body. It is called from Tern like
   any function. The body is the body of a Rust closure: its last expression
-  (or `return`) is the result. Tern code cannot be called from Rust.
+  (or `return`) is the result.
 - `rust fn name(...) -> T = some::rust::path` calls that Rust function with
   the parameters, in order.
 - `rust type Name = rust::path::Type` makes a Rust type usable in Tern as an
   opaque value. It has no fields and cannot be built in Tern; it comes from a
   `rust fn` and is passed back to others.
+
+### Rust calling Tern
+
+A `rust fn` may take a function as a parameter and call it, any number of
+times, before it returns. This is how Rust code that owns a loop (a server,
+an event loop, a parser) drives a Tern program.
+
+```
+// Rust reads the file; Tern decides what to do with each line.
+rust fn each_line(path: text, state: Totals, visit: fn(Totals, text)) {
+    if let Ok(contents) = std::fs::read_to_string(path) {
+        for line in contents.lines() {
+            visit(state, line);
+        }
+    }
+}
+
+struct Totals { lines: int, bytes: int }
+
+fn count(t: Totals, line: text) {
+  t.lines += 1
+  t.bytes += len(line)
+}
+
+fn main() {
+  let t = Totals { lines: 0, bytes: 0 }
+  each_line("notes.txt", t, count)
+  print(t.lines)
+}
+```
+
+- In the Rust body a function parameter is a closure. Its arguments and
+  result convert by the table below, in the other direction: a `text`
+  argument is passed as `&str` and a `text` result comes back as `&str`.
+- A value of any other Tern type (a struct, enum, map, `big`, `result`, a
+  list of structs) crosses as `tern::Any`: Rust cannot look inside it, but can
+  keep it, copy it, pass it to a callback, and return it. That is how state
+  reaches a callback: `state` above is a `tern::Any` in Rust and a `Totals`
+  again in `count`.
+- While a `rust fn` is running with a `rust type` value, that value is lent
+  to it. Using the same value again before it returns (passing it twice, or
+  a callback calling a `rust fn` with it) is a fault. Give the callback what
+  it needs some other way, or keep the value out of the outer call.
+- Callbacks must happen on the thread the program runs on. Calling one from
+  another thread is a fault.
 
 How values cross:
 
@@ -435,14 +507,17 @@ How values cross:
 | `float` | `f64` | `f64`, `f32` |
 | `(A, B)` (up to four parts) | a Rust tuple of the above | a Rust tuple of the above |
 | a `rust type` | `&mut Type` | `Type` |
+| `fn(A) -> R` | a closure `Fn(A) -> R` | (cannot be returned) |
+| any other type | `tern::Any` | `tern::Any` |
 | nothing | | `()` |
 
 - Any `text` parameter whose name ends in `_bytes` arrives as `&[u8]` with no
   UTF-8 check: `rust fn count(re: Regex, line_bytes: text) -> int`. Use this,
   with a byte-oriented API such as `regex::bytes::Regex`, for text that came
   from `input()` and may not be UTF-8; a plain `text` parameter would fault.
-- Structs, enums, maps, `big` and `result` cannot cross; pass their parts. To
-  return several things, return a tuple. A Rust `Result` returned from a body
+- Structs, enums, maps, `big` and `result` cross only as `tern::Any`; to let
+  Rust read their contents, pass the parts. To return several things, return
+  a tuple. A Rust `Result` returned from a body
   is not a Tern `result`: its `Err` is a fault.
 - Inside a body you may write `use` lines and call `&self` or `&mut self`
   methods on a `rust type` parameter.
