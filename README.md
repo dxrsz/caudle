@@ -156,6 +156,23 @@ tests: 3 unaffected, 2 rerun in 0 ms: 2 pass
 - Each test runs in its own process, interpreted, so a fault or an endless
   loop stops that test only, and nothing is built first.
 
+Measured on the generated 3,687-definition system with 600 tests, one per
+rule, against the same tests as `#[test]` functions in the Rust version
+(whose build is unusually quick: the code is small functions with no
+dependencies):
+
+| After | Tern: the write and its report | Rust: `cargo test` |
+|---|---|---|
+| changing one rule's function | 0.03 s (1 test rerun) | 0.63 s (600 run) |
+| changing `percent`, which most rules reach | 0.51 s (488 rerun) | 0.62 s |
+| putting that change back | 0.02 s (none rerun) | 0.62 s |
+| changing something no test runs | 0.02 s (none rerun) | 0.63 s |
+
+A local change is where the difference is: Tern answers in the time it takes
+to store the definition. When a change really does reach most tests, the two
+are level here, because starting a process per test costs about what this
+project's Rust build does.
+
 ## Wide changes: contexts, add-param, replace
 
 Tern has no global variables, which makes a function's signature its whole

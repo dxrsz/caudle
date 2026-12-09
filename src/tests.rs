@@ -27,8 +27,14 @@ pub struct Rec {
     pub msg: String,
 }
 
-pub fn load(dir: &Path) -> BTreeMap<usize, Rec> {
-    let mut out = BTreeMap::new();
+/// How many past results are kept per test. Going back to code a test has
+/// already been run against (an undo, a change put back) finds its result
+/// here and runs nothing.
+pub const KEPT: usize = 6;
+
+/// Each test's results, the one that stands now first.
+pub fn load(dir: &Path) -> BTreeMap<usize, Vec<Rec>> {
+    let mut out: BTreeMap<usize, Vec<Rec>> = BTreeMap::new();
     for line in std::fs::read_to_string(dir.join("tests")).unwrap_or_default().lines() {
         let p: Vec<&str> = line.split('\t').collect();
         if p.len() != 6 {
@@ -36,14 +42,14 @@ pub fn load(dir: &Path) -> BTreeMap<usize, Rec> {
         }
         let (Ok(id), Ok(ms)) = (p[0].parse(), p[3].parse()) else { continue };
         let executed = p[4].split(' ').filter_map(|s| s.parse().ok()).collect();
-        out.insert(id, Rec { key: p[1].into(), pass: p[2] == "pass", ms, executed, msg: p[5].replace('\x1f', "\n") });
+        out.entry(id).or_default().push(Rec { key: p[1].into(), pass: p[2] == "pass", ms, executed, msg: p[5].replace('\x1f', "\n") });
     }
     out
 }
 
-pub fn save(dir: &Path, recs: &BTreeMap<usize, Rec>) {
+pub fn save(dir: &Path, recs: &BTreeMap<usize, Vec<Rec>>) {
     let mut text = String::new();
-    for (id, r) in recs {
+    for (id, r) in recs.iter().flat_map(|(id, rs)| rs.iter().take(KEPT).map(move |r| (id, r))) {
         let ex: Vec<String> = r.executed.iter().map(|i| i.to_string()).collect();
         let msg = r.msg.replace('\t', " ").replace('\n', "\x1f");
         text.push_str(&format!("{id}\t{}\t{}\t{}\t{}\t{msg}\n", r.key, if r.pass { "pass" } else { "fail" }, r.ms, ex.join(" ")));
@@ -100,7 +106,20 @@ pub fn key(db: &Db, ids: &BTreeSet<usize>) -> Option<String> {
     Some(hash(&s))
 }
 
-/// Whether the recorded result still stands.
+/// Whether a recorded result holds for the code as it is now.
 pub fn current(db: &Db, test: usize, rec: &Rec) -> bool {
     key(db, &basis(db, test, Some(rec))).as_deref() == Some(rec.key.as_str())
+}
+
+/// Moves the result that holds now, if any is kept, to the front. Returns
+/// whether there was one.
+pub fn settle(db: &Db, test: usize, recs: &mut Vec<Rec>) -> bool {
+    match recs.iter().position(|r| current(db, test, r)) {
+        Some(i) => {
+            let r = recs.remove(i);
+            recs.insert(0, r);
+            true
+        }
+        None => false,
+    }
 }

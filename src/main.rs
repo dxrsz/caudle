@@ -322,7 +322,6 @@ const TEST_SECONDS: u32 = 20;
 /// Returns, per test run: whether it passed, the time, what it printed, and
 /// the definitions it called.
 fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) -> R<Vec<(usize, bool, u64, String, Vec<usize>)>> {
-    let start = Instant::now();
     let rt_lib = native::open(&native::ensure_runtime(&db.dir.join("cache"))?, true)?;
     let slots = db.defs.keys().next_back().map_or(0, |m| m + 1);
     let mut native_fns: Vec<*mut c_void> = vec![std::ptr::null_mut(); slots];
@@ -377,6 +376,8 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
     };
     let mut cover = vec![0u8; slots];
     let mut out = Vec::new();
+    // Getting ready (the first time, building the runtime) is not the tests' time.
+    let start = Instant::now();
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
@@ -460,18 +461,27 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
     }
     let mut recs = tests::load(&db.dir);
     recs.retain(|id, _| db.defs.get(id).is_some_and(|d| matches!(d.item.kind, ItemKind::Test(_))));
-    let stale: Vec<usize> = ids.iter().copied().filter(|id| all || !recs.get(id).is_some_and(|r| tests::current(db, *id, r))).collect();
+    let mut stale = Vec::new();
+    for id in &ids {
+        let known = recs.get_mut(id).is_some_and(|rs| tests::settle(db, *id, rs));
+        if all || !known {
+            stale.push(*id);
+        }
+    }
     let ran = if stale.is_empty() { Vec::new() } else { run_tests(db, &stale, budget)? };
     for (id, pass, ms, msg, executed) in &ran {
         let rec = tests::Rec { key: String::new(), pass: *pass, ms: *ms, executed: executed.clone(), msg: msg.clone() };
         let key = tests::key(db, &tests::basis(db, *id, Some(&rec))).unwrap_or_default();
-        recs.insert(*id, tests::Rec { key, ..rec });
+        let kept = recs.entry(*id).or_default();
+        kept.retain(|r| r.key != key);
+        kept.insert(0, tests::Rec { key, ..rec });
+        kept.truncate(tests::KEPT);
     }
     tests::save(&db.dir, &recs);
     let ran_ids: Vec<usize> = ran.iter().map(|r| r.0).collect();
     let pending = stale.len() - ran.len();
     let passed = ran.iter().filter(|r| r.1).count();
-    let failing: Vec<usize> = ids.iter().copied().filter(|id| !stale.contains(id) || ran_ids.contains(id)).filter(|id| recs.get(id).is_some_and(|r| !r.pass)).collect();
+    let failing: Vec<usize> = ids.iter().copied().filter(|id| !stale.contains(id) || ran_ids.contains(id)).filter(|id| recs.get(id).is_some_and(|r| !r[0].pass)).collect();
     let unaffected = ids.len() - stale.len();
     let mut line = format!("tests: {unaffected} unaffected");
     if !ran.is_empty() {
@@ -486,7 +496,7 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
     }
     println!("{line}");
     for id in &failing {
-        let r = &recs[id];
+        let r = &recs[id][0];
         let again = if ran_ids.contains(id) { "FAIL" } else { "still failing" };
         let mut lines = r.msg.lines();
         println!("  {again} {}: {}", db.defs[id].item.name, lines.next().unwrap_or("").trim_start_matches("fault: "));
