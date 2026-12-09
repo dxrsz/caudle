@@ -41,7 +41,7 @@ pub struct Db {
     pub defs: BTreeMap<usize, Def>,
     pub names: HashMap<String, usize>,
     /// Held for the life of a writing command.
-    _lock: Option<File>,
+    _lock: std::cell::RefCell<Option<File>>,
 }
 
 pub fn hash(s: &str) -> String {
@@ -73,6 +73,18 @@ fn lock(dir: &Path, exclusive: bool) -> R<File> {
         return Err(format!("{}: cannot lock", path.display()));
     }
     Ok(f)
+}
+
+/// One compile of the cache at a time. Returns `None` if another is under
+/// way and `wait` is false.
+pub fn compile_lock(dir: &Path, wait: bool) -> R<Option<File>> {
+    let path = dir.join("cache").join("lock");
+    let f = io(File::options().create(true).append(true).open(&path), &path)?;
+    const LOCK_NB: i32 = 4;
+    if unsafe { flock(f.as_raw_fd(), LOCK_EX | if wait { 0 } else { LOCK_NB }) } != 0 {
+        return if wait { Err(format!("{}: cannot lock", path.display())) } else { Ok(None) };
+    }
+    Ok(Some(f))
 }
 
 /// Test hook: `TERN_CRASH=<point>` kills the process at that point of a write.
@@ -132,7 +144,9 @@ fn apply_journal(dir: &Path, journal: &[u8]) -> R<()> {
 
 impl Db {
     /// Opens the database. `write` keeps an exclusive lock until the process
-    /// ends; otherwise a shared lock is held only while reading.
+    /// ends. Otherwise a shared lock is kept, so that the definitions read
+    /// later belong with the index read now; a command that then runs for a
+    /// long time gives it up with `unlock` once it has read what it needs.
     pub fn open(dir: &Path, write: bool) -> R<Db> {
         let defs_dir = dir.join("defs");
         io(std::fs::create_dir_all(&defs_dir), &defs_dir)?;
@@ -167,15 +181,19 @@ impl Db {
             }
             let _ = std::fs::remove_file(&index);
         }
-        let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new(), _lock: None };
+        let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new(), _lock: std::cell::RefCell::new(None) };
         match std::fs::read_to_string(&index) {
             Ok(text) => db.read_index(&text)?,
             Err(_) => drop(db.rebuild_index()?),
         }
-        if write {
-            db._lock = Some(guard);
-        }
+        *db._lock.borrow_mut() = Some(guard);
         Ok(db)
+    }
+
+    /// Lets writers in. Nothing more may be read from the database's files
+    /// through this handle afterwards.
+    pub fn unlock(&self) {
+        *self._lock.borrow_mut() = None;
     }
 
     fn read_index(&mut self, text: &str) -> R<()> {
@@ -521,6 +539,17 @@ impl Db {
             .filter(|(id, _)| write.contains(id))
             .map(|(id, note)| format!("ok  {} ({note})", stored().sig(&self.defs[id].item)))
             .collect();
+        // A new function named like a built-in changes what that name means
+        // around it. Legal, and worth saying at the moment it happens.
+        for (id, note) in &submitted {
+            let item = &self.defs[id].item;
+            let short = leaf(&item.name);
+            if *note == "added" && matches!(item.kind, ItemKind::Fn(_) | ItemKind::RustFn { .. }) && crate::check::is_builtin(short) {
+                let scope = scope_of(&item.name);
+                let place = if scope.is_empty() { "everywhere".to_string() } else { format!("in `{scope}` and the scopes inside it") };
+                report.push(format!("note: `{}` now takes the place of the built-in `{short}` {place}; there, write `@{short}(...)` for the built-in", item.name));
+            }
+        }
         let same = submitted.iter().filter(|(id, _)| !write.contains(id)).count();
         if same > 0 {
             report.push(format!("{same} definition(s) submitted are the same as stored: unchanged"));

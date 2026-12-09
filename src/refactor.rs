@@ -273,3 +273,58 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
     }
     Ok(Plan { text, gained: gain.into_iter().collect(), sourced, defaulted, calls })
 }
+
+/// Gives a struct a new last field and puts `name: default` in every place
+/// one is made. Returns the text to `put`, how many definitions make one,
+/// and how many literals were changed.
+pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>) -> R<(String, usize, usize)> {
+    let default_expr = default.map(parse_expr).transpose()?;
+    let id = db.get(target)?.id;
+    db.load(&[id])?;
+    let mut item = db.defs[&id].item.clone();
+    let ItemKind::Struct(fields) = &mut item.kind else { return Err(format!("`{target}` is not a struct")) };
+    if fields.iter().any(|f| f.name == field.name) {
+        return Err(format!("struct `{target}` already has a field `{}`", field.name));
+    }
+    fields.push(field.clone());
+    let all: HashSet<String> = db.names.keys().cloned().collect();
+    let users = db.dependents(target);
+    db.load(&users)?;
+    let db = &*db;
+    let show = |item: &Item| {
+        let item = relative(&all, item);
+        let scope = scope_of(&item.name).to_string();
+        let user = |n: &str| db.lookup(&scope, n).is_some();
+        Pr { user: &user, ..short() }.item(&item)
+    };
+    let mut text = show(&item) + "\n";
+    let (mut makers, mut literals) = (0, 0);
+    for u in users {
+        let mut item = db.defs[&u].item.clone();
+        let (ItemKind::Fn(f) | ItemKind::Test(f)) = &mut item.kind else { continue };
+        let mut here = 0;
+        each_expr(&mut f.body, &mut |e| {
+            if let EK::StructLit(n, fields) = &mut e.kind {
+                if n == target {
+                    here += 1;
+                    if let Some(d) = &default_expr {
+                        fields.push((field.name.clone(), d.clone(), 0));
+                    }
+                }
+            }
+        });
+        if here > 0 {
+            makers += 1;
+            literals += here;
+            text.push_str(&show(&item));
+            text.push('\n');
+        }
+    }
+    if literals > 0 && default_expr.is_none() {
+        return Err(format!(
+            "`{target}` is made in {literals} place(s); give --default EXPR for the value `{}` should have there\nnothing was changed",
+            field.name
+        ));
+    }
+    Ok((text, makers, literals))
+}

@@ -25,6 +25,9 @@ write
                       one with a parameter of that name passes it on, and any
                       other gains the parameter too, and so on up through its
                       callers. `main` passes the default. One checked write.
+  add-field STRUCT 'NAME: TYPE' [--default EXPR] [--dry-run]
+                      give a struct a new last field, and set it to the
+                      default everywhere one is made. One checked write.
   replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]
                       replace the text OLD with NEW in every definition that
                       has it (as `show` prints them), as one checked write
@@ -74,6 +77,8 @@ help
   help rust           using Rust: rust fn, crates, Rust types, callbacks
   help browser        building for a WebAssembly page
 ";
+
+static PUT_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn read_inputs(files: &[String]) -> R<String> {
     let mut text = String::new();
@@ -130,6 +135,9 @@ fn main_id(db: &Db) -> R<usize> {
 fn warm(db: &mut Db, quiet: bool) -> R<()> {
     let start = Instant::now();
     let cache = db.dir.join("cache");
+    // One compile at a time. A background compile that finds another under
+    // way leaves it to it: the next run will start one if still needed.
+    let Some(_compiling) = db::compile_lock(&db.dir, !quiet)? else { return Ok(()) };
     // Loaded so the new library can be loaded here once it is linked.
     native::open(&native::ensure_runtime(&cache)?, true)?;
     let keys = current_keys(db);
@@ -137,9 +145,17 @@ fn warm(db: &mut Db, quiet: bool) -> R<()> {
     db.resolve(&stale.iter().map(|s| s.0).collect::<Vec<_>>())?;
     for (id, k) in &stale {
         let src = cache.join(format!("{k}.c"));
-        std::fs::write(&src, cgen::dev_unit(db, *id)).map_err(|e| format!("{}: {e}", src.display()))?;
+        // Written whole and then moved into place: a C compiler must never
+        // be given half a file.
+        let tmp = cache.join(format!("{k}.c.tmp{}", std::process::id()));
+        std::fs::write(&tmp, cgen::dev_unit(db, *id)).and_then(|_| std::fs::rename(&tmp, &src)).map_err(|e| format!("{}: {e}", src.display()))?;
     }
-    native::objects(&cache, &stale.iter().map(|s| s.1.clone()).collect::<Vec<_>>())?;
+    let stale_keys: Vec<String> = stale.iter().map(|s| s.1.clone()).collect();
+    let stale = stale.len();
+    // Everything from here is the C compiler's work on files named by what
+    // they contain. Writers need not wait for it.
+    db.unlock();
+    native::objects(&cache, &stale_keys)?;
     let compiled = start.elapsed();
     let old = read_manifest(db);
     let fresh = old.as_ref().is_some_and(|m| m.keys.len() == keys.len() && keys.iter().all(|(id, k)| m.keys.get(id) == Some(k)));
@@ -151,18 +167,23 @@ fn warm(db: &mut Db, quiet: bool) -> R<()> {
         let tmp = cache.join(format!("manifest.tmp{}", std::process::id()));
         std::fs::write(&tmp, format!("{name}\n{text}")).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, cache.join("manifest")).map_err(|e| e.to_string())?;
-        if let Some(m) = old {
-            if m.lib != cache.join(&name) {
-                let _ = std::fs::remove_file(m.lib);
+        // Old libraries go once they are an hour old: a program started a
+        // moment ago may be about to load the one this replaces.
+        for e in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let old_enough = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 3600);
+            if n.starts_with("code-") && n.ends_with(".lib") && n != name && old_enough {
+                let _ = std::fs::remove_file(e.path());
             }
         }
+        let _ = old;
     }
     if !quiet {
         println!(
             "compiled {} function(s) in {} ms, {} already current; {} in {} ms",
-            stale.len(),
+            stale,
             compiled.as_millis(),
-            keys.len() - stale.len(),
+            keys.len() - stale,
             if fresh { "library already current" } else { "linked and loaded" },
             (start.elapsed() - compiled).as_millis()
         );
@@ -203,16 +224,17 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let mut native_fns: Vec<*mut c_void> = vec![std::ptr::null_mut(); slots];
     let mut interpreted = Vec::new();
     let manifest = if interp_only { None } else { read_manifest(db) };
-    let code = match &manifest {
-        Some(m) => Some(native::open(&m.lib, false)?),
-        None => None,
-    };
+    // Compiled code that cannot be loaded is never a reason to fail: the
+    // function is interpreted instead.
+    let code = manifest.as_ref().and_then(|m| native::open(&m.lib, false).ok());
     for (id, key) in current_keys(db) {
-        match (&manifest, code) {
-            (Some(m), Some(code)) if mix != Some(id % 2) && m.keys.get(&id) == Some(&key) => {
-                native_fns[id] = native::sym(code, &format!("tn_f{id}"))?;
-            }
-            _ => interpreted.push(id),
+        let compiled = match (&manifest, code) {
+            (Some(m), Some(code)) if mix != Some(id % 2) && m.keys.get(&id) == Some(&key) => native::sym(code, &format!("tn_f{id}")).ok(),
+            _ => None,
+        };
+        match compiled {
+            Some(f) => native_fns[id] = f,
+            None => interpreted.push(id),
         }
     }
     // Rust functions are always native: their library is built when they
@@ -271,6 +293,9 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
         interp::MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
     }
     let ready = start.elapsed();
+    // Everything the program needs has been read. Writers need not wait
+    // for it to finish.
+    db.unlock();
     machine.call(main, &[]);
     native::flush_c_stdout();
     if stats {
@@ -950,7 +975,13 @@ fn real_main() -> R<()> {
             return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats and --mix 0|1"));
         }
     }
-    let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "replace");
+    let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "replace" | "add-field");
+    // What `put` is given is read before the database is locked. In
+    // `tern show x | sed ... | tern put`, the `show` needs the database too,
+    // and would wait for ever for a `put` that was waiting for it.
+    if cmd == "put" {
+        let _ = PUT_TEXT.set(read_inputs(rest)?);
+    }
     let mut db = Db::open(&dir, writes || matches!(cmd.as_str(), "reindex" | "bundle" | "test"))?;
     let mut result = command(&mut db, &cmd, rest);
     if result.is_ok() && writes && !rest.iter().any(|a| a == "--dry-run") {
@@ -1038,7 +1069,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
     let has = |flag: &str| rest.iter().any(|a| a == flag);
     match cmd {
         "put" => {
-            let text = read_inputs(rest)?;
+            let text = PUT_TEXT.get().cloned().ok_or("no input")?;
             for line in db.put(&text)? {
                 println!("{line}");
             }
@@ -1062,6 +1093,21 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         }
         "add-param" => add_param(db, rest)?,
         "replace" => replace(db, rest)?,
+        "add-field" => {
+            const USAGE: &str = "usage: tern add-field STRUCT 'NAME: TYPE' [--default EXPR] [--dry-run]";
+            let default = rest.iter().position(|a| a == "--default").and_then(|i| rest.get(i + 1)).cloned();
+            let plain: Vec<&String> = rest.iter().enumerate().filter(|(i, a)| !a.starts_with("--") && !(*i > 0 && rest[i - 1] == "--default")).map(|(_, a)| a).collect();
+            let [target, field] = plain.as_slice() else { return Err(USAGE.into()) };
+            let field = refactor::parse_param(field)?;
+            let (text, makers, literals) = refactor::add_field(db, target, &field, default.as_deref())?;
+            println!("`{target}` gains `{}: {}`; {literals} place(s) that make one, in {makers} definition(s), now set it", field.name, print::short().ty(&field.ty));
+            if has("--dry-run") {
+                println!("dry run: nothing was changed");
+            } else {
+                let report = db.put(&text)?;
+                println!("{}", report.last().map_or("", |s| s.as_str()));
+            }
+        }
         "find" => find(db, rest)?,
         // `tern mv a::b:: c::` moves a scope: every definition in it.
         "mv" if rest.len() == 2 && rest[0].ends_with("::") => {

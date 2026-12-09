@@ -265,6 +265,36 @@ printf 'fn f() -> int {\n  expect 1 == 1\n  return 1\n}\n' | xt put 2>&1 | grep 
 [ "$(xt run --no-warm)" = 11 ] && xt build -o "$W/tprog" > /dev/null && [ "$("$W/tprog")" = 11 ]; reg $? "tests are no part of the program that runs or is built"
 xt show --all | xt put | grep -q 'submitted are the same as stored'; reg $? "tests read back from their shown form"
 
+# Runs and background compiles overlapping writes: a program is either the
+# old one or the new one, never a mixture, and compiled code is never stale.
+RD="$W/overlap.db"; rr() { "$T" --db "$RD" "$@"; }
+printf 'fn part(a: int) -> int {\n  return a + 1\n}\nfn main() {\n  print(part(1))\n}\n' > "$W/v1.tn"
+printf 'fn part(a: int, b: int) -> int {\n  return a + b + 10\n}\nfn main() {\n  print(part(1, 2))\n}\n' > "$W/v2.tn"
+rr put "$W/v1.tn" > /dev/null
+( i=0; while [ $i -lt 30 ]; do rr put "$W/v2.tn" > /dev/null 2>&1; rr put "$W/v1.tn" > /dev/null 2>&1; i=$((i + 1)); done ) &
+writer=$!
+bad=0; i=0
+while [ $i -lt 60 ]; do
+  out=$(rr run 2>&1)
+  case "$out" in 2|13) ;; *) bad=$((bad + 1)); echo "  unexpected: $out" ;; esac
+  i=$((i + 1))
+done
+wait $writer
+sleep 1; rr warm > /dev/null 2>&1
+[ $bad = 0 ] && [ "$(rr run --no-warm)" = 2 ] && [ "$(rr run --interp --no-warm)" = 2 ]; reg $? "runs overlapping writes see one whole program or the other"
+
+# A pipeline from the database back into it must not wait on itself.
+( i=0; while [ $i -lt 40 ]; do t show --all | t put > /dev/null 2>&1; i=$((i + 1)); done; echo finished > "$W/piped" ) &
+i=0; while [ $i -lt 60 ] && [ ! -f "$W/piped" ]; do sleep 1; i=$((i + 1)); done
+[ -f "$W/piped" ]; reg $? "show piped into put never deadlocks"
+
+# Small things a developer trips on.
+UD="$W/ux.db"; ux() { "$T" --db "$UD" "$@"; }
+printf 'struct Doc { text: text, list: list[int] }\nfn first(d: Doc) -> int {\n  let map = {"a": 1}\n  let text = d.text\n  return d.list[0] + map["a"] + len(text)\n}\nfn main() {\n  print(first(Doc { text: "ab", list: [5] }))\n}\n' | ux put > /dev/null && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "text, list and map can be the names of variables and fields"
+printf 'fn cfg::get(key: text) -> text {\n  return key\n}\n' | ux put | grep -q 'note: `cfg::get` now takes the place of the built-in `get` in `cfg`'; reg $? "a write says when a new function takes a built-in's place"
+printf 'fn cfg::size(m: map[text, int]) -> int {\n  return get(m, "a", 0)\n}\n' | ux put 2>&1 | grep -q 'write `@get(...)` to call the built-in'; reg $? "a call that hits the definition by mistake is explained"
+ux add-field Doc 'pages: int' 2>&1 | grep -q 'give --default EXPR' && ux add-field Doc 'pages: int' --default 1 | grep -q '1 place(s) that make one' && ux show main | grep -q 'pages: 1' && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "add-field updates the struct and every place one is made"
+
 # Recursion that is too deep is a fault, with earlier output kept, and a
 # release build has the same room as `tern run`.
 printf 'fn deep(n: int) -> int {\n  if n == 0 { return 0 }\n  let below = deep(n - 1)\n  return below + 1\n}\nfn main() {\n  print("before")\n  print(deep(parse_int(input()[0])))\n}\n' | t put > /dev/null

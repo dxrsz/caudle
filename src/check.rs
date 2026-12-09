@@ -1079,11 +1079,19 @@ impl<'a> Ck<'a> {
         if forced {
             name.remove(0);
         } else if let Some((id, params, ret)) = env.fns.get(name.as_str()) {
+            // A definition named like a built-in takes its place. When a call
+            // then does not fit, the built-in was probably meant: say so.
+            let short = leaf(name);
+            let hint = if is_builtin(short) {
+                format!("\n  note: here `{short}` is the definition `{name}`, which takes the place of the built-in `{short}` in its scope; write `@{short}(...)` to call the built-in")
+            } else {
+                String::new()
+            };
             if params.len() != args.len() {
-                return e(line, format!("`{name}` takes {} argument(s), {} given", params.len(), args.len()));
+                return e(line, format!("`{name}` takes {} argument(s), {} given{hint}", params.len(), args.len()));
             }
             for (i, (a, t)) in args.iter_mut().zip(params).enumerate() {
-                self.want(a, t, &format!("argument {} of `{name}`", i + 1))?;
+                self.want(a, t, &format!("argument {} of `{name}`", i + 1)).map_err(|err| err + &hint)?;
             }
             *callee = Callee::Fn(*id);
             self.deps.insert(name.clone());

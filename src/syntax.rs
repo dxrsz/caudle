@@ -564,7 +564,8 @@ impl Parser {
     }
     fn ident(&mut self, what: &str) -> R<String> {
         match self.peek().clone() {
-            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+            Tok::Ident(s) if reserved(&s) => Err(format!("line {}: expected {what}, found `{s}`, which is a reserved word; choose another name", self.line())),
+            Tok::Ident(s) => {
                 if s.contains("::") {
                     return Err(format!("line {}: expected {what}, found the path `{s}`; only a definition's name may have `::` in it", self.line()));
                 }
@@ -1114,7 +1115,7 @@ impl Parser {
                 self.p += 1;
                 Ok(ex(EK::Bool(s == "true"), line))
             }
-            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+            Tok::Ident(s) if !reserved(&s) => {
                 self.p += 1;
                 if self.eat("(") {
                     let mut args = Vec::new();
@@ -1204,6 +1205,13 @@ impl Parser {
 /// Types are capitalised; in stored text a type may also be written `#T<id>`.
 fn is_type_name(s: &str) -> bool {
     leaf(s).as_bytes()[0].is_ascii_uppercase() || s.starts_with("#T")
+}
+
+/// Whether a word cannot be the name of a variable, parameter or field. The
+/// names of types that only ever appear where a type is expected (`text`,
+/// `list`, `map`, `bool`) can be: `let text = read()` is too natural to refuse.
+fn reserved(s: &str) -> bool {
+    KEYWORDS.contains(&s) && !matches!(s, "text" | "list" | "map" | "bool")
 }
 
 /// The last part of a path: `to_cents` in `money::convert::to_cents`.
