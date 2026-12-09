@@ -284,7 +284,7 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let stack_floor = if cfg!(target_os = "macos") { (&marker as *const u8 as usize).saturating_sub(480 << 20) } else { 0 };
     let fault = check::rt_id("fault");
     let machine =
-        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, free: check::rt_id("free"), pin: check::rt_id("gc_pin"), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0) };
+        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, free: check::rt_id("free"), pin: check::rt_id("gc_pin"), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0), bail: std::cell::Cell::new(false), bail_value: std::cell::Cell::new(0) };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
@@ -398,6 +398,8 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
         stack_floor,
         max_depth: 0,
         depth: std::cell::Cell::new(0),
+        bail: std::cell::Cell::new(false),
+        bail_value: std::cell::Cell::new(0),
     };
     let mut cover = vec![0u8; slots];
     let mut out = Vec::new();

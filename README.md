@@ -547,7 +547,6 @@ out again, which is most of why the cost is that low.
 - Floats and big integers are stored as calls into the runtime. In release
   builds the C compiler inlines them; in development builds each operation is
   a call.
-- `?` works only as the whole right-hand side of a statement.
 - In the browser, Tern cannot call Rust or keep values between calls, and a
   fault stops the page's WebAssembly call with no recovery.
 - Functions are values, but only named ones: there are no closures. A

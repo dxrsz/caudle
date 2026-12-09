@@ -72,6 +72,10 @@ load context
 { cat tests/context.out; echo "exit 0"; } > "$W/want"
 check context /dev/null "$W/want" "contexts: with sets, every way out restores, defaults outside"
 
+load tries
+{ cat tests/tries.out; echo "exit 0"; } > "$W/want"
+check tries /dev/null "$W/want" "? anywhere in an expression stops the rest of it"
+
 load enums
 { cat tests/enums.out; echo "exit 0"; } > "$W/want"
 check enums /dev/null "$W/want" "enums, match, sort_by, value-if, heap"

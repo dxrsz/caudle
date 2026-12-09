@@ -33,6 +33,10 @@ pub struct Machine<'a> {
     pub pin: usize,
     /// Runtime id of `ctx_push`; `ctx_get` is one before it, `ctx_pop` one after.
     pub ctx: usize,
+    /// Set when an `expr?` inside a larger expression met an error: the rest
+    /// of that expression is skipped and the statement returns `bail_value`.
+    pub bail: std::cell::Cell<bool>,
+    pub bail_value: std::cell::Cell<i64>,
     /// The lowest address the stack may reach before a call is refused with a
     /// fault, or 0 for no check. Without it, recursion that is too deep ends
     /// the process with no explanation.
@@ -47,6 +51,16 @@ pub struct Machine<'a> {
 /// The machine running, for calls that come back in from C.
 pub static mut MACHINE: *const Machine<'static> = std::ptr::null();
 /// The function `sort_by` is currently ordering with.
+/// At statement level: if an `expr?` in what was just evaluated met an
+/// error, return it from the function now.
+macro_rules! stop {
+    ($s:expr) => {
+        if let Some(r) = $s.bailed() {
+            return Flow::Ret(r);
+        }
+    };
+}
+
 static mut SORT_FN: usize = 0;
 /// While a test runs: one byte per definition id, set when it is called.
 pub static mut COVER: *mut u8 = std::ptr::null_mut();
@@ -161,8 +175,17 @@ impl<'a> Machine<'a> {
     /// comes back as `Err`, to be returned from the function unchanged.
     #[inline]
     fn tried(&self, e: &Expr, f: &mut [i64]) -> Result<i64, i64> {
-        let EK::Try(inner) = &e.kind else { return Ok(self.eval(e, f)) };
+        let EK::Try(inner) = &e.kind else {
+            let v = self.eval(e, f);
+            return match self.bailed() {
+                Some(r) => Err(r),
+                None => Ok(v),
+            };
+        };
         let r = self.eval(inner, f);
+        if let Some(r) = self.bailed() {
+            return Err(r);
+        }
         unsafe {
             let p = r as *const i64;
             if *p == 0 {
@@ -173,7 +196,17 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// The error to return, if an `expr?` in the expression just evaluated met one.
     #[inline]
+    fn bailed(&self) -> Option<i64> {
+        if self.bail.get() {
+            self.bail.set(false);
+            Some(self.bail_value.get())
+        } else {
+            None
+        }
+    }
+
     /// A value as text, for a failed `expect`: numbers, true/false and text.
     fn render(&self, e: &Expr, f: &mut [i64]) -> Option<String> {
         let v = self.eval(e, f);
@@ -220,6 +253,7 @@ impl<'a> Machine<'a> {
                     EK::Index(l, i) => {
                         let l = self.eval(l, f);
                         let i = self.eval(i, f);
+                        stop!(self);
                         let v = match self.tried(value, f) {
                             Ok(v) => v,
                             Err(e) => return Flow::Ret(e),
@@ -228,6 +262,7 @@ impl<'a> Machine<'a> {
                     }
                     EK::Field(o, _, idx) => {
                         let o = self.eval(o, f);
+                        stop!(self);
                         let v = match self.tried(value, f) {
                             Ok(v) => v,
                             Err(e) => return Flow::Ret(e),
@@ -237,14 +272,18 @@ impl<'a> Machine<'a> {
                     _ => unreachable!(),
                 },
                 SK::If(c, t, e) => {
-                    let branch = if self.eval(c, f) != 0 { t } else { e };
+                    let c = self.eval(c, f);
+                    stop!(self);
+                    let branch = if c != 0 { t } else { e };
                     match self.exec(branch, f, tag) {
                         Flow::Next => {}
                         other => return other,
                     }
                 }
                 SK::Expect(c) => {
-                    if self.eval(c, f) == 0 {
+                    let held = self.eval(c, f);
+                    stop!(self);
+                    if held == 0 {
                         // Say what the two sides were, where that can be shown.
                         let mut msg = format!("expect failed: {}", crate::print::short().expr(c, 1));
                         let sides = match &c.kind {
@@ -267,6 +306,7 @@ impl<'a> Machine<'a> {
                 }
                 SK::With { id, value, body, .. } => {
                     let v = self.eval(value, f);
+                    stop!(self);
                     self.rt(self.ctx, &[*id as i64, v]);
                     // Whatever way the body is left, the old value comes back.
                     let flow = self.exec(body, f, tag);
@@ -277,7 +317,12 @@ impl<'a> Machine<'a> {
                     }
                 }
                 SK::While(c, body) => {
-                    while self.eval(c, f) != 0 {
+                    loop {
+                        let c = self.eval(c, f);
+                        stop!(self);
+                        if c == 0 {
+                            break;
+                        }
                         match self.exec(body, f, tag) {
                             Flow::Break => break,
                             Flow::Ret(v) => return Flow::Ret(v),
@@ -290,6 +335,7 @@ impl<'a> Machine<'a> {
                 SK::For { slot, lo, hi, body, .. } => {
                     let mut i = self.eval(lo, f);
                     let hi = self.eval(hi, f);
+                    stop!(self);
                     while i < hi {
                         f[*slot] = i;
                         match self.exec(body, f, tag) {
@@ -303,6 +349,7 @@ impl<'a> Machine<'a> {
                 SK::Match { subject, arms, els } => {
                     let at = tag;
                     let p = self.eval(subject, f) as *const i64;
+                    stop!(self);
                     let which = unsafe { *p } as usize;
                     let body = match arms.iter().find(|a| a.tag == which) {
                         Some(arm) => {
@@ -324,6 +371,7 @@ impl<'a> Machine<'a> {
                 }
                 SK::ForEach { slot, list, body, .. } => {
                     let l = self.eval(list, f);
+                    stop!(self);
                     let mut i = 0;
                     while i < self.rt(self.list_len, &[l]) {
                         unsafe { *self.at = tag + s.line as i64 };
@@ -336,7 +384,11 @@ impl<'a> Machine<'a> {
                         i += 1;
                     }
                 }
-                SK::Return(v) => return Flow::Ret(v.as_ref().map_or(0, |v| self.eval(v, f))),
+                SK::Return(v) => {
+                    let v = v.as_ref().map_or(0, |v| self.eval(v, f));
+                    stop!(self);
+                    return Flow::Ret(v);
+                }
                 SK::Break => return Flow::Break,
                 SK::Continue => return Flow::Continue,
                 // `m[k] = f()?` is stored as `map_set(m, k, f()?)`.
@@ -345,6 +397,7 @@ impl<'a> Machine<'a> {
                 {
                     let m = self.eval(&args[0], f);
                     let k = self.eval(&args[1], f);
+                    stop!(self);
                     match self.tried(&args[2], f) {
                         Ok(v) => {
                             self.rt(*i, &[m, k, v]);
@@ -363,6 +416,11 @@ impl<'a> Machine<'a> {
     }
 
     fn eval(&self, e: &Expr, f: &mut [i64]) -> i64 {
+        // An `expr?` earlier in this expression met an error: nothing more
+        // of it is evaluated.
+        if self.bail.get() {
+            return 0;
+        }
         match &e.kind {
             EK::Int(n) => *n,
             EK::Char(c) => *c as i64,
@@ -388,6 +446,9 @@ impl<'a> Machine<'a> {
             EK::Call(_, args, Callee::Rt(i)) if *i == self.sort_by => {
                 let EK::FnRef(_, id) = &args[1].kind else { unreachable!() };
                 let list = self.eval(&args[0], f);
+                if self.bail.get() {
+                    return 0;
+                }
                 // A comparison may itself sort, so restore afterwards.
                 unsafe {
                     let outer = SORT_FN;
@@ -425,12 +486,31 @@ impl<'a> Machine<'a> {
                 }
                 p
             }
-            // Reached only through `tried`, which handles the error case.
-            EK::Try(inner) => self.eval(inner, f),
+            // `expr?` inside a larger expression. (As a whole right-hand side
+            // it is handled by `tried`, without the flag.)
+            EK::Try(inner) => {
+                let r = self.eval(inner, f);
+                if self.bail.get() {
+                    return 0;
+                }
+                unsafe {
+                    let p = r as *const i64;
+                    if *p == 0 {
+                        *p.add(1)
+                    } else {
+                        self.bail_value.set(r);
+                        self.bail.set(true);
+                        0
+                    }
+                }
+            }
             EK::Call(_, args, callee) => {
                 let mut a = [0i64; MAX_PARAMS];
                 for (i, x) in args.iter().enumerate() {
                     a[i] = self.eval(x, f);
+                }
+                if self.bail.get() {
+                    return 0;
                 }
                 match callee {
                     Callee::Fn(id) => {
@@ -451,11 +531,17 @@ impl<'a> Machine<'a> {
             }
             EK::Field(o, _, idx) => {
                 let o = self.eval(o, f);
+                if self.bail.get() {
+                    return 0;
+                }
                 unsafe { *(o as *const i64).add(*idx) }
             }
             EK::Index(l, i) => {
                 let l = self.eval(l, f);
                 let i = self.eval(i, f);
+                if self.bail.get() {
+                    return 0;
+                }
                 self.rt(RT_LIST_GET, &[l, i])
             }
             EK::Bin(op, l, r) => {
@@ -466,6 +552,9 @@ impl<'a> Machine<'a> {
                     _ => {}
                 }
                 let b = self.eval(r, f);
+                if self.bail.get() {
+                    return 0;
+                }
                 match op {
                     Op::Add => a.wrapping_add(b),
                     Op::Sub => a.wrapping_sub(b),
@@ -505,6 +594,9 @@ impl<'a> Machine<'a> {
                 for (k, v) in entries {
                     let k = self.eval(k, f);
                     let v = self.eval(v, f);
+                    if self.bail.get() {
+                        return 0;
+                    }
                     self.rt(self.map_set, &[m, k, v]);
                 }
                 m

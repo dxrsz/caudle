@@ -539,7 +539,17 @@ impl Parser {
         self.toks[self.p].1
     }
     fn err<T>(&self, want: &str) -> R<T> {
-        Err(format!("line {}: expected {want}, found {}", self.line(), show(self.peek())))
+        // Habits from other languages, met where they cannot be meant.
+        let hint = match self.peek() {
+            Tok::Ident(w) if w == "and" => "; `and` is written `&&`",
+            Tok::Ident(w) if w == "or" => "; `or` is written `||`",
+            Tok::Ident(w) if w == "not" => "; `not x` is written `!x`",
+            Tok::Ident(w) if w == "elif" || w == "elsif" => "; write `else if`",
+            Tok::Ident(w) if w == "then" || w == "do" => "; a block starts with `{`",
+            Tok::Sym(":") if want == "`{`" => "; a block is written `{ ... }`, not with `:`",
+            _ => "",
+        };
+        Err(format!("line {}: expected {want}, found {}{hint}", self.line(), show(self.peek())))
     }
     fn is_sym(&self, s: &str) -> bool {
         matches!(self.peek(), Tok::Sym(x) if *x == s)

@@ -616,6 +616,17 @@ impl<'a> Ck<'a> {
                     }
                     t => return e(line, format!("`match` needs an enum value, found {t}")),
                 };
+                // A result is made with `ok(...)` and `err(...)`, so its arms
+                // may be written that way too. They are stored capitalised.
+                if matches!(subject.ty, Ty::Result(_)) {
+                    for arm in arms.iter_mut() {
+                        if arm.variant == "ok" {
+                            arm.variant = "Ok".into();
+                        } else if arm.variant == "err" {
+                            arm.variant = "Err".into();
+                        }
+                    }
+                }
                 for i in 0..arms.len() {
                     let (name, aline) = (arms[i].variant.clone(), arms[i].line);
                     let Some(tag) = variants.iter().position(|v| v.0 == name) else {
@@ -1050,9 +1061,9 @@ impl<'a> Ck<'a> {
                 }
                 Ty::Tuple(parts.iter().map(|p| p.ty.clone()).collect())
             }
-            EK::Try(_) => {
-                return e(line, "`?` applies to a whole right-hand side: write `let v = f()?`, then use `v`".into());
-            }
+            // `expr?` inside a larger expression: the same rule as for a
+            // whole right-hand side.
+            EK::Try(_) => return self.value(x, want),
             EK::Bin(..) | EK::Index(..) => unreachable!(),
         };
         x.ty = ty;

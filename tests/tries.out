@@ -1,0 +1,25 @@
+ok 42
+err not a number: x
+err not a number: y
+noisy 2
+noisy 4
+ok 42
+err not a number: q
+err not a number: q
+noisy 1
+noisy 2
+noisy 3
+ok 6
+noisy 1
+err not a number: z
+ok 9
+err not a number: w
+noisy 9
+ok big
+ok three
+err not a number: v
+ok 13
+err not a number: u
+ok 14
+err not a number: t
+0

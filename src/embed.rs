@@ -123,6 +123,8 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         // JavaScript engine's stack. Stop well short, with an explanation.
         max_depth: 1000,
         depth: Cell::new(0),
+        bail: Cell::new(false),
+        bail_value: Cell::new(0),
         literal: |on| KEEP.with(|k| k.set(on)),
     };
     let program: &'static Program = Box::leak(Box::new(Program { machine, items, names }));

@@ -378,8 +378,8 @@ fn distance(a: text, b: text) -> result[float] {
 }
 
 match distance("0,0", "3,4") {
-  Ok(d) { print(d) }
-  Err(message) { print("error: " + message) }
+  ok(d) { print(d) }
+  err(message) { print("error: " + message) }
 }
 ```
 
@@ -387,11 +387,11 @@ match distance("0,0", "3,4") {
   where it is used (a `return`, a typed `let`, an argument).
 - `expr?` gives the value of an `Ok`, and for an `Err` returns that error from
   the enclosing function at once. The function must itself return a
-  `result[...]` (of any type). `?` must be the last thing on the right-hand
-  side of a `let`, `var`, `let (a, b) =`, an assignment, or a call standing
-  alone as a statement. Anywhere else it is refused: not `g(f(x)?)` and not
-  `return f(x)?`. Write `let v = f(x)?` and then use `v`.
-- `match` on a result has the arms `Ok(value)` and `Err(message)`.
+  `result[...]` (of any type). `?` may be used anywhere in an expression:
+  `return ok(num(a)? + num(b)?)`, `g(f(x)?)`, `if f(x)? > 3 { ... }`. When it
+  meets an error, nothing more of that expression is evaluated.
+- `match` on a result has the arms `ok(value)` and `err(message)` (also
+  accepted capitalised, which is how `tern show` prints them).
   `is_ok(r)` tests without unpacking. An arm binds each field to one name; if
   the value is a tuple, take it apart inside the arm: `Ok(p) { let (a, b) = p }`.
 
