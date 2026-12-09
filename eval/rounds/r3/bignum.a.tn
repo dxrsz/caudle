@@ -1,0 +1,258 @@
+fn add(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = []
+  var carry: int = 0
+  let n: int = max(len(a), len(b))
+  for i in 0..n {
+    var s: int = carry
+    if i < len(a) {
+      s = s + a[i]
+    }
+    if i < len(b) {
+      s = s + b[i]
+    }
+    push(r, s % 10000)
+    carry = s / 10000
+  }
+  if carry > 0 {
+    push(r, carry)
+  }
+  return norm(r)
+}
+
+fn cmp(a: list[int], b: list[int]) -> int {
+  if len(a) != len(b) {
+    if len(a) < len(b) {
+      return -1
+    }
+    return 1
+  }
+  var i: int = len(a) - 1
+  while i >= 0 {
+    if a[i] != b[i] {
+      if a[i] < b[i] {
+        return -1
+      }
+      return 1
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+fn digit_sum(t: text) -> int {
+  var s: int = 0
+  for i in 0..len(t) {
+    s = s + (ord(t, i) - '0')
+  }
+  return s
+}
+
+// Result line for one command, or "" for blank lines; "!" means error.
+fn eval(f: list[text]) -> text {
+  let cmd: text = f[0]
+  let nargs: int = len(f) - 1
+  for k in 1..len(f) {
+    if !valid_num(f[k]) {
+      return "!"
+    }
+  }
+  if cmd == "ADD" || cmd == "SUB" || cmd == "MUL" || cmd == "CMP" {
+    if nargs != 2 {
+      return "!"
+    }
+    let a: list[int] = from_dec(f[1])
+    let b: list[int] = from_dec(f[2])
+    if cmd == "ADD" {
+      return to_dec(add(a, b))
+    }
+    if cmd == "MUL" {
+      return to_dec(mul(a, b))
+    }
+    let c: int = cmp(a, b)
+    if cmd == "CMP" {
+      if c < 0 {
+        return "LT"
+      }
+      if c == 0 {
+        return "EQ"
+      }
+      return "GT"
+    }
+    if c < 0 {
+      return "-" + to_dec(sub(b, a))
+    }
+    return to_dec(sub(a, b))
+  }
+  if cmd == "FACT" {
+    if nargs != 1 {
+      return "!"
+    }
+    let n: int = small_value(f[1], 400)
+    if n < 0 {
+      return "!"
+    }
+    return to_dec(fact(n))
+  }
+  if cmd == "POW" {
+    if nargs != 2 || len(f[1]) > 20 {
+      return "!"
+    }
+    let n: int = small_value(f[2], 200)
+    if n < 0 {
+      return "!"
+    }
+    return to_dec(power(from_dec(f[1]), n))
+  }
+  if cmd == "DIGITS" {
+    if nargs != 1 {
+      return "!"
+    }
+    return str(digit_sum(f[1]))
+  }
+  return "!"
+}
+
+fn fact(n: int) -> list[int] {
+  var r: list[int] = [1]
+  for i in 2..n + 1 {
+    r = mul(r, [i])
+  }
+  return r
+}
+
+// Decimal digits to little-endian base-10000 limbs.
+fn from_dec(t: text) -> list[int] {
+  let r: list[int] = []
+  var hi: int = len(t)
+  while hi > 0 {
+    let lo: int = max(0, hi - 4)
+    var v: int = 0
+    for i in lo..hi {
+      v = v * 10 + (ord(t, i) - '0')
+    }
+    push(r, v)
+    hi = lo
+  }
+  return norm(r)
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let out: list[text] = []
+  for i in 0..len(lines) {
+    let f: list[text] = fields(lines[i], " ")
+    if len(f) > 0 {
+      let r: text = eval(f)
+      if r == "!" {
+        push(out, "ERROR " + str(i + 1))
+      } else {
+        push(out, r)
+      }
+    }
+  }
+  for s in out {
+    print(s)
+  }
+}
+
+fn mul(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = repeat(0, len(a) + len(b) + 1)
+  for i in 0..len(a) {
+    var carry: int = 0
+    let ai: int = a[i]
+    for j in 0..len(b) {
+      let cur: int = r[i + j] + ai * b[j] + carry
+      r[i + j] = cur % 10000
+      carry = cur / 10000
+    }
+    var k: int = i + len(b)
+    while carry > 0 {
+      let cur: int = r[k] + carry
+      r[k] = cur % 10000
+      carry = cur / 10000
+      k = k + 1
+    }
+  }
+  return norm(r)
+}
+
+// Remove high zero limbs, keeping at least one limb.
+fn norm(a: list[int]) -> list[int] {
+  while len(a) > 1 && a[len(a) - 1] == 0 {
+    pop(a)
+  }
+  return a
+}
+
+fn power(a: list[int], n: int) -> list[int] {
+  var result: list[int] = [1]
+  var base: list[int] = a
+  var e: int = n
+  while e > 0 {
+    if e % 2 == 1 {
+      result = mul(result, base)
+    }
+    e = e / 2
+    if e > 0 {
+      base = mul(base, base)
+    }
+  }
+  return result
+}
+
+// Value of a digit text that may be long; returns -1 if above limit.
+fn small_value(t: text, limit: int) -> int {
+  var i: int = 0
+  while i < len(t) - 1 && ord(t, i) == '0' {
+    i = i + 1
+  }
+  if len(t) - i > 6 {
+    return -1
+  }
+  let v: int = parse_int(substr(t, i, len(t)))
+  if v > limit {
+    return -1
+  }
+  return v
+}
+
+// a - b, requires a >= b.
+fn sub(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = []
+  var borrow: int = 0
+  for i in 0..len(a) {
+    var s: int = a[i] - borrow
+    if i < len(b) {
+      s = s - b[i]
+    }
+    if s < 0 {
+      s = s + 10000
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    push(r, s)
+  }
+  return norm(r)
+}
+
+fn to_dec(a: list[int]) -> text {
+  let parts: list[text] = []
+  let top: int = len(a) - 1
+  push(parts, str(a[top]))
+  var i: int = top - 1
+  while i >= 0 {
+    let s: text = str(a[i])
+    var pad: text = ""
+    for k in 0..4 - len(s) {
+      pad = pad + "0"
+    }
+    push(parts, pad + s)
+    i = i - 1
+  }
+  return join(parts, "")
+}
+
+fn valid_num(t: text) -> bool {
+  return is_digits(t) && len(t) <= 300
+}

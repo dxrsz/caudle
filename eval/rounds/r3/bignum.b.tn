@@ -1,0 +1,254 @@
+fn add_big(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = []
+  var carry: int = 0
+  let n: int = max(len(a), len(b))
+  for i in 0..n {
+    var s: int = carry
+    if i < len(a) {
+      s = s + a[i]
+    }
+    if i < len(b) {
+      s = s + b[i]
+    }
+    push(r, s % 10000)
+    carry = s / 10000
+  }
+  if carry > 0 {
+    push(r, carry)
+  }
+  trim_big(r)
+  return r
+}
+
+fn big_text(a: list[int]) -> text {
+  let parts: list[text] = []
+  var i: int = len(a) - 1
+  push(parts, str(a[i]))
+  i = i - 1
+  while i >= 0 {
+    let s: text = str(a[i])
+    var pad: text = ""
+    for k in len(s)..4 {
+      pad = pad + "0"
+    }
+    push(parts, pad + s)
+    i = i - 1
+  }
+  return join(parts, "")
+}
+
+fn cmp_big(a: list[int], b: list[int]) -> int {
+  if len(a) != len(b) {
+    if len(a) < len(b) {
+      return -1
+    }
+    return 1
+  }
+  var i: int = len(a) - 1
+  while i >= 0 {
+    if a[i] != b[i] {
+      if a[i] < b[i] {
+        return -1
+      }
+      return 1
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+// Result text for one line; "" means print nothing, "!" means error.
+fn handle(line: text) -> text {
+  let f: list[text] = fields(line, " ")
+  if len(f) == 0 {
+    return ""
+  }
+  let cmd: text = f[0]
+  for k in 1..len(f) {
+    if !valid_num(f[k]) {
+      return "!"
+    }
+  }
+  if cmd == "ADD" || cmd == "SUB" || cmd == "MUL" || cmd == "CMP" {
+    if len(f) != 3 {
+      return "!"
+    }
+    let a: list[int] = parse_big(f[1])
+    let b: list[int] = parse_big(f[2])
+    if cmd == "ADD" {
+      return big_text(add_big(a, b))
+    }
+    if cmd == "MUL" {
+      return big_text(mul_big(a, b))
+    }
+    let c: int = cmp_big(a, b)
+    if cmd == "CMP" {
+      if c < 0 {
+        return "LT"
+      }
+      if c == 0 {
+        return "EQ"
+      }
+      return "GT"
+    }
+    if c < 0 {
+      return "-" + big_text(sub_big(b, a))
+    }
+    return big_text(sub_big(a, b))
+  }
+  if cmd == "FACT" {
+    if len(f) != 2 {
+      return "!"
+    }
+    let n: int = small_value(f[1])
+    if n > 400 {
+      return "!"
+    }
+    var r: list[int] = [1]
+    for i in 2..n + 1 {
+      r = mul_big(r, [i])
+    }
+    return big_text(r)
+  }
+  if cmd == "POW" {
+    if len(f) != 3 {
+      return "!"
+    }
+    if len(f[1]) > 20 {
+      return "!"
+    }
+    let n: int = small_value(f[2])
+    if n > 200 {
+      return "!"
+    }
+    var base: list[int] = parse_big(f[1])
+    var r: list[int] = [1]
+    var e: int = n
+    while e > 0 {
+      if e % 2 == 1 {
+        r = mul_big(r, base)
+      }
+      e = e / 2
+      if e > 0 {
+        base = mul_big(base, base)
+      }
+    }
+    return big_text(r)
+  }
+  if cmd == "DIGITS" {
+    if len(f) != 2 {
+      return "!"
+    }
+    var s: int = 0
+    let t: text = f[1]
+    for i in 0..len(t) {
+      s = s + (ord(t, i) - '0')
+    }
+    return str(s)
+  }
+  return "!"
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let out: list[text] = []
+  for i in 0..len(lines) {
+    let r: text = handle(lines[i])
+    if r == "!" {
+      push(out, "ERROR " + str(i + 1))
+    } else if r != "" {
+      push(out, r)
+    }
+  }
+  if len(out) > 0 {
+    print(join(out, "\n"))
+  }
+}
+
+fn mul_big(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = repeat(0, len(a) + len(b) + 1)
+  for i in 0..len(a) {
+    let ai: int = a[i]
+    if ai != 0 {
+      var carry: int = 0
+      for j in 0..len(b) {
+        let s: int = r[i + j] + ai * b[j] + carry
+        r[i + j] = s % 10000
+        carry = s / 10000
+      }
+      var k: int = i + len(b)
+      while carry > 0 {
+        let s: int = r[k] + carry
+        r[k] = s % 10000
+        carry = s / 10000
+        k = k + 1
+      }
+    }
+  }
+  trim_big(r)
+  return r
+}
+
+// Parse decimal digits into little-endian base-10000 limbs.
+fn parse_big(t: text) -> list[int] {
+  let r: list[int] = []
+  var hi: int = len(t)
+  while hi > 0 {
+    let lo: int = max(0, hi - 4)
+    var v: int = 0
+    for i in lo..hi {
+      v = v * 10 + (ord(t, i) - '0')
+    }
+    push(r, v)
+    hi = lo
+  }
+  trim_big(r)
+  return r
+}
+
+// Value of a digit field if it has at most 4 significant digits, else 100000.
+fn small_value(t: text) -> int {
+  var i: int = 0
+  while i < len(t) - 1 && ord(t, i) == '0' {
+    i = i + 1
+  }
+  if len(t) - i > 4 {
+    return 100000
+  }
+  return parse_int(substr(t, i, len(t)))
+}
+
+// a - b, requires a >= b.
+fn sub_big(a: list[int], b: list[int]) -> list[int] {
+  let r: list[int] = []
+  var borrow: int = 0
+  for i in 0..len(a) {
+    var s: int = a[i] - borrow
+    if i < len(b) {
+      s = s - b[i]
+    }
+    if s < 0 {
+      s = s + 10000
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    push(r, s)
+  }
+  trim_big(r)
+  return r
+}
+
+// Drop high zero limbs, keeping at least one limb.
+fn trim_big(a: list[int]) {
+  while len(a) > 1 && a[len(a) - 1] == 0 {
+    pop(a)
+  }
+  if len(a) == 0 {
+    push(a, 0)
+  }
+}
+
+fn valid_num(t: text) -> bool {
+  return len(t) >= 1 && len(t) <= 300 && is_digits(t)
+}

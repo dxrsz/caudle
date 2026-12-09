@@ -1,0 +1,182 @@
+struct Heap {
+  keys: list[int],
+  vals: list[int],
+}
+
+// cost of entering a cell, or -1 for a wall / outside
+fn cell_cost(grid: list[text], r: int, c: int) -> int {
+  let row: text = grid[r]
+  if c >= len(row) {
+    return -1
+  }
+  let ch: int = ord(row, c)
+  if ch == 'S' || ch == 'E' {
+    return 0
+  }
+  if ch >= '1' && ch <= '9' {
+    return ch - '0'
+  }
+  return -1
+}
+
+// removes the minimum; returns its value (caller reads key first via h.keys[0])
+fn heap_pop(h: Heap) -> int {
+  let v: int = h.vals[0]
+  let lk: int = pop(h.keys)
+  let lv: int = pop(h.vals)
+  let n: int = len(h.keys)
+  if n > 0 {
+    h.keys[0] = lk
+    h.vals[0] = lv
+    var i: int = 0
+    while true {
+      let l: int = 2 * i + 1
+      let r: int = l + 1
+      var m: int = i
+      if l < n && h.keys[l] < h.keys[m] {
+        m = l
+      }
+      if r < n && h.keys[r] < h.keys[m] {
+        m = r
+      }
+      if m == i {
+        break
+      }
+      heap_swap(h, m, i)
+      i = m
+    }
+  }
+  return v
+}
+
+fn heap_push(h: Heap, k: int, v: int) {
+  push(h.keys, k)
+  push(h.vals, v)
+  var i: int = len(h.keys) - 1
+  while i > 0 {
+    let p: int = (i - 1) / 2
+    if h.keys[p] <= h.keys[i] {
+      break
+    }
+    heap_swap(h, p, i)
+    i = p
+  }
+}
+
+fn heap_swap(h: Heap, a: int, b: int) {
+  let tk: int = h.keys[a]
+  h.keys[a] = h.keys[b]
+  h.keys[b] = tk
+  let tv: int = h.vals[a]
+  h.vals[a] = h.vals[b]
+  h.vals[b] = tv
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let hdr: list[text] = fields(lines[0], " ")
+  let rows: int = parse_int(hdr[0])
+  let cols: int = parse_int(hdr[1])
+  let grid: list[text] = []
+  var start: int = -1
+  var end: int = -1
+  for r in 0..rows {
+    let row: text = lines[r + 1]
+    push(grid, row)
+    for c in 0..min(cols, len(row)) {
+      if ord(row, c) == 'S' {
+        start = r * cols + c
+      }
+      if ord(row, c) == 'E' {
+        end = r * cols + c
+      }
+    }
+  }
+  let dist: list[int] = repeat(-1, rows * cols)
+  let done: list[bool] = repeat(false, rows * cols)
+  let h: Heap = Heap { keys: [], vals: [] }
+  dist[start] = 0
+  heap_push(h, 0, start)
+  let dr: list[int] = [-1, 1, 0, 0]
+  let dc: list[int] = [0, 0, -1, 1]
+  while len(h.keys) > 0 {
+    let d: int = h.keys[0]
+    let u: int = heap_pop(h)
+    if done[u] {
+      continue
+    }
+    done[u] = true
+    let ur: int = u / cols
+    let uc: int = u % cols
+    for k in 0..4 {
+      let nr: int = ur + dr[k]
+      let nc: int = uc + dc[k]
+      if nr >= 0 && nr < rows && nc >= 0 && nc < cols {
+        let w: int = cell_cost(grid, nr, nc)
+        if w >= 0 {
+          let v: int = nr * cols + nc
+          let nd: int = d + w
+          if dist[v] < 0 || nd < dist[v] {
+            dist[v] = nd
+            heap_push(h, nd, v)
+          }
+        }
+      }
+    }
+  }
+  if dist[end] >= 0 {
+    print("COST " + str(dist[end]))
+  } else {
+    print("NO PATH")
+  }
+  var reach: int = 0
+  for x in dist {
+    if x >= 0 {
+      reach = reach + 1
+    }
+  }
+  print("REACHABLE " + str(reach))
+  let out: list[text] = []
+  for i in rows + 1..len(lines) {
+    let q: int = parse_query(lines[i])
+    if q == -1 {
+      push(out, "BAD " + str(i + 1))
+    } else if q >= 0 {
+      let r: int = q / 10000
+      let c: int = q % 10000
+      if r >= rows || c >= cols {
+        push(out, "BAD " + str(i + 1))
+      } else if dist[r * cols + c] >= 0 {
+        push(out, "DIST " + str(r) + " " + str(c) + " " + str(dist[r * cols + c]))
+      } else {
+        push(out, "UNREACHABLE " + str(r) + " " + str(c))
+      }
+    }
+  }
+  for o in out {
+    print(o)
+  }
+}
+
+// parses "r c" query; returns -2 for blank, -1 for bad, else r*10000+c (not range checked)
+fn parse_query(line: text) -> int {
+  var allspace: bool = true
+  for i in 0..len(line) {
+    if ord(line, i) != ' ' {
+      allspace = false
+    }
+  }
+  if allspace {
+    return -2
+  }
+  let parts: list[text] = fields(line, " ")
+  if len(parts) != 2 {
+    return -1
+  }
+  for p in parts {
+    if !is_digits(p) || len(p) > 4 {
+      return -1
+    }
+  }
+  return parse_int(parts[0]) * 10000 + parse_int(parts[1])
+}

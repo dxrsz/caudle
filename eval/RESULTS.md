@@ -55,3 +55,30 @@ No write was rejected. What agents still reported, and what changed:
 | 2 of 6 | No priority queue or tuples | Not added |
 | 1 each | Reassigning a parameter suggested `var`; `i++` gave a bare syntax error; a broken dependent was not quoted; resubmitting a file listed every definition | Messages fixed; unchanged definitions are skipped |
 | 1 each | No conditional expression, no custom sort, no set, no `tern diff` | Not added |
+
+## Round 3 (two agents per task: the first attempt at the criterion)
+
+| Task | Run A | Run B | `put` commands (rejected) | Lines, A / B |
+|---|---|---|---|---|
+| orderbook | 8/8 | 8/8 | 2 (0) | 197 / 195 |
+| wordstats | 8/8 | 8/8 | 2 (0) | 71 / 68 |
+| route | 8/8 | 8/8 | 2 (0) | 165 / 182 |
+| calc | 6/6 | 6/6 | 2 (0) | 265 / 247 |
+| bignum | 6/6 | 6/6 | 2 (0) | 258 / 254 |
+| amend | 8/8 | 8/8 | 2 (0) | 316 / 316 |
+
+1. Correct: **met**, 12 of 12 in all three ways of running.
+2. Fluent: **met**, 12 of 12 writes accepted.
+3. No recurring gap: **not met**. Reported by two or more agents:
+
+| Gap | Reported by |
+|---|---|
+| No sum types or result type | both calc agents, one bignum agent |
+| No priority queue; no tuples | both route agents |
+| No conditional expression | both bignum agents, one orderbook agent |
+| No zero-padding of numbers | both bignum agents, both orderbook agents |
+| Integers wrap silently; spec does not warn; no wide integer | both orderbook agents, both bignum agents |
+| No sort with a custom comparison | four agents |
+| No set type | both amend agents |
+| Cannot split on "anything but letters" | both wordstats agents |
+| Spec silent on non-UTF-8 bytes, on changing a struct parameter's fields, on `let r = xs[i]` being a reference, on how `[1]` gets its type, on speed | two agents each |

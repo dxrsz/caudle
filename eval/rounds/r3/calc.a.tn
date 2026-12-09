@@ -1,0 +1,265 @@
+// Expression tree nodes. kind: 0 number, 1 variable, 2 negate, 3 binary.
+struct Ast {
+  kind: list[int],
+  val: list[int],
+  a: list[int],
+  b: list[int],
+  name: list[text],
+}
+
+struct Parser {
+  t: Toks,
+  pos: int,
+  ok: bool,
+  ast: Ast,
+}
+
+struct Res {
+  ok: bool,
+  val: int,
+  err: text,
+}
+
+// Token stream for one line. kind: 0 number, 1 name, 2 operator char, 3 end.
+struct Toks {
+  kind: list[int],
+  val: list[int],
+  name: list[text],
+  ok: bool,
+}
+
+fn add_node(p: Parser, kind: int, val: int, a: int, b: int, name: text) -> int {
+  push(p.ast.kind, kind)
+  push(p.ast.val, val)
+  push(p.ast.a, a)
+  push(p.ast.b, b)
+  push(p.ast.name, name)
+  return len(p.ast.kind) - 1
+}
+
+fn eval(ast: Ast, vars: map[text, int], i: int) -> Res {
+  let k: int = ast.kind[i]
+  if k == 0 {
+    return Res { ok: true, val: ast.val[i], err: "" }
+  }
+  if k == 1 {
+    let nm: text = ast.name[i]
+    if !has(vars, nm) {
+      return Res { ok: false, val: 0, err: "undefined " + nm }
+    }
+    return Res { ok: true, val: vars[nm], err: "" }
+  }
+  if k == 2 {
+    let r: Res = eval(ast, vars, ast.a[i])
+    if !r.ok {
+      return r
+    }
+    return Res { ok: true, val: 0 - r.val, err: "" }
+  }
+  let l: Res = eval(ast, vars, ast.a[i])
+  if !l.ok {
+    return l
+  }
+  let r: Res = eval(ast, vars, ast.b[i])
+  if !r.ok {
+    return r
+  }
+  let op: int = ast.val[i]
+  if op == '+' {
+    return Res { ok: true, val: l.val + r.val, err: "" }
+  }
+  if op == '-' {
+    return Res { ok: true, val: l.val - r.val, err: "" }
+  }
+  if op == '*' {
+    return Res { ok: true, val: l.val * r.val, err: "" }
+  }
+  if r.val == 0 {
+    return Res { ok: false, val: 0, err: "division by zero" }
+  }
+  if op == '/' {
+    return Res { ok: true, val: l.val / r.val, err: "" }
+  }
+  return Res { ok: true, val: l.val % r.val, err: "" }
+}
+
+fn is_name_char(c: int) -> bool {
+  return is_alpha(c) || is_digit(c) || c == '_'
+}
+
+fn is_name_start(c: int) -> bool {
+  return is_alpha(c) || c == '_'
+}
+
+fn is_op(p: Parser, c: int) -> bool {
+  return p.t.kind[p.pos] == 2 && p.t.val[p.pos] == c
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let vars: map[text, int] = {}
+  var ln: int = 0
+  for line in lines {
+    ln = ln + 1
+    if len(fields(line, " ")) == 0 {
+      continue
+    }
+    let prefix: text = "ERROR " + str(ln) + ": "
+    let t: Toks = tokenize(line)
+    if !t.ok {
+      print(prefix + "syntax")
+      continue
+    }
+    let p: Parser = Parser { t: t, pos: 1, ok: true, ast: Ast { kind: [], val: [], a: [], b: [], name: [] } }
+    var is_let: bool = false
+    var target: text = ""
+    if t.kind[0] == 1 && t.name[0] == "let" {
+      is_let = true
+      if t.kind[1] == 1 && t.kind[2] == 2 && t.val[2] == '=' {
+        target = t.name[1]
+        p.pos = 3
+      } else {
+        p.ok = false
+      }
+    } else if t.kind[0] == 1 && t.name[0] == "print" {
+      p.pos = 1
+    } else {
+      p.ok = false
+    }
+    var root: int = -1
+    if p.ok {
+      root = parse_expr(p)
+    }
+    if !p.ok || t.kind[p.pos] != 3 {
+      print(prefix + "syntax")
+      continue
+    }
+    let r: Res = eval(p.ast, vars, root)
+    if !r.ok {
+      print(prefix + r.err)
+      continue
+    }
+    if is_let {
+      vars[target] = r.val
+    } else {
+      print(r.val)
+    }
+  }
+}
+
+fn parse_expr(p: Parser) -> int {
+  var left: int = parse_term(p)
+  if !p.ok {
+    return -1
+  }
+  while is_op(p, '+') || is_op(p, '-') {
+    let op: int = p.t.val[p.pos]
+    p.pos = p.pos + 1
+    let right: int = parse_term(p)
+    if !p.ok {
+      return -1
+    }
+    left = add_node(p, 3, op, left, right, "")
+  }
+  return left
+}
+
+fn parse_primary(p: Parser) -> int {
+  let k: int = p.t.kind[p.pos]
+  if k == 0 {
+    let v: int = p.t.val[p.pos]
+    p.pos = p.pos + 1
+    return add_node(p, 0, v, -1, -1, "")
+  }
+  if k == 1 {
+    let nm: text = p.t.name[p.pos]
+    p.pos = p.pos + 1
+    return add_node(p, 1, 0, -1, -1, nm)
+  }
+  if is_op(p, '-') {
+    p.pos = p.pos + 1
+    let a: int = parse_primary(p)
+    if !p.ok {
+      return -1
+    }
+    return add_node(p, 2, 0, a, -1, "")
+  }
+  if is_op(p, '(') {
+    p.pos = p.pos + 1
+    let e: int = parse_expr(p)
+    if !p.ok {
+      return -1
+    }
+    if !is_op(p, ')') {
+      p.ok = false
+      return -1
+    }
+    p.pos = p.pos + 1
+    return e
+  }
+  p.ok = false
+  return -1
+}
+
+fn parse_term(p: Parser) -> int {
+  var left: int = parse_primary(p)
+  if !p.ok {
+    return -1
+  }
+  while is_op(p, '*') || is_op(p, '/') || is_op(p, '%') {
+    let op: int = p.t.val[p.pos]
+    p.pos = p.pos + 1
+    let right: int = parse_primary(p)
+    if !p.ok {
+      return -1
+    }
+    left = add_node(p, 3, op, left, right, "")
+  }
+  return left
+}
+
+fn tokenize(line: text) -> Toks {
+  let t: Toks = Toks { kind: [], val: [], name: [], ok: true }
+  var i: int = 0
+  let n: int = len(line)
+  while i < n {
+    let c: int = ord(line, i)
+    if c == ' ' {
+      i = i + 1
+    } else if is_digit(c) {
+      var j: int = i
+      while j < n && is_digit(ord(line, j)) {
+        j = j + 1
+      }
+      if j - i > 9 {
+        t.ok = false
+        return t
+      }
+      push(t.kind, 0)
+      push(t.val, parse_int(substr(line, i, j)))
+      push(t.name, "")
+      i = j
+    } else if is_name_start(c) {
+      var j: int = i
+      while j < n && is_name_char(ord(line, j)) {
+        j = j + 1
+      }
+      push(t.kind, 1)
+      push(t.val, 0)
+      push(t.name, substr(line, i, j))
+      i = j
+    } else if c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '(' || c == ')' || c == '=' {
+      push(t.kind, 2)
+      push(t.val, c)
+      push(t.name, "")
+      i = i + 1
+    } else {
+      t.ok = false
+      return t
+    }
+  }
+  push(t.kind, 3)
+  push(t.val, 0)
+  push(t.name, "")
+  return t
+}

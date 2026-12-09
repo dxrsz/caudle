@@ -1,0 +1,195 @@
+struct Order {
+  id: text,
+  price: int,
+  qty: int,
+}
+
+struct Stats {
+  trades: int,
+  volume: int,
+  nhigh: int,
+  nlow: int,
+}
+
+fn add_trade(st: Stats, price: int, qty: int) {
+  st.trades = st.trades + 1
+  st.volume = st.volume + qty
+  st.nlow = st.nlow + price * qty
+  while st.nlow >= 1000000000000000000 {
+    st.nlow = st.nlow - 1000000000000000000
+    st.nhigh = st.nhigh + 1
+  }
+}
+
+fn cancel_in(side: list[Order], id: text) -> int {
+  for i in 0..len(side) {
+    if side[i].id == id {
+      let o: Order = remove_at(side, i)
+      return o.qty
+    }
+  }
+  return -1
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let bids: list[Order] = []
+  let asks: list[Order] = []
+  let used: map[text, bool] = {}
+  let out: list[text] = []
+  let st: Stats = Stats { trades: 0, volume: 0, nhigh: 0, nlow: 0 }
+  for n in 0..len(lines) {
+    let f: list[text] = fields(lines[n], " ")
+    if len(f) == 0 {
+      continue
+    }
+    let lineno: int = n + 1
+    let cmd: text = f[0]
+    if cmd == "BUY" || cmd == "SELL" {
+      if len(f) != 4 {
+        push(out, "REJECT " + str(lineno))
+        continue
+      }
+      let price: int = parse_num(f[2])
+      let qty: int = parse_num(f[3])
+      if price < 0 || qty < 0 || has(used, f[1]) {
+        push(out, "REJECT " + str(lineno))
+        continue
+      }
+      used[f[1]] = true
+      let o: Order = Order { id: f[1], price: price, qty: qty }
+      if cmd == "BUY" {
+        match_order(o, true, asks, st, out)
+        if o.qty > 0 {
+          rest(bids, o, true)
+        }
+      } else {
+        match_order(o, false, bids, st, out)
+        if o.qty > 0 {
+          rest(asks, o, false)
+        }
+      }
+    } else if cmd == "CANCEL" {
+      if len(f) != 2 {
+        push(out, "REJECT " + str(lineno))
+        continue
+      }
+      var q: int = cancel_in(bids, f[1])
+      if q < 0 {
+        q = cancel_in(asks, f[1])
+      }
+      if q < 0 {
+        push(out, "NOTFOUND " + f[1])
+      } else {
+        push(out, "CANCELLED " + f[1] + " " + str(q))
+      }
+    } else if cmd == "BOOK" {
+      if len(f) != 1 {
+        push(out, "REJECT " + str(lineno))
+        continue
+      }
+      push(out, "BIDS")
+      print_side(bids, out)
+      push(out, "ASKS")
+      print_side(asks, out)
+    } else if cmd == "TOP" {
+      if len(f) != 1 {
+        push(out, "REJECT " + str(lineno))
+        continue
+      }
+      var b: text = "-"
+      var a: text = "-"
+      if len(bids) > 0 {
+        b = str(bids[0].price)
+      }
+      if len(asks) > 0 {
+        a = str(asks[0].price)
+      }
+      push(out, "TOP " + b + " " + a)
+    } else {
+      push(out, "REJECT " + str(lineno))
+    }
+  }
+  push(out, "SUMMARY trades=" + str(st.trades) + " volume=" + str(st.volume) + " notional=" + notional_text(st) + " resting=" + str(len(bids) + len(asks)))
+  for line in out {
+    print(line)
+  }
+}
+
+fn match_order(o: Order, is_buy: bool, other: list[Order], st: Stats, out: list[text]) {
+  while o.qty > 0 && len(other) > 0 {
+    let r: Order = other[0]
+    if is_buy && r.price > o.price {
+      break
+    }
+    if !is_buy && r.price < o.price {
+      break
+    }
+    let q: int = min(o.qty, r.qty)
+    if is_buy {
+      push(out, "TRADE " + o.id + " " + r.id + " " + str(r.price) + " " + str(q))
+    } else {
+      push(out, "TRADE " + r.id + " " + o.id + " " + str(r.price) + " " + str(q))
+    }
+    add_trade(st, r.price, q)
+    o.qty = o.qty - q
+    r.qty = r.qty - q
+    if r.qty == 0 {
+      remove_at(other, 0)
+    }
+  }
+}
+
+fn notional_text(st: Stats) -> text {
+  if st.nhigh == 0 {
+    return str(st.nlow)
+  }
+  var low: text = str(st.nlow)
+  while len(low) < 18 {
+    low = "0" + low
+  }
+  return str(st.nhigh) + low
+}
+
+// Valid price/qty: 1-9 digits, not zero. Returns value or -1.
+fn parse_num(t: text) -> int {
+  if len(t) < 1 || len(t) > 9 || !is_digits(t) {
+    return -1
+  }
+  let v: int = parse_int(t)
+  if v == 0 {
+    return -1
+  }
+  return v
+}
+
+fn print_side(side: list[Order], out: list[text]) {
+  var i: int = 0
+  while i < len(side) {
+    let p: int = side[i].price
+    var total: int = 0
+    var count: int = 0
+    while i < len(side) && side[i].price == p {
+      total = total + side[i].qty
+      count = count + 1
+      i = i + 1
+    }
+    push(out, str(p) + " " + str(total) + " " + str(count))
+  }
+}
+
+// Insert keeping priority: bids highest first, asks lowest first; FIFO within price.
+fn rest(side: list[Order], o: Order, is_bid: bool) {
+  var i: int = 0
+  while i < len(side) {
+    let p: int = side[i].price
+    if is_bid && o.price > p {
+      break
+    }
+    if !is_bid && o.price < p {
+      break
+    }
+    i = i + 1
+  }
+  insert(side, i, o)
+}

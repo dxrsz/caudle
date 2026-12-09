@@ -1,0 +1,28 @@
+1796776366	ls	ok
+1796776366	show --all	ok
+1796776387	put change.tern	ok
+1796776393	run	ok
+1796776393	run	ok
+1796776397	run	ok
+1796776397	ls	ok
+1796776447	check	ok
+1796776448	warm	ok
+1796776448	build -o /var/folders/3z/1q3kjvtn4lb2bs7x97d1sd540000gn/T/tmp.5qhRVK778W/prog	ok
+1796776448	run --interp --no-warm	ok
+1796776448	run --no-warm	ok
+1796776448	run --interp --no-warm	ok
+1796776448	run --no-warm	ok
+1796776448	run --interp --no-warm	ok
+1796776448	run --no-warm	ok
+1796776448	run --interp --no-warm	ok
+1796776448	run --no-warm	ok
+1796776448	run --interp --no-warm	ok
+1796776448	run --no-warm	ok
+1796776448	run --interp --no-warm	ok
+1796776448	run --no-warm	ok
+1796776448	run --interp --no-warm	ok
+1796776448	run --no-warm	ok
+1796776448	run --interp --no-warm	ok
+1796776448	run --no-warm	ok
+1796776448	show --all	ok
+1796776448	show --all	ok

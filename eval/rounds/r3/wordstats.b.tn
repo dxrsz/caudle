@@ -1,0 +1,68 @@
+// Splits a line into lower-case words (runs of ASCII letters) and appends them.
+fn add_words(line: text, out: list[text]) {
+  let n: int = len(line)
+  var start: int = -1
+  for i in 0..n {
+    let c: int = ord(line, i)
+    if is_alpha(c) {
+      if start < 0 {
+        start = i
+      }
+    } else if start >= 0 {
+      push(out, lower(substr(line, start, i)))
+      start = -1
+    }
+  }
+  if start >= 0 {
+    push(out, lower(substr(line, start, n)))
+  }
+}
+
+fn main() {
+  let lines: list[text] = input()
+  let words: list[text] = []
+  for line in lines {
+    add_words(line, words)
+  }
+  let counts: map[text, int] = {}
+  let lens: map[int, int] = {}
+  for w in words {
+    counts[w] = get(counts, w, 0) + 1
+    lens[len(w)] = get(lens, len(w), 0) + 1
+  }
+  print("LINES " + str(len(lines)))
+  print("WORDS " + str(len(words)))
+  print("UNIQUE " + str(len(counts)))
+  print("TOP")
+  let uniq: list[text] = keys(counts)
+  let by_word: list[int] = order(uniq)
+  let key: list[int] = []
+  for i in by_word {
+    push(key, -counts[uniq[i]])
+  }
+  var shown: int = 0
+  for j in order(key) {
+    if shown >= 10 {
+      break
+    }
+    let w: text = uniq[by_word[j]]
+    print(w + " " + str(counts[w]))
+    shown = shown + 1
+  }
+  var best: text = "-"
+  var best_len: int = 0
+  for i in by_word {
+    let w: text = uniq[i]
+    if len(w) > best_len {
+      best = w
+      best_len = len(w)
+    }
+  }
+  print("LONGEST " + best)
+  print("LENGTHS")
+  let ls: list[int] = keys(lens)
+  sort(ls)
+  for l in ls {
+    print(str(l) + " " + str(lens[l]))
+  }
+}
