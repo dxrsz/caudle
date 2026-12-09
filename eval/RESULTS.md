@@ -209,6 +209,91 @@ Confirmed and fixed, each with a regression test in `tests/run.sh` or
 | `mv` of a function left bundles naming the old one | stale page |
 | A comment after the last field of a struct; a comment after `}` taken as the next definition's documentation; `let _` twice; no `\r` escape; unknown `run` flags ignored | small |
 
-Not fixed, and now stated in SPEC.md: memory is never given back in a native
-program (the Lisp agent measured a million-iteration loop at 1.8 GB), and how
-deep recursion can go differs between ways of running.
+Not fixed then, and stated in SPEC.md: how deep recursion can go differs
+between ways of running. Memory was never given back in a native program
+(the Lisp agent measured a million-iteration loop at 1.8 GB); it is now, by a
+collector added afterwards.
+
+## Baseline: the same tasks in Python and Rust
+
+All of the above measures Tern against itself. For a comparison, the six
+tasks were given to fresh Opus 5.5 agents again, once each in Python, Rust
+and Tern, with the same task text and the same hidden tests. The Python and
+Rust agents got no reference material; the Tern agent got SPEC.md.
+
+All 18 programs passed every hidden test. No Tern write was rejected.
+
+| | Python | Rust | Tern |
+|---|---|---|---|
+| Tokens, mean per task | 61,600 | 63,300 | 76,600 |
+| Tool calls, mean | 3.3 | 4.3 | 5.3 |
+| Seconds, mean | 19.8 | 29.8 | 30.4 |
+| Lines written, mean | 90 | 143 | 164 |
+
+Per task, with tokens, tool calls and seconds:
+
+| Task | Python | Rust | Tern |
+|---|---|---|---|
+| orderbook | 62,337 / 3 / 24.4 | 64,029 / 4 / 31.6 | 77,178 / 5 / 36.1 |
+| wordstats | 59,814 / 3 / 10.8 | 60,440 / 3 / 15.1 | 73,708 / 4 / 16.0 |
+| route | 60,755 / 3 / 17.9 | 61,856 / 3 / 26.3 | 74,602 / 4 / 21.6 |
+| calc | 62,124 / 3 / 26.0 | 63,661 / 5 / 35.9 | 77,124 / 6 / 39.9 |
+| bignum | 60,684 / 3 / 15.8 | 63,709 / 6 / 38.4 | 74,800 / 5 / 23.5 |
+| amend | 64,087 / 5 / 23.8 | 66,105 / 5 / 31.6 | 82,448 / 8 / 45.4 |
+
+What this shows: on a small program written from nothing, Tern has no
+advantage. It costs about 13,000 more tokens per task than Rust, which is
+the size of SPEC.md: the price of a language the model has never seen. It is
+as fast as Rust to finish and slower than Python. Tern programs are the
+longest of the three. The token counts include a fixed overhead of roughly
+58,000 per agent, so the differences are larger in proportion than the table
+suggests.
+
+Data: `eval/baseline/usage.tsv` and `scores.tsv`.
+
+## A wide change in a larger codebase
+
+The comparison the design is meant to win. One generated pricing system (60
+rules over shared helpers, 375 definitions, about 2,000 lines) exists as a
+Tern database and as a Rust crate with a module per rule. Fresh Opus 5.5
+agents were asked for the same change in each: orders gain a rounding mode
+that every percentage calculation must respect. Passing the mode down alters
+about 160 definitions. See `eval/wide/`.
+
+All six runs passed all 12 hidden tests.
+
+| | Tokens | Tool calls | Seconds | What changed |
+|---|---|---|---|---|
+| Rust, as asked (2 runs) | 71,900 | 5 | 22 | 2 files |
+| Rust, mode must be an explicit argument (2 runs) | 87,800 | 6.5 | 38 | 62 files |
+| Tern (2 runs) | 93,300 | 12.5 | 58 | 1 write of about 160 definitions |
+
+What happened:
+
+- **Both unconstrained Rust agents avoided the wide change.** They put the
+  mode in a thread-local that `percent` reads and touched two files. Tern has
+  no global state, so that route does not exist there. Whether that is a
+  strength (the dependency is visible in every signature) or a cost (three
+  times the work) is a matter of taste; in this measurement it is a cost.
+- **Asked for the same explicit change, Rust was still cheaper**: about
+  5,500 fewer tokens, half the tool calls, two thirds of the time. The token
+  gap is smaller than SPEC.md (about 13,000), so apart from learning the
+  language the Tern agents spent slightly less, but they have to learn it.
+- **Every agent made the edit the same way**: dump the code as text, rewrite
+  it with a Perl or Python script, and let the checker find what was missed.
+  The Tern agents ran `show --all`, edited the dump and `put` it back. The
+  database was used as a file.
+- **Tern's check at write time did what rustc did.** Both Tern agents named
+  it as the thing that helped: a signature change is refused unless every
+  caller changes in the same write. One agent had a write refused for that
+  reason, with nothing changed, and fixed it. It is equivalent to the
+  compiler's guarantee, not better than it.
+
+So the claim that a definition database makes wide changes cheaper for a
+model is **not supported** by this test. Two runs per arm is a small sample,
+and the differences between arms are larger than those within them, but one
+generated codebase and one change is a narrow base. What the result points at
+is that the database has no operations a file tree lacks: the only structural
+command is `mv`. A change like this one is where commands such as "add a
+parameter to this function and to everything that must pass it" would let a
+model state the change instead of scripting it, and that is untested.

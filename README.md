@@ -315,6 +315,16 @@ interop also passed. One of the three success conditions set beforehand, that
 no missing feature be named by two agents, was not met.
 See [eval/RESULTS.md](eval/RESULTS.md).
 
+Against other languages the picture is less kind. On the same six tasks in
+Python and Rust, all three languages passed everything, and Tern cost about
+13,000 more tokens per task than Rust (the size of SPEC.md) for no gain. On a
+change touching 160 of 375 definitions in a generated codebase, Rust agents
+finished in two thirds of the time with half the tool calls, and when not
+told otherwise they avoided the wide change altogether with a thread-local.
+The database gave the model nothing a file tree does not, because the only
+structural command it offers is a rename. Both comparisons are in
+[eval/RESULTS.md](eval/RESULTS.md).
+
 ## How it works
 
 | Part | File |
@@ -367,6 +377,15 @@ tern.db/
 - The lock is an OS lock, so a writer that dies cannot leave it held.
 - Commands read the index and open a definition's file only when they need
   its body.
+- Inside a file, another definition is referred to by id (`#f12`, `#T7`),
+  not by name, and a first line lists those ids. Names are put back when a
+  definition is shown. A rename therefore rewrites one file, the renamed
+  definition's, however many others use it; the cost is that `defs/` is
+  harder to read directly and in a git diff than `tern show`.
+- A write is refused unless the text about to be stored reads back as the
+  same definition: parsed, checked and printed again, it must come out
+  identical. A printer bug then stops one write instead of leaving a
+  database that cannot be opened.
 - Commit `defs/` to git. `index` and `cache/` can be ignored; after `defs/`
   changes underneath the tool (a checkout or merge), run `tern reindex` and
   `tern check`.
