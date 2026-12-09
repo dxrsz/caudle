@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 cargo build --release --quiet || exit 1
 T="$PWD/target/release/tern"
 W=$(mktemp -d); fail=0
-NAMES="shout checked_ratio factorial_text describe pairs boom say"
+NAMES="shout checked_ratio factorial_text describe pairs boom say depth"
 "$T" --db "$W/w.db" put tests/wasm.tn > /dev/null || exit 1
 "$T" --db "$W/w.db" build --wasm "$W/app" $NAMES > /dev/null || { echo "FAIL build --wasm"; exit 1; }
 "$T" --db "$W/w.db" bundle -o "$W/app/bundle.txt" $NAMES > /dev/null || { echo "FAIL bundle"; exit 1; }
@@ -33,7 +33,7 @@ node tests/wasm/run.mjs "$W/target-hot/wasm32-unknown-unknown/release/tern_wasm_
 cmp -s "$W/compiled.out" tests/wasm.out && echo "ok   compiled Tern gives the expected results in WebAssembly" || { echo "FAIL compiled"; diff "$W/compiled.out" tests/wasm.out | head; fail=1; }
 cmp -s "$W/hot.out" tests/wasm_hot.out && echo "ok   interpreted Tern does too, and takes new definitions while running" || { echo "FAIL interpreted"; diff "$W/hot.out" tests/wasm_hot.out | head; fail=1; }
 # Both ways of running must agree on everything they both print.
-sed -n '1,9p' "$W/compiled.out" > "$W/a"; sed -n '2,10p' "$W/hot.out" > "$W/b"
+sed -n '1,10p' "$W/compiled.out" > "$W/a"; sed -n '2,11p' "$W/hot.out" > "$W/b"
 cmp -s "$W/a" "$W/b" && echo "ok   compiled and interpreted agree" || { echo "FAIL compiled and interpreted differ"; diff "$W/a" "$W/b" | head; fail=1; }
 
 # A function that reaches Rust cannot go to the browser, and the tool says why.

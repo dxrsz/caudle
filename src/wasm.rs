@@ -179,7 +179,7 @@ pub fn build(db: &mut Db, out: &Path, names: &[String]) -> R<String> {
                 text.push_str(&format!("/// {line}\n"));
             }
             text.push_str(&format!(
-                "pub fn {}({}) -> {ret} {{\n    unsafe {{\n        let mark = tern_host::mark();\n        let w = {call};\n        {take}\n        tern_host::reset(mark);\n        {}\n    }}\n}}\n\n",
+                "pub fn {}({}) -> {ret} {{\n    unsafe {{\n        // Empty before as well as after: a call that faulted never cleaned up.\n        tern_host::reset(0);\n        let w = {call};\n        {take}\n        tern_host::reset(0);\n        {}\n    }}\n}}\n\n",
                 d.item.name,
                 params.join(", "),
                 if f.ret == Ty::Unit { "" } else { "out" }
@@ -228,6 +228,15 @@ pub mod tern_host {
         static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         static ERR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         static PRINT: RefCell<fn(&str)> = const { RefCell::new(|_| {}) };
+        static FAULT: RefCell<fn(&str)> = const { RefCell::new(|_| {}) };
+    }
+
+    /// What to do with a Tern fault, given its message, instead of a Rust panic.
+    /// The function should not return: in a page, throw a JavaScript exception
+    /// (with wasm-bindgen, `|m| wasm_bindgen::throw_str(m)`), which leaves Rust in
+    /// a better state than a panic does. If it does return, the fault panics.
+    pub fn set_fault(f: fn(&str)) {
+        FAULT.with(|p| *p.borrow_mut() = f);
     }
 
     /// Where Tern's `print` goes, one line at a time. Nowhere by default.
@@ -291,6 +300,8 @@ pub mod tern_host {
     #[no_mangle]
     pub extern "C" fn tr_host_exit(_code: i32) {
         let message = ERR.with(|e| String::from_utf8_lossy(&std::mem::take(&mut *e.borrow_mut())).trim().to_string());
+        let hook = FAULT.with(|f| *f.borrow());
+        hook(&message);
         panic!("{message}");
     }
 

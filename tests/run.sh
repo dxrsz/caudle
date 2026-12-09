@@ -123,6 +123,52 @@ printf 'fn main() {\n  print(len([1, 2]) + @len([1, 2]) + find(5))\n}\n' | "$T" 
 b=$("$T" --db "$D" run --interp --no-warm)
 [ "$a" = 4 ] && [ "$b" = 107 ] && echo "ok   definitions can share names with built-ins" || { echo "FAIL shadowing: $a $b"; fail=1; }
 
+# ---- Regressions: bugs found by building applications in Tern ----
+D="$W/reg.db"; t() { "$T" --db "$D" "$@"; }
+reg() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; fail=1; fi; }
+
+# Renaming a type follows it into inferred `let` types.
+printf 'struct P { x: int }\nfn make() -> (P, int) {\n  return (P { x: 1 }, 2)\n}\nfn user() -> int {\n  let t = make()\n  return t.1\n}\n' | t put > /dev/null
+t mv P Point > /dev/null; t check > /dev/null 2>&1; reg $? "renaming a type follows inferred let types"
+
+# A rename that a local variable would capture is refused.
+printf 'fn sq(n: int) -> int {\n  return n * n\n}\nfn cube(n: int) -> int {\n  return n * n * n\n}\nfn pick() -> int {\n  let g = sq\n  let f = cube\n  return f(2) + g(1)\n}\n' | t put > /dev/null
+t mv cube g > "$W/o" 2>&1; grep -q 'has a variable called `g`' "$W/o"; reg $? "a rename that a local would capture is refused"
+
+# Inputs that used to be stored in a form that could not be read back.
+printf 'fn f() -> float {\n  return 1e400\n}\n' | t put > "$W/o" 2>&1; grep -q 'too large for a float' "$W/o"; reg $? "a float literal that overflows is refused"
+printf 'fn f() -> int {\n  let o = (7,)\n  return 1\n}\n' | t put > "$W/o" 2>&1; grep -q 'two or more parts' "$W/o"; reg $? "a one-part tuple is refused"
+printf 'fn nxt(c: list[int]) -> int {\n  push(c, 1)\n  return len(c)\n}\nfn f() {\n  let xs = [0, 0, 0]\n  let c: list[int] = []\n  xs[nxt(c)] += 5\n}\n' | t put > "$W/o" 2>&1
+grep -q 'evaluated twice' "$W/o"; reg $? "a compound assignment whose target has a call is refused"
+t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
+
+# Small syntax points.
+printf 'struct S {\n  a: int,\n  b: int // last\n}\nenum E {\n  A,\n  B // last\n}\nfn one() -> int {\n  let _ = 1\n  let _ = "two"\n  return 1\n} // trailing\nfn two() -> int {\n  return 2\n}\n' | t put > "$W/o" 2>&1
+[ $? = 0 ] && ! t show two | grep -q trailing; reg $? "comments after a last field and after a closing brace; let _ twice"
+printf 'fn cr() -> int {\n  return len("a\\rb") + '"'"'\\r'"'"'\n}\n' | t put > /dev/null 2>&1; t show cr | t put > /dev/null 2>&1; reg $? "the \\r escape reads back"
+
+# `m[k] = f()?` is accepted, reads back, and behaves the same every way.
+printf 'fn half(n: int) -> result[int] {\n  if n %% 2 == 1 { return err("odd " + str(n)) }\n  return ok(n / 2)\n}\nfn fill(m: map[text, int], n: int) -> result[int] {\n  m["h"] = half(n)?\n  return ok(m["h"])\n}\nfn main() {\n  let m: map[text, int] = {}\n  match fill(m, 8) { Ok(v) { print(v) } Err(e) { print(e) } }\n  match fill(m, 7) { Ok(v) { print(v) } Err(e) { print(e) } }\n  var i = 0\n  let xs = [1]\n  while xs[i] > 0 {\n    i = i + 1\n  }\n}\n' | t put > /dev/null
+t check > /dev/null 2>&1 && t warm > /dev/null && [ "$(t run --interp --no-warm 2>/dev/null | tr '\n' ' ')" = "4 odd 7 " ] && [ "$(t run --no-warm 2>/dev/null | tr '\n' ' ')" = "4 odd 7 " ]
+reg $? "map assignment with ? is stored, read back and run"
+
+# A fault in a `while` condition names the `while` line, after the body has run.
+a=$(t run --interp --no-warm 2>&1 | grep -c 'while xs\[i\] > 0'); b=$(t run --no-warm 2>&1 | grep -c 'while xs\[i\] > 0')
+[ "$a" = 1 ] && [ "$b" = 1 ]; reg $? "a fault in a while condition is reported on the while line"
+
+# A definition file changed outside the tool is noticed: no stale compiled code.
+printf 'fn answer() -> int {\n  return 41\n}\nfn main() {\n  print(answer())\n}\n' | t put > /dev/null; t warm > /dev/null
+f=$(grep -l 'return 41' "$D"/defs/*.tn); sleep 1; sed -i.bak 's/return 41/return 42/' "$f"; rm -f "$f.bak"
+[ "$(t run --no-warm)" = 42 ] && [ "$(t run --interp --no-warm)" = 42 ]; reg $? "an edit made outside the tool is not hidden by old compiled code"
+
+# Recursion that is too deep is a fault, with earlier output kept, and a
+# release build has the same room as `tern run`.
+printf 'fn deep(n: int) -> int {\n  if n == 0 { return 0 }\n  let below = deep(n - 1)\n  return below + 1\n}\nfn main() {\n  print("before")\n  print(deep(parse_int(input()[0])))\n}\n' | t put > /dev/null
+echo 50000000 | t run --interp --no-warm > "$W/o" 2>&1; grep -q '^before$' "$W/o" && grep -q 'fault: recursion is too deep' "$W/o"; reg $? "interpreted recursion that is too deep faults and keeps its output"
+t warm > /dev/null; echo 50000000 | t run --no-warm > "$W/o" 2>&1; grep -q '^before$' "$W/o" && grep -q 'fault: recursion is too deep' "$W/o"; reg $? "compiled recursion that is too deep faults and keeps its output"
+t build -o "$W/deep" > /dev/null && [ "$(echo 1000000 | "$W/deep" | tail -1)" = 1000000 ]; reg $? "a release build recurses a million deep"
+t run --mix 2 > "$W/o" 2>&1; grep -q 'does not take' "$W/o"; reg $? "an unknown run flag is refused"
+
 # Crash safety. A write killed before its journal is in place changes nothing;
 # one killed after that point is finished by the next command, whatever it is.
 D="$W/crash.db"

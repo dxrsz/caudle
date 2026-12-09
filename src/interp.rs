@@ -23,10 +23,20 @@ pub struct Machine<'a> {
     pub list_len: usize,
     pub map_set: usize,
     pub sort_by: usize,
+    pub fault: usize,
     /// Called with true before, and false after, making the text of a
     /// literal, which is kept for as long as the definition is. A host whose
     /// memory is emptied after each call uses it to keep these apart.
     pub literal: fn(bool),
+    /// The lowest address the stack may reach before a call is refused with a
+    /// fault, or 0 for no check. Without it, recursion that is too deep ends
+    /// the process with no explanation.
+    pub stack_floor: usize,
+    /// How many interpreted calls may be in progress at once, or 0 for no
+    /// limit. A browser's own stack is small and cannot be measured from
+    /// inside, so there the limit is a count.
+    pub max_depth: usize,
+    pub depth: std::cell::Cell<usize>,
 }
 
 /// The machine running, for calls that come back in from C.
@@ -84,13 +94,28 @@ impl<'a> Machine<'a> {
         if !native.is_null() {
             return unsafe { call_ptr(native, args) };
         }
+        let here = 0u8;
+        if (&here as *const u8 as usize) < self.stack_floor {
+            let msg = "recursion is too deep: the stack is full";
+            let text = self.rt(RT_TEXT_NEW, &[msg.as_ptr() as i64, msg.len() as i64]);
+            self.rt(self.fault, &[text]);
+        }
+        let depth = self.depth.get() + 1;
+        if self.max_depth != 0 && depth > self.max_depth {
+            let msg = format!("recursion is too deep: more than {} calls at once (interpreted in a browser; the compiled build goes much deeper)", self.max_depth);
+            let text = self.rt(RT_TEXT_NEW, &[msg.as_ptr() as i64, msg.len() as i64]);
+            self.rt(self.fault, &[text]);
+        }
+        self.depth.set(depth);
         let (f, base) = self.fns[id].expect("definition is neither compiled nor resolved");
         let mut frame = vec![0i64; f.nlocals.max(args.len())];
         frame[..args.len()].copy_from_slice(args);
-        match self.exec(&f.body, &mut frame, ((id as i64) << 24) - base as i64) {
+        let out = match self.exec(&f.body, &mut frame, ((id as i64) << 24) - base as i64) {
             Flow::Ret(v) => v,
             _ => 0,
-        }
+        };
+        self.depth.set(depth - 1);
+        out
     }
 
     /// Evaluates a statement's right-hand side. For `expr?` an error result
@@ -170,6 +195,8 @@ impl<'a> Machine<'a> {
                             Flow::Ret(v) => return Flow::Ret(v),
                             _ => {}
                         }
+                        // The condition is on the `while` line, not the body's last.
+                        unsafe { *self.at = tag + s.line as i64 };
                     }
                 }
                 SK::For { slot, lo, hi, body, .. } => {
@@ -211,6 +238,7 @@ impl<'a> Machine<'a> {
                     let l = self.eval(list, f);
                     let mut i = 0;
                     while i < self.rt(self.list_len, &[l]) {
+                        unsafe { *self.at = tag + s.line as i64 };
                         f[*slot] = self.rt(RT_LIST_GET, &[l, i]);
                         match self.exec(body, f, tag) {
                             Flow::Break => break,
@@ -223,6 +251,19 @@ impl<'a> Machine<'a> {
                 SK::Return(v) => return Flow::Ret(v.as_ref().map_or(0, |v| self.eval(v, f))),
                 SK::Break => return Flow::Break,
                 SK::Continue => return Flow::Continue,
+                // `m[k] = f()?` is stored as `map_set(m, k, f()?)`.
+                SK::Expr(Expr { kind: EK::Call(_, args, Callee::Rt(i)), .. })
+                    if *i == self.map_set && args.len() == 3 && matches!(args[2].kind, EK::Try(_)) =>
+                {
+                    let m = self.eval(&args[0], f);
+                    let k = self.eval(&args[1], f);
+                    match self.tried(&args[2], f) {
+                        Ok(v) => {
+                            self.rt(*i, &[m, k, v]);
+                        }
+                        Err(e) => return Flow::Ret(e),
+                    }
+                }
                 SK::Expr(x) => {
                     if let Err(e) = self.tried(x, f) {
                         return Flow::Ret(e);
@@ -344,14 +385,9 @@ impl<'a> Machine<'a> {
             EK::Neg(v) => self.eval(v, f).wrapping_neg(),
             EK::Not(v) => (self.eval(v, f) == 0) as i64,
             EK::StructLit(_, fields) => {
-                let mut vals = [0i64; 64];
-                let mut big;
-                let vals: &mut [i64] = if fields.len() <= 64 {
-                    &mut vals[..fields.len()]
-                } else {
-                    big = vec![0i64; fields.len()];
-                    &mut big
-                };
+                // On the heap, not the stack: this function recurses, and where
+                // the stack is small (a browser) every byte of its frame counts.
+                let mut vals = vec![0i64; fields.len()];
                 for (_, x, idx) in fields {
                     vals[*idx] = self.eval(x, f);
                 }

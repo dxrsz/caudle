@@ -225,7 +225,12 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let at = native::sym(rt_lib, "tr_at")? as *mut i64;
     let (push, list_len, map_set) = (check::rt_id("push"), check::rt_id("list_len"), check::rt_id("map_set"));
     let sort_by = check::rt_id("sort_by");
-    let machine = interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, literal: |_| {} };
+    // Stop interpreted recursion 32 MB short of the end of the stack.
+    let marker = 0u8;
+    let stack_floor = if cfg!(target_os = "macos") { (&marker as *const u8 as usize).saturating_sub(480 << 20) } else { 0 };
+    let fault = check::rt_id("fault");
+    let machine =
+        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0) };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
@@ -307,6 +312,15 @@ fn real_main() -> R<()> {
     // Absolute, because Cargo and the C compiler are run from other folders.
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    if cmd == "reindex" {
+        // Rebuilding must work when the index is the thing that is damaged.
+        let _ = std::fs::remove_file(dir.join("index"));
+    }
+    if cmd == "run" {
+        if let Some(bad) = rest.iter().find(|a| !["--interp", "--no-warm", "--stats", "--mix", "0", "1"].contains(&a.as_str())) {
+            return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats and --mix 0|1"));
+        }
+    }
     let mut db = Db::open(&dir, matches!(cmd.as_str(), "put" | "rm" | "mv" | "reindex" | "bundle"))?;
     let mut result = command(&mut db, &cmd, rest);
     if result.is_ok() && matches!(cmd.as_str(), "put" | "rm" | "mv") {
@@ -343,7 +357,11 @@ fn refresh_bundles(db: &mut Db, announce: bool) -> R<()> {
                     println!("bundle {} is current", file.display());
                 }
             }
-            Err(e) => println!("bundle {} not updated: {e}", file.display()),
+            Err(e) => println!(
+                "bundle {} NOT updated, so pages keep their old definitions: {e}\n  fix the definitions, or register it again with: tern bundle -o {} NAME...",
+                file.display(),
+                file.display()
+            ),
         }
     }
     Ok(())
@@ -397,6 +415,18 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         "mv" => {
             let [old, new] = rest else { return Err("usage: tern mv OLD NEW".into()) };
             let n = db.mv(old, new)?;
+            // A bundle that names the old function now means the new one.
+            let all = bundles(db);
+            if all.iter().any(|(_, names)| names.contains(old)) {
+                let text: String = all
+                    .iter()
+                    .map(|(f, names)| {
+                        let names: Vec<&str> = names.iter().map(|n| if n == old { new.as_str() } else { n.as_str() }).collect();
+                        format!("{}\t{}\n", f.display(), names.join(" "))
+                    })
+                    .collect();
+                std::fs::write(db.dir.join("bundles"), text).map_err(|e| e.to_string())?;
+            }
             println!("renamed `{old}` to `{new}`; rewrote {n} stored definition(s), recompiled none");
         }
         "ls" => {

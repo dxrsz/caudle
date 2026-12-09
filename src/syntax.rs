@@ -302,6 +302,9 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             }
             if j > i && !after_dot {
                 let x = src[s..j].parse::<f64>().map_err(|_| format!("line {line}: `{}` is not a number", &src[s..j]))?;
+                if !x.is_finite() {
+                    return Err(format!("line {line}: `{}` is too large for a float", &src[s..j]));
+                }
                 out.push((Tok::Float(x), line));
                 i = j;
                 continue;
@@ -315,6 +318,7 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                 (Some(b'\\'), Some(x), Some(b'\'')) => {
                     let v = match x {
                         b'n' => b'\n',
+                        b'r' => b'\r',
                         b't' => b'\t',
                         b'\'' => b'\'',
                         b'\\' => b'\\',
@@ -338,6 +342,7 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                     Some(b'\\') => {
                         let e = match b.get(i + 1) {
                             Some(b'n') => b'\n',
+                            Some(b'r') => b'\r',
                             Some(b't') => b'\t',
                             Some(b'"') => b'"',
                             Some(b'\\') => b'\\',
@@ -664,7 +669,7 @@ impl Parser {
                 let v = self.ident("a variant name")?;
                 let fields = if self.is_sym("(") { self.params()? } else { Vec::new() };
                 variants.push((v, fields));
-                if !self.eat(",") && !matches!(self.peek(), Tok::Nl) && !self.is_sym("}") {
+                if !self.eat(",") && !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym("}") {
                     return self.err("`,` or `}`");
                 }
             }
@@ -688,7 +693,7 @@ impl Parser {
                     break;
                 }
                 fields.push(self.param()?);
-                if !self.eat(",") && !matches!(self.peek(), Tok::Nl) && !self.is_sym("}") {
+                if !self.eat(",") && !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym("}") {
                     return self.err("`,` or `}`");
                 }
             }
@@ -827,7 +832,13 @@ impl Parser {
                     if !matches!(e.kind, EK::Local(..) | EK::Index(..) | EK::Field(..)) {
                         return Err(format!("line {line}: only a variable, `list[i]` or `value.field` can be assigned to"));
                     }
-                    // `a += b` is stored as `a = a + b`: read the target a second time.
+                    // `a += b` is stored as `a = a + b`, which reads the target
+                    // twice. A call in the target would then happen twice.
+                    if has_call(&e) {
+                        return Err(format!(
+                            "line {line}: the left side of a compound assignment is evaluated twice, so it cannot contain a call; put the index or value in a `let` first"
+                        ));
+                    }
                     let after = self.p + 1;
                     self.p = start;
                     let again = self.expr()?;
@@ -1068,6 +1079,9 @@ impl Parser {
                         }
                     }
                     self.expect(")")?;
+                    if parts.len() < 2 {
+                        return Err(format!("line {line}: a tuple has two or more parts; `(x,)` is not one"));
+                    }
                     return Ok(ex(EK::Tuple(parts), line));
                 }
                 self.expect(")")?;
@@ -1093,11 +1107,31 @@ impl Parser {
     }
 }
 
+fn has_call(e: &Expr) -> bool {
+    match &e.kind {
+        EK::Call(..) => true,
+        EK::Field(o, _, _) => has_call(o),
+        EK::Index(l, i) => has_call(l) || has_call(i),
+        EK::Bin(_, l, r) => has_call(l) || has_call(r),
+        EK::Neg(v) | EK::Not(v) => has_call(v),
+        EK::IfElse(c, a, b) => has_call(c) || has_call(a) || has_call(b),
+        EK::Tuple(parts) | EK::ListLit(parts) => parts.iter().any(has_call),
+        EK::Variant(_, _, args, _) => args.iter().any(has_call),
+        EK::StructLit(_, fields) => fields.iter().any(|f| has_call(&f.1)),
+        EK::MapLit(entries) => entries.iter().any(|(k, v)| has_call(k) || has_call(v)),
+        EK::Try(_) => true,
+        _ => false,
+    }
+}
+
 /// Parses any number of definitions. Comment lines directly above a
 /// definition are kept as its documentation.
 pub fn parse_items(src: &str) -> R<Vec<Item>> {
     let mut p = Parser { toks: lex(src)?, p: 0 };
     let mut items = Vec::new();
+    // The line the previous definition ended on: a comment there trails that
+    // definition and is not documentation for the next.
+    let mut ended = 0;
     loop {
         let mut doc = Vec::new();
         loop {
@@ -1105,7 +1139,9 @@ pub fn parse_items(src: &str) -> R<Vec<Item>> {
                 Tok::Nl => p.p += 1,
                 Tok::Sym(";") => p.p += 1,
                 Tok::Comment(c) => {
-                    doc.push(c);
+                    if p.line() != ended {
+                        doc.push(c);
+                    }
                     p.p += 1;
                 }
                 _ => break,
@@ -1115,5 +1151,6 @@ pub fn parse_items(src: &str) -> R<Vec<Item>> {
             return Ok(items);
         }
         items.push(p.item(doc)?);
+        ended = p.toks[p.p - 1].1;
     }
 }

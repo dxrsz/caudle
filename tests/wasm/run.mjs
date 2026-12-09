@@ -18,7 +18,7 @@ const load = (file) => {
 if (bundles[0]) console.log(`definitions loaded: ${load(bundles[0])}`);
 x.run();
 process.stdout.write(log());
-console.log(`memory pages under 64: ${x.memory.buffer.byteLength / 65536 < 64}`);
+console.log(`memory pages under 300: ${x.memory.buffer.byteLength / 65536 < 300}`);
 
 if (bundles[1]) {
   // New definitions into the same running instance: no rebuild, no restart.
@@ -38,3 +38,14 @@ let stopped = false;
 try { x.run_fault(); } catch (e) { stopped = e instanceof WebAssembly.RuntimeError; }
 console.log(`a fault stops the call: ${stopped}`);
 process.stdout.write(log());
+
+try { x.run_too_deep(); } catch (e) {}
+process.stdout.write(log());
+
+// A page will see faults now and then. They must not use the module up.
+for (let i = 0; i < 3000; i++) { try { x.run_fault(); } catch (e) {} }
+x.log_clear();
+let alive = true;
+try { x.run(); } catch (e) { alive = false; }
+console.log(`still working after 3000 faults: ${alive && log().startsWith('("APPLE FIG PEAR", 16)')}`);
+console.log(`memory pages under 512: ${x.memory.buffer.byteLength / 65536 < 512}`);

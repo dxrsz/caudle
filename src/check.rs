@@ -369,6 +369,12 @@ impl<'a> Ck<'a> {
         if name.as_bytes()[0].is_ascii_uppercase() {
             return e(line, format!("variable names start with a lowercase letter: `{name}`"));
         }
+        // `_` holds a value nobody will read: it can be written any number of
+        // times and cannot be used.
+        if name == "_" {
+            self.n += 1;
+            return Ok(self.n - 1);
+        }
         if self.scopes[0].iter().any(|v| v.0 == name) && self.scopes.len() > 1 {
             return e(line, format!("`{name}` is already a parameter of this function; choose another name"));
         }
@@ -456,7 +462,12 @@ impl<'a> Ck<'a> {
                     if init.ty == Ty::Unit {
                         return e(line, format!("`{name}` is given a call that returns nothing"));
                     }
-                    *ty = Some(init.ty.clone());
+                    // The stored form writes this type out, so the definition
+                    // depends on every type named in it, even though the
+                    // text submitted never mentioned them.
+                    let inferred = init.ty.clone();
+                    self.ty(&inferred, line)?;
+                    *ty = Some(inferred);
                 }
                 *slot = self.declare(name, init.ty.clone(), *mutable, line)?;
             }
@@ -466,7 +477,10 @@ impl<'a> Ck<'a> {
                     self.expr(m, None)?;
                     if let Ty::Map(kt, vt) = m.ty.clone() {
                         self.want(k, &kt, "the map key")?;
-                        self.want(value, &vt, "the stored value")?;
+                        self.value(value, Some(&vt))?;
+                        if value.ty != *vt {
+                            return e(line, format!("the stored value must be {vt}, found {}", value.ty));
+                        }
                         let SK::Assign(target, value) = std::mem::replace(&mut s.kind, SK::Break) else { unreachable!() };
                         let EK::Index(m, k) = target.kind else { unreachable!() };
                         let call = EK::Call("@map_set".into(), vec![*m, *k, value], Callee::Rt(rt_id("map_set")));

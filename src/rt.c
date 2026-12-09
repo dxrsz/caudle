@@ -49,6 +49,36 @@ static void tr_die(const char *msg) {
   exit(2);
 }
 
+#ifndef __wasm__
+/* Running out of stack arrives as a signal, not as something the program can
+ * test for. Without this the process would die with whatever it had printed
+ * still unwritten and no word of explanation. The handler runs on its own
+ * small stack, since the usual one is the thing that is full. */
+#include <signal.h>
+#include <unistd.h>
+static void tr_crashed(int sig) {
+  static const char msg[] = "fault: recursion is too deep: the stack is full (or the program crashed)\n";
+  (void)sig;
+  fflush(stdout);
+  if (write(2, msg, sizeof msg - 1)) {}
+  _exit(2);
+}
+__attribute__((constructor)) static void tr_watch_stack(void) {
+  static char alt[1 << 16];
+  stack_t ss;
+  ss.ss_sp = alt;
+  ss.ss_size = sizeof alt;
+  ss.ss_flags = 0;
+  sigaltstack(&ss, 0);
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = tr_crashed;
+  sa.sa_flags = SA_ONSTACK;
+  sigaction(SIGSEGV, &sa, 0);
+  sigaction(SIGBUS, &sa, 0);
+}
+#endif
+
 static void *tr_mem(size_t n) {
   void *p = malloc(n ? n : 1);
   if (!p) tr_die("out of memory");
@@ -618,7 +648,13 @@ API int64_t tr_sort_by(int64_t lw, int64_t before) {
   int64_t n = l->len;
   int64_t *v = tr_mem((size_t)n * 16);
   memcpy(v, l->d, (size_t)n * 8);
+#ifndef TR_STATIC
+  int64_t at = tr_at;
+#endif
   tr_msort_by(v, v + n, n, (tr_before_fn)before);
+#ifndef TR_STATIC
+  tr_at = at; /* a fault below belongs to the sort_by line, not the comparison */
+#endif
   if (l->len != n) tr_die("sort_by: the list changed length while it was being sorted");
   memcpy(l->d, v, (size_t)n * 8);
   free(v);

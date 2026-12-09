@@ -6,7 +6,11 @@ Err("cannot divide 7 by zero")
 [(0, "a"), (1, "b"), (4, "c")]
 said hi
 5.0
+900
 130000
-memory pages under 64: true
+memory pages under 300: true
 a fault stops the call: true
 fault: list index 5 is out of range (length 2)
+fault: list index 5 is out of range (length 0)
+still working after 3000 faults: true
+memory pages under 512: true

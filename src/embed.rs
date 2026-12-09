@@ -46,6 +46,15 @@ thread_local! {
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static ERR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static PRINT: RefCell<fn(&str)> = const { RefCell::new(|_| {}) };
+    static FAULT: RefCell<fn(&str)> = const { RefCell::new(|_| {}) };
+}
+
+/// What to do with a Tern fault, given its message, instead of a Rust panic.
+/// The function should not return: in a page, throw a JavaScript exception
+/// (with wasm-bindgen, `|m| wasm_bindgen::throw_str(m)`), which leaves Rust in
+/// a better state than a panic does. If it does return, the fault panics.
+pub fn set_fault(f: fn(&str)) {
+    FAULT.with(|p| *p.borrow_mut() = f);
 }
 
 /// Where Tern's `print` goes, one line at a time. Nowhere by default.
@@ -102,6 +111,15 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         list_len: rt_id("list_len"),
         map_set: rt_id("map_set"),
         sort_by: rt_id("sort_by"),
+        fault: rt_id("fault"),
+        // The stack here starts just above address zero and grows down. A
+        // call this close to the bottom is refused with a fault, which names
+        // the function; running off the end would name nothing.
+        stack_floor: 48 * 1024,
+        // Measured under Node: about 1,500 interpreted calls fit in the
+        // JavaScript engine's stack. Stop well short, with an explanation.
+        max_depth: 1000,
+        depth: Cell::new(0),
         literal: |on| KEEP.with(|k| k.set(on)),
     };
     let program: &'static Program = Box::leak(Box::new(Program { machine, items, names }));
@@ -122,6 +140,8 @@ pub fn call(name: &str, args: &[i64]) -> i64 {
     let Some(program) = PROGRAM.with(|p| p.get()) else {
         panic!("Tern function `{name}` was called before any definitions were loaded");
     };
+    // A call that faulted never counted its way back up.
+    program.machine.depth.set(0);
     match program.names.get(name) {
         Some(id) => program.machine.call(*id, args),
         None => panic!("no Tern function `{name}` is loaded"),
@@ -151,6 +171,8 @@ pub fn mark() -> usize {
 /// # Safety
 /// Nothing allocated since `mark` may be used afterwards.
 pub unsafe fn reset(mark: usize) {
+    // A literal being made when a fault struck would leave this set.
+    KEEP.with(|k| k.set(false));
     ARENA.with(|a| {
         for (p, size) in a.borrow_mut().drain(mark..) {
             dealloc(p, Layout::from_size_align_unchecked(size, 16));
@@ -203,6 +225,8 @@ unsafe extern "C" fn tr_host_write(fd: i32, p: *const u8, n: i32) {
 #[no_mangle]
 extern "C" fn tr_host_exit(_code: i32) {
     let message = ERR.with(|e| String::from_utf8_lossy(&std::mem::take(&mut *e.borrow_mut())).trim().to_string());
+    let hook = FAULT.with(|f| *f.borrow());
+    hook(&message);
     panic!("{message}");
 }
 

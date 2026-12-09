@@ -74,6 +74,8 @@ fn main() {
   includes the stored names listed at the end, such as `sort_ints`; `tern ls`
   marks every definition that does this.
 - Comments inside a function body are accepted but not stored.
+- Source text is UTF-8. A program has no access to its command line or
+  environment except through a `rust fn`.
 
 ## Types
 
@@ -97,6 +99,12 @@ For a set, use `map[K, bool]` with `has`.
 
 **Ints wrap around silently** when a result does not fit in 64 bits (about
 9.2e18). Nothing faults. If a sum or product can exceed that, use `big`.
+
+**Memory is not given back while a native program runs.** Everything a program
+allocates stays allocated until it exits, so a loop that builds a new list,
+text, map or `big` on every pass uses more memory on every pass. Reuse a
+value where a program runs long. (In a browser, memory is given back after
+each call from the page.)
 
 Lists, maps, structs, tuples and enum values are **references**: assigning or passing
 one does not copy it, and a change made through one name is visible through
@@ -124,8 +132,9 @@ let small = to_int(total % 1000)
   `float(n)` or `big(n)`.
 - `/` on floats is ordinary division. On bigs it truncates toward zero and `%`
   takes the sign of the left operand, as for ints.
-- `print` and `str` write a float as the shortest text that reads back the
-  same, always with a `.` or an exponent: `100.0`, `0.1`, `1e+21`. Dividing a
+- `print` and `str` write a float with the fewest digits that read back the
+  same, always with a `.` or an exponent: `100.0`, `0.1`. Values of 1e16 and
+  above, and below 1e-5, are written with an exponent: `1e+21`, `1.5e-07`. Dividing a
   float by zero gives `inf` (or `nan` for `0.0 / 0.0`), not a fault.
 
 | Call | Result |
@@ -294,12 +303,22 @@ continue
   way gives another name for the chosen list, not a copy.
 - `var side = book.bids` makes `side` another name for the same list:
   `side[0].qty = 1` changes the book.
-- Recursion thousands of calls deep is fine.
+- Recursion hundreds of thousands of calls deep is fine in a native program.
+  Deeper than the stack allows is a fault ("recursion is too deep"), with
+  whatever was printed before it kept. How deep that is differs between the
+  interpreter, compiled code and a release build, so do not rely on a program
+  reaching a particular depth. Interpreted in a browser the limit is 1,000
+  calls.
+- `x += e` is stored, and shown by `tern show`, as `x = x + e`. Because that
+  reads the left side twice, the left side may not contain a call: write
+  `let i = next(c)` and then `xs[i] += 5`.
+- `let _ = f()` discards a value. `_` may be used any number of times and
+  cannot be read.
 
 ## Expressions
 
-- Literals: `42`, `true`, `false`, `"text"` with escapes `\n \t \" \\`, and
-  characters `'a'`, `'\n'`, `'\''`, `'\\'`, `'\0'`. A character is an `int`:
+- Literals: `42`, `true`, `false`, `"text"` with escapes `\n \r \t \" \\`, and
+  characters `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\''`, `'\\'`, `'\0'`. A character is an `int`:
   the byte value. `ord(line, i) == '#'`.
 - Arithmetic on ints: `+ - * / %`. Division truncates toward zero and the
   remainder takes the sign of the left operand (`-7 / 2` is `-3`, `-7 % 2` is
@@ -323,7 +342,7 @@ Output and input:
 | Call | Result |
 |---|---|
 | `print(x)` | Prints an int, bool, text, float or big, then a line break. |
-| `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line (input of just one line break is one empty line); a last line without one is still returned; a `\r` directly before a line break is removed (any other `\r` is kept). Empty input gives an empty list. |
+| `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line (input of just one line break is one empty line); a last line without one is still returned; a `\r` directly before a line break is removed (any other `\r` is kept). Empty input gives an empty list. It reads everything the first time it is called; a second call gives an empty list. |
 | `fault(t)` | Stops the program with the message `t`. |
 
 Text (positions count bytes, from 0):
@@ -337,7 +356,7 @@ Text (positions count bytes, from 0):
 | `chr(n)` | A one-byte text, `n` from 0 to 255. |
 | `find(t, part)` | Position of the first occurrence of `part`, or `-1`. |
 | `split(t, sep)` | The pieces of `t` between occurrences of `sep`. `split("a,,b", ",")` is `["a", "", "b"]`; `split("", ",")` is `[""]`. `sep` must not be empty. |
-| `fields(t)` | The pieces of `t` separated by runs of spaces and tabs, with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
+| `fields(t)` | The pieces of `t` separated by runs of spaces, tabs and line ends (`\r`, `\n`), with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
 | `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. A text of only separators gives an empty list. |
 | `words(t)` | The longest runs of ASCII letters: `words("Don't stop9now")` is `["Don", "t", "stop", "now"]`. |
 | `pad_left(t, width, fill)` | `t` with the one-byte text `fill` added on the left until it is `width` bytes long: `pad_left(str(7), 3, "0")` is `"007"`. Longer text is returned unchanged. |
@@ -400,7 +419,7 @@ Maps:
 | `m[k]` | The value for `k`. Fault if absent. |
 | `m[k] = v` | Adds or replaces. |
 | `remove(m, k)` | Removes the key if present. |
-| `keys(m)` | A new `list[K]` of the keys, in the order they were first added. |
+| `keys(m)` | A new `list[K]` of the keys, in the order they were added. A key that is removed and added again goes to the end. |
 
 `m[k] += 1` needs the key to exist (a missing key is a fault when it runs,
 not an error at `put`); to count, write `m[k] = get(m, k, 0) + 1`. A map or
@@ -515,6 +534,10 @@ How values cross:
   UTF-8 check: `rust fn count(re: Regex, line_bytes: text) -> int`. Use this,
   with a byte-oriented API such as `regex::bytes::Regex`, for text that came
   from `input()` and may not be UTF-8; a plain `text` parameter would fault.
+- Inside a Rust body, refer to a `rust type` by its Rust path
+  (`regex::Regex`), not its Tern name. A `rust type` cannot be put inside a
+  tuple or list that crosses. A crate needed only for its traits still needs
+  its own `crate` line.
 - Structs, enums, maps, `big` and `result` cross only as `tern::Any`; to let
   Rust read their contents, pass the parts. To return several things, return
   a tuple. A Rust `Result` returned from a body
@@ -550,6 +573,14 @@ function appears in Rust under its own name.
   `rust fn` is refused.
 - Nothing is kept between calls, so write these as plain functions of their
   arguments. `print` goes to a hook the Rust side sets; `input()` is empty.
+- Text comes back to Rust as a `String`; bytes that are not UTF-8 are
+  replaced, so keep such text as numbers if the page needs it exactly.
+- A fault ends the call. By default it is a Rust panic; a page should give
+  `tern_host::set_fault` a function that throws a JavaScript exception
+  instead. Either way treat a fault in a page as a bug to fix, not something
+  to recover from repeatedly: each one leaves a little stack unreclaimed.
+- Link the page with a larger stack than WebAssembly's default 1 MB, for
+  example `cargo:rustc-link-arg=-zstack-size=16777216` in its `build.rs`.
 - The same command also writes `tern_rt.o` and `tern_hot.rs`: the same
   functions, interpreted by a page that links the `tern` library and loads
   their definitions as text. `tern bundle -o FILE NAME...` keeps that text in

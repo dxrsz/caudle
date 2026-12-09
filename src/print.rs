@@ -39,6 +39,7 @@ fn quote(s: &str) -> String {
     for c in s.chars() {
         match c {
             '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
@@ -134,6 +135,7 @@ fn wide_op(bare: &str) -> Option<Op> {
 fn char_lit(c: u8) -> Option<String> {
     Some(match c {
         b'\n' => "'\\n'".into(),
+        b'\r' => "'\\r'".into(),
         b'\t' => "'\\t'".into(),
         b'\'' => "'\\''".into(),
         b'\\' => "'\\\\'".into(),
@@ -420,8 +422,11 @@ impl<'a> Pr<'a> {
             SK::Break => out.push_str(&format!("{pad}break\n")),
             SK::Continue => out.push_str(&format!("{pad}continue\n")),
             SK::Expr(x) => {
-                if let (true, EK::Call(n, a, _)) = (self.sugar, &x.kind) {
-                    if n == "@map_set" && a.len() == 3 {
+                // `m[k] = v` is stored as a call, except when `v` ends in `?`:
+                // that is only allowed on the right of an assignment, so the
+                // assignment is what must be read back.
+                if let EK::Call(n, a, _) = &x.kind {
+                    if n == "@map_set" && a.len() == 3 && (self.sugar || matches!(a[2].kind, EK::Try(_))) {
                         out.push_str(&format!("{pad}{}[{}] = {}\n", self.expr(&a[0], 7), self.expr(&a[1], 1), self.expr(&a[2], 1)));
                         return;
                     }

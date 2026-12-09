@@ -42,3 +42,8 @@ fn say(t: text) {
   print("said " + t)
   print(parse_float("2.5") * 2)
 }
+
+fn depth(n: int) -> int {
+  if n == 0 { return 0 }
+  return 1 + depth(n - 1)
+}

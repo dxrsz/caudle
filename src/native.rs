@@ -77,7 +77,14 @@ pub fn shared(src: &Path, out: &Path) -> R<()> {
 }
 
 pub fn executable(src: &Path, out: &Path, extra: &[String]) -> R<()> {
-    run(Command::new(cc()).args(["-O2", "-w", "-o"]).arg(out).arg(src).args(extra).arg("-lm"))
+    let mut cmd = Command::new(cc());
+    cmd.args(["-O2", "-w", "-o"]).arg(out).arg(src).args(extra).arg("-lm");
+    // The same stack `tern run` has, so a program that runs there does not
+    // overflow once built. (The most arm64 macOS allows.)
+    if cfg!(target_os = "macos") {
+        cmd.arg("-Wl,-stack_size,0x20000000");
+    }
+    run(&mut cmd)
 }
 
 /// The runtime as a shared library, built once per runtime version.

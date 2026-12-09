@@ -321,5 +321,7 @@ fn App() -> impl IntoView {
 fn main() {
     console_error_panic_hook::set_once();
     shared::tern_host::set_print(|line| leptos::logging::log!("{line}"));
+    // A Tern fault becomes a JavaScript exception, not a Rust panic.
+    shared::tern_host::set_fault(|message| leptos::wasm_bindgen::throw_str(message));
     leptos::mount::mount_to_body(App);
 }

@@ -169,3 +169,46 @@ What they reported was mostly places where the spec had not caught up: the
 appear; that a `rust fn` body may return a Rust `Result`. Those are fixed.
 Still wanted: a sorted container or a priority queue of structs (orderbook),
 and top-level constants (route).
+
+## Applications (six agents, looking for bugs)
+
+Six Opus 5.5 agents each built a moderately complex application from SPEC.md,
+in stages, comparing every way of running, and reported what broke. Five
+applications were finished; the sixth agent attacked the tool directly.
+
+| Agent | Built | Size | Bugs found |
+|---|---|---|---|
+| Spreadsheet | Formulas, ranges, dependency order, cycles, undo | 60 definitions, 1,075 lines | release stack |
+| Lisp | Closures, big integers, tail calls, 65 built-ins | 48 definitions, 1,100 lines | release stack, lost output, `let _` |
+| JSON query | A small `jq` on `serde_json` and `regex` | 82 definitions, 600 lines | `+=` evaluated twice, release stack |
+| Web service | URL shortener with statistics on `tiny_http` | 49 definitions, 640 lines | rename of a type |
+| Browser library | Markdown renderer as WebAssembly | 55 definitions, 960 lines | faults and recursion in WebAssembly |
+| Breaker | (none; fuzzers and attack scripts) | about 260 generated programs | rename capture, unreadable stored forms, fault lines, stale code |
+
+No agent found a case where interpreted, compiled, mixed and release runs
+computed different results, other than how deep they could recurse. The
+breaker's 260 generated programs, about 40 of which fault, agreed in all six
+ways of running, fault messages included.
+
+Confirmed and fixed, each with a regression test in `tests/run.sh` or
+`tests/wasm.sh`:
+
+| Bug | Severity |
+|---|---|
+| `mv` of a type missed inferred `let` types, leaving a database that failed `check` | data loss |
+| `mv` to a name a local variable already had silently rebound calls to the local | wrong result |
+| `1e400` was stored as `inf`, and `(7,)` as `(7)`; neither could be read back | database unusable |
+| `xs[next(c)] += 5` called `next` twice | wrong result |
+| Release executables had an 8 MB stack against 512 MB under `tern run` | crash |
+| Running out of stack aborted with no fault and lost printed output | crash |
+| A fault in a `while` condition was reported on the wrong line | misleading |
+| Compiled code stayed in use after a `defs/` file was changed outside the tool | wrong result |
+| `m[k] = f()?` was refused; once accepted, its stored form could not be read back | wrongly refused |
+| In WebAssembly, each fault kept its memory, and thousands made the module unusable | crash |
+| Interpreted WebAssembly overflowed at about 1,500 calls with no explanation | crash |
+| `mv` of a function left bundles naming the old one | stale page |
+| A comment after the last field of a struct; a comment after `}` taken as the next definition's documentation; `let _` twice; no `\r` escape; unknown `run` flags ignored | small |
+
+Not fixed, and now stated in SPEC.md: memory is never given back in a native
+program (the Lisp agent measured a million-iteration loop at 1.8 GB), and how
+deep recursion can go differs between ways of running.

@@ -7,8 +7,9 @@ Err("cannot divide 7 by zero")
 [(0, "a"), (1, "b"), (4, "c")]
 said hi
 5.0
+900
 130000
-memory pages under 64: true
+memory pages under 300: true
 changed definitions loaded: true
 ("APPLE FIG PEAR", 16)
 Ok(3.5)
@@ -20,3 +21,7 @@ refused: `checked_ratio` is now `fn(int, int, int) -> result[float]` but this pa
 a fault stops the call: true
 fault: list index 5 is out of range (length 2)
   at boom, line 2: return xs[5]
+fault: recursion is too deep: more than 1000 calls at once (interpreted in a browser; the compiled build goes much deeper)
+  at depth, line 5: return 1 + depth(n - 1)
+still working after 3000 faults: true
+memory pages under 512: true

@@ -44,11 +44,10 @@ pub unsafe extern "C" fn load_bundle(p: *const u8, n: usize) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn run() {
-    // Record only what the fault said, not where in the Rust it surfaced.
-    std::panic::set_hook(Box::new(|info| {
-        let message = info.payload().downcast_ref::<String>().cloned().unwrap_or_default();
-        note(&message);
-    }));
+    // Record what a fault says. Set once: after a fault Rust still believes it
+    // is panicking, and the hook cannot be changed then.
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| tern_app::tern_host::set_fault(note));
     tern_app::tern_host::set_print(note);
     note(&format!("{:?}", tern_app::shout(vec!["pear", "apple", "pear", "fig"])));
     note(&format!("{:?}", tern_app::checked_ratio(7, 2)));
@@ -57,6 +56,8 @@ pub extern "C" fn run() {
     note(&format!("{:?}", tern_app::describe(6.25, true)));
     note(&format!("{:?}", tern_app::pairs(3)));
     tern_app::say("hi");
+    // Recursion thousands deep must work in a page too.
+    note(&format!("{}", tern_app::depth(900)));
     // Memory is handed back after every call: many calls must not grow it.
     let mut total = 0;
     for i in 0..if tern_app::HOT { 20000 } else { 200000 } {
@@ -84,4 +85,16 @@ pub extern "C" fn log_len() -> usize {
 #[no_mangle]
 pub extern "C" fn log_clear() {
     LOG.with(|l| l.borrow_mut().clear());
+}
+
+/// How deep recursion can go: for finding the limit.
+#[no_mangle]
+pub extern "C" fn probe_depth(n: i64) -> i64 {
+    tern_app::depth(n)
+}
+
+/// Recursion past what the interpreter allows in a page: a fault that says so.
+#[no_mangle]
+pub extern "C" fn run_too_deep() -> i64 {
+    if tern_app::HOT { tern_app::depth(5000) } else { tern_app::boom(Vec::<i64>::new()) }
 }

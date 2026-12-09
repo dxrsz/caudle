@@ -16,7 +16,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-5";
+pub const VERSION: &str = "cgen-6";
 
 struct Gen<'a> {
     db: &'a Db,
@@ -282,6 +282,10 @@ impl<'a> Gen<'a> {
             SK::While(c, body) => {
                 self.line("for (;;) {");
                 self.ind += 1;
+                // The condition is on the `while` line, each time round.
+                if !self.release {
+                    self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
+                }
                 let c = self.expr(c);
                 self.line(&format!("if (!{c}) break;"));
                 self.ind -= 1;
@@ -346,6 +350,9 @@ impl<'a> Gen<'a> {
                 let i = self.temp("0");
                 self.line(&format!("for (; {i} < tr_list_len({l}); {i}++) {{"));
                 self.ind += 1;
+                if !self.release {
+                    self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
+                }
                 self.line(&format!("v{slot} = tr_list_get({l}, {i});"));
                 self.ind -= 1;
                 self.block(body);

@@ -373,6 +373,9 @@ tern.db/
 
 ## Limits
 
+- Recursion depth differs between ways of running. Each reports running out
+  of stack as a fault, but a program that just fits in one may not in another,
+  and interpreted code in a browser stops at 1,000 calls.
 - Memory is never freed. There is no manual memory control, and there are no
   closures, user generics, modules or concurrency.
 - Floats and big integers are stored as calls into the runtime. In release

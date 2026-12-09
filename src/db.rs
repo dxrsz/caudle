@@ -153,6 +153,20 @@ impl Db {
                 io(std::fs::remove_file(&journal), &journal)?;
             }
         }
+        // A definition file newer than the index was changed by something
+        // other than this tool (an editor, git). The index's hashes decide
+        // which compiled code is current, so it must be rebuilt first.
+        let indexed = std::fs::metadata(&index).and_then(|m| m.modified()).ok();
+        let stale = indexed.is_some_and(|at| {
+            std::fs::read_dir(&defs_dir).into_iter().flatten().flatten().any(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m > at))
+        });
+        if stale {
+            if !write {
+                drop(guard);
+                guard = lock(dir, true)?;
+            }
+            let _ = std::fs::remove_file(&index);
+        }
         let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new(), _lock: None };
         match std::fs::read_to_string(&index) {
             Ok(text) => db.read_index(&text)?,
@@ -389,6 +403,9 @@ impl Db {
         let mut errors = Vec::new();
         for id in &todo {
             let d = self.defs.get_mut(id).unwrap();
+            // For a stored definition, how `tern show` prints it, taken before
+            // checking: a check that fails can leave it half rewritten.
+            let shown = if rechecked.contains(id) { crate::print::short().item(&d.item) } else { String::new() };
             match check_item(&mut d.item, &env) {
                 Ok(deps) => {
                     d.deps = deps;
@@ -400,7 +417,6 @@ impl Db {
                     } else {
                         ""
                     };
-                    let shown = if rechecked.contains(id) { crate::print::short().item(&d.item) } else { String::new() };
                     for line in e.lines() {
                         errors.push(format!("error in {} `{}`{why}: {line}", d.item.kind_word(), d.item.name));
                         // For a stored definition, show the line itself.
@@ -501,6 +517,20 @@ impl Db {
             touched.push(id);
         }
         self.load(&touched)?;
+        // If a function being rewritten has a variable called `new`, its uses
+        // of the definition would turn into uses of that variable.
+        for t in &touched {
+            if let ItemKind::Fn(f) = &self.defs[t].item.kind {
+                let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+                local_names(&f.body, &mut locals);
+                if locals.contains(&new) {
+                    return Err(format!(
+                        "`{}` has a variable called `{new}`, which would hide the renamed definition there; choose another name",
+                        self.defs[t].item.name
+                    ));
+                }
+            }
+        }
         for t in &touched {
             let d = self.defs.get_mut(t).unwrap();
             rename_item(&mut d.item, old, new);
