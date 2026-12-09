@@ -59,6 +59,10 @@ check enums /dev/null "$W/want" "enums, match, sort_by, value-if, heap"
 printf 'enum E { A, B(n: int) }\nfn f(e: E) -> int {\n  match e {\n    A { return 1 }\n  }\n}\n' | "$T" --db "$W/enums.db" put 2>&1 | grep -q 'does not cover B' \
   && echo "ok   a match must cover every variant" || { echo "FAIL exhaustiveness"; fail=1; }
 
+load wide
+{ cat tests/wide.out; echo "exit 0"; } > "$W/want"
+check wide /dev/null "$W/want" "floats, big integers, tuples, results and ?"
+
 load faults
 n=1
 for msg in "list index 3 is out of range (length 3)" "division by zero" "pop from an empty list" \

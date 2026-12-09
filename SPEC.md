@@ -80,22 +80,24 @@ fn main() {
 | Type | Notes |
 |---|---|
 | `int` | 64-bit signed; `+ - *` wrap around on overflow. |
+| `float` | 64-bit floating point. Literals need a `.` or an exponent: `1.0`, `2.5e-3`. |
+| `big` | An integer of any size. Slower than `int`; use it when 64 bits are not enough. |
 | `bool` | `true`, `false`. |
 | `text` | A sequence of bytes. Cannot be changed in place. |
 | `list[T]` | Growable, zero-based. |
 | `map[K, V]` | K is `int` or `text`. Remembers the order keys were first added. |
+| `(A, B)` | A tuple of two or more values, possibly of different types. |
+| `result[T]` | Either a `T` or an error message (see "Results"). |
 | `Name` | A struct, or an enum: one of several variants (see "Enums"). |
 
-There is no null, no floating point, no tuples, no function values and no user
-generics. To return several things, return a struct. To report failure,
-return an enum such as `enum Parsed { Ok(value: int), Err(message: text) }`.
+There is no null, no function values and no user generics. To return several
+things, return a tuple or a struct. To report failure, return a `result[T]`.
 For a set, use `map[K, bool]` with `has`.
 
 **Ints wrap around silently** when a result does not fit in 64 bits (about
-9.2e18). Nothing faults. If a sum or product can exceed that, split it into
-parts yourself, or use a Rust big-integer crate (see "Using Rust").
+9.2e18). Nothing faults. If a sum or product can exceed that, use `big`.
 
-Lists, maps, structs and enum values are **references**: assigning or passing
+Lists, maps, structs, tuples and enum values are **references**: assigning or passing
 one does not copy it, and a change made through one name is visible through
 the others. This is true however you got the name: after `let o = orders[i]`,
 `o.qty = 0` changes the order in the list (`let` only stops `o` itself being
@@ -105,6 +107,88 @@ parameter (`p.pos += 1`) though not to the parameter itself.
 Text is bytes. Nothing requires it to be UTF-8: `input()`, `len`, `ord`,
 `substr` and the rest work on any bytes, and `is_alpha` and friends are false
 for bytes 128 and above.
+
+## Numbers
+
+```
+let half = 7.0 / 2          // 3.5: an int beside a float or big is converted
+let n = int(3.99)           // 3: float to int drops the fraction
+let total = big(1) * 999999999999 * 999999999999
+let small = to_int(total % 1000)
+```
+
+- `+ - * / %` and the comparisons work on two floats or two bigs. If one side
+  is an `int` it is converted. A float and a big cannot be mixed.
+- Passing an int where a function expects a float or big is an error: write
+  `float(n)` or `big(n)`.
+- `/` on floats is ordinary division. On bigs it truncates toward zero and `%`
+  takes the sign of the left operand, as for ints.
+- `print` and `str` write a float as the shortest text that reads back the
+  same, always with a `.` or an exponent: `100.0`, `0.1`, `1e+21`. Dividing a
+  float by zero gives `inf` (or `nan` for `0.0 / 0.0`), not a fault.
+
+| Call | Result |
+|---|---|
+| `float(n)`, `int(x)`, `round(x)` | int to float; float to int dropping the fraction; float to the nearest int (halves away from zero). `int` and `round` fault if the value does not fit. |
+| `sqrt(x)`, `floor(x)`, `pow(x, y)`, `abs(x)`, `min(x, y)`, `max(x, y)` | On floats. |
+| `parse_float(t)` | The float written in `t`. Fault if it is not a number. |
+| `big(n)`, `to_int(b)` | int to big; big to int (fault if it does not fit). |
+| `parse_big(t)` | The integer written in `t`: an optional sign, then digits. Fault otherwise. |
+| `big_pow(b, n)`, `abs(b)` | `b` to the power of the int `n`; absolute value. |
+| `str(x)`, `print(x)` | Work on floats and bigs. |
+
+## Tuples
+
+```
+fn min_max(xs: list[int]) -> (int, int) {
+  ...
+  return (lo, hi)
+}
+
+let (lo, hi) = min_max(xs)       // one name per part; `_` skips a part
+let pair = ("k", 2.5)
+print(pair.0 + str(pair.1))      // positions are .0, .1, ...
+let ps: list[(text, int)] = []
+push(ps, ("a", 1))
+```
+
+`var (a, b) = ...` makes the names reassignable. Tuples cannot be compared
+with `==`.
+
+## Results
+
+`result[T]` holds either a value of type `T` or an error message.
+
+```
+fn parse_point(t: text) -> result[(int, int)] {
+  let parts = fields(t, ",")
+  if len(parts) != 2 { return err("expected x,y but got " + t) }
+  return ok((parse_int(parts[0]), parse_int(parts[1])))
+}
+
+fn distance(a: text, b: text) -> result[float] {
+  let (x1, y1) = parse_point(a)?     // on an error, return it from distance
+  let (x2, y2) = parse_point(b)?
+  let dx = float(x2 - x1)
+  let dy = float(y2 - y1)
+  return ok(sqrt(dx * dx + dy * dy))
+}
+
+match distance("0,0", "3,4") {
+  Ok(d) { print(d) }
+  Err(message) { print("error: " + message) }
+}
+```
+
+- `ok(value)` and `err(message)` build a result. An `err` takes its type from
+  where it is used (a `return`, a typed `let`, an argument).
+- `expr?` gives the value of an `Ok`, and for an `Err` returns that error from
+  the enclosing function at once. The function must itself return a
+  `result[...]` (of any type). `?` must be the last thing on the right-hand
+  side of a `let`, an assignment, or a statement on its own: write
+  `let v = f(x)?` and then use `v`; `g(f(x)?)` is not allowed.
+- `match` on a result has the arms `Ok(value)` and `Err(message)`.
+  `is_ok(r)` tests without unpacking.
 
 ## Enums
 
@@ -342,13 +426,16 @@ How values cross:
 | `bool` | `bool` | `bool` |
 | `text` | `&str` (a fault if it is not UTF-8) | `String`, `&str`, `Cow<str>`, `char`, `Vec<u8>`, `&[u8]` |
 | `list[T]` | `Vec<...>` of the above (`Vec<&str>` for `list[text]`) | `Vec<...>` of the above |
+| `float` | `f64` | `f64`, `f32` |
+| `(A, B)` (up to four parts) | a Rust tuple of the above | a Rust tuple of the above |
 | a `rust type` | `&mut Type` | `Type` |
 | nothing | | `()` |
 
 - A `text` parameter whose name ends in `_bytes` arrives as `&[u8]` with no
   UTF-8 check: `rust fn count(re: Regex, line_bytes: text) -> int`.
-- Structs, enums and maps cannot cross; pass their parts. To return several
-  things, return a list or make several calls.
+- Structs, enums, maps, `big` and `result` cannot cross; pass their parts. To
+  return several things, return a tuple. A Rust `Result` returned from a body
+  is not a Tern `result`: its `Err` is a fault.
 - Inside a body you may write `use` lines and call `&self` or `&mut self`
   methods on a `rust type` parameter.
 - The `= path` form passes the parameters exactly as received. It suits
@@ -381,4 +468,5 @@ operation: `@print_int`, `@print_text`, `@print_bool`, `@list_len`,
 `@text_len`, `@map_len`, `@int_to_text`, `@bool_to_text`, `@text_concat`,
 `@text_eq`, `@text_cmp`, `@map_get`, `@map_set`, `@map_has`, `@map_get_or`,
 `@map_remove`, `@map_keys`, `@sort_ints`, `@sort_texts`, `@order_ints`,
-`@order_texts`. You never need to write these.
+`@order_texts`, and for floats and bigs `@float_add`, `@big_mul`,
+`@float_lt` and so on. You never need to write these.

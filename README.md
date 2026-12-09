@@ -136,7 +136,8 @@ each function you name, from the signature you give it:
   the same way. Release builds link it statically.
 
 What it does not do: bind a crate's API without you naming the functions, let
-Rust call back into Tern, or pass structs, enums and maps across.
+Rust call back into Tern, or pass structs, enums and maps across. Ints, floats,
+bools, text, lists, tuples and Rust handles do cross.
 
 ## Measurements
 
@@ -235,9 +236,12 @@ tern.db/
 
 ## Limits
 
-- Memory is never freed. There is no manual memory control, no floating
-  point, no tuples, closures, user generics, modules or concurrency. Ints
-  wrap on overflow and there is no wider integer. It is not yet a systems language; it shows the tooling shape
+- Memory is never freed. There is no manual memory control, and there are no
+  closures, user generics, modules or concurrency.
+- Floats and big integers are stored as calls into the runtime. In release
+  builds the C compiler inlines them; in development builds each operation is
+  a call.
+- `?` works only as the whole right-hand side of a statement. It is not yet a systems language; it shows the tooling shape
   around a small one.
 - Comments inside function bodies are dropped on write. Only the comment block
   above a definition is kept.

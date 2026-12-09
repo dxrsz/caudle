@@ -16,7 +16,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-3";
+pub const VERSION: &str = "cgen-4";
 
 struct Gen<'a> {
     db: &'a Db,
@@ -85,6 +85,22 @@ impl<'a> Gen<'a> {
                 self.ind -= 1;
                 self.line("}");
                 t
+            }
+            EK::Float(x) => format!("(int64_t)UINT64_C({})", x.to_bits()),
+            EK::Tuple(parts) => {
+                let vals: Vec<String> = parts.iter().map(|x| self.expr(x)).collect();
+                let t = self.temp(&format!("tr_alloc({})", parts.len()));
+                for (i, v) in vals.iter().enumerate() {
+                    self.line(&format!("((int64_t *){t})[{i}] = {v};"));
+                }
+                t
+            }
+            // `expr?`: an error result is returned from the function as it is.
+            EK::Try(inner) => {
+                let r = self.expr(inner);
+                let r = self.temp(&r);
+                self.line(&format!("if (((int64_t *){r})[0]) return {r};"));
+                self.temp(&format!("((int64_t *){r})[1]"))
             }
             // The address of the function, for the runtime's sort to call.
             EK::FnRef(_, id) => {
@@ -269,6 +285,15 @@ impl<'a> Gen<'a> {
                 self.line("}");
                 self.ind -= 1;
                 self.line("}");
+            }
+            SK::LetTuple { names, init, .. } => {
+                let v = self.expr(init);
+                let v = self.temp(&v);
+                for (i, (name, slot)) in names.iter().enumerate() {
+                    if name != "_" {
+                        self.line(&format!("v{slot} = ((int64_t *){v})[{i}];"));
+                    }
+                }
             }
             SK::Match { subject, arms, els } => {
                 self.line("{");

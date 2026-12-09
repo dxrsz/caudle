@@ -83,6 +83,22 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Evaluates a statement's right-hand side. For `expr?` an error result
+    /// comes back as `Err`, to be returned from the function unchanged.
+    #[inline]
+    fn tried(&self, e: &Expr, f: &mut [i64]) -> Result<i64, i64> {
+        let EK::Try(inner) = &e.kind else { return Ok(self.eval(e, f)) };
+        let r = self.eval(inner, f);
+        unsafe {
+            let p = r as *const i64;
+            if *p == 0 {
+                Ok(*p.add(1))
+            } else {
+                Err(r)
+            }
+        }
+    }
+
     #[inline]
     fn rt(&self, i: usize, args: &[i64]) -> i64 {
         unsafe { call_ptr(self.rt[i], args) }
@@ -92,18 +108,40 @@ impl<'a> Machine<'a> {
         for s in body {
             unsafe { *self.at = tag + s.line as i64 };
             match &s.kind {
-                SK::Let { init, slot, .. } => f[*slot] = self.eval(init, f),
+                SK::Let { init, slot, .. } => match self.tried(init, f) {
+                    Ok(v) => f[*slot] = v,
+                    Err(e) => return Flow::Ret(e),
+                },
+                SK::LetTuple { names, init, .. } => match self.tried(init, f) {
+                    Ok(v) => {
+                        for (i, (name, slot)) in names.iter().enumerate() {
+                            if name != "_" {
+                                f[*slot] = unsafe { *(v as *const i64).add(i) };
+                            }
+                        }
+                    }
+                    Err(e) => return Flow::Ret(e),
+                },
                 SK::Assign(target, value) => match &target.kind {
-                    EK::Local(_, slot) => f[*slot] = self.eval(value, f),
+                    EK::Local(_, slot) => match self.tried(value, f) {
+                        Ok(v) => f[*slot] = v,
+                        Err(e) => return Flow::Ret(e),
+                    },
                     EK::Index(l, i) => {
                         let l = self.eval(l, f);
                         let i = self.eval(i, f);
-                        let v = self.eval(value, f);
+                        let v = match self.tried(value, f) {
+                            Ok(v) => v,
+                            Err(e) => return Flow::Ret(e),
+                        };
                         self.rt(RT_LIST_SET, &[l, i, v]);
                     }
                     EK::Field(o, _, idx) => {
                         let o = self.eval(o, f);
-                        let v = self.eval(value, f);
+                        let v = match self.tried(value, f) {
+                            Ok(v) => v,
+                            Err(e) => return Flow::Ret(e),
+                        };
                         unsafe { *(o as *mut i64).add(*idx) = v };
                     }
                     _ => unreachable!(),
@@ -176,7 +214,9 @@ impl<'a> Machine<'a> {
                 SK::Break => return Flow::Break,
                 SK::Continue => return Flow::Continue,
                 SK::Expr(x) => {
-                    self.eval(x, f);
+                    if let Err(e) = self.tried(x, f) {
+                        return Flow::Ret(e);
+                    }
                 }
             }
         }
@@ -226,6 +266,15 @@ impl<'a> Machine<'a> {
                 }
             }
             EK::FnRef(..) => 0,
+            EK::Float(x) => x.to_bits() as i64,
+            EK::Tuple(parts) => {
+                let vals: Vec<i64> = parts.iter().map(|x| self.eval(x, f)).collect();
+                let p = self.rt(RT_ALLOC, &[vals.len() as i64]);
+                unsafe { std::ptr::copy_nonoverlapping(vals.as_ptr(), p as *mut i64, vals.len()) };
+                p
+            }
+            // Reached only through `tried`, which handles the error case.
+            EK::Try(inner) => self.eval(inner, f),
             EK::Call(_, args, callee) => {
                 let mut a = [0i64; MAX_PARAMS];
                 for (i, x) in args.iter().enumerate() {

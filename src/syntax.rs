@@ -16,6 +16,12 @@ pub enum Ty {
     Unit,
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
+    Float,
+    /// An integer of any size.
+    Big,
+    Tuple(Vec<Ty>),
+    /// `result[T]`: a T, or an error message.
+    Result(Box<Ty>),
     Struct(String),
     /// The type of a binding whose value failed to check; it only exists
     /// while more errors are being collected.
@@ -31,6 +37,13 @@ impl std::fmt::Display for Ty {
             Ty::Unit => write!(f, "nothing"),
             Ty::List(t) => write!(f, "list[{t}]"),
             Ty::Map(k, v) => write!(f, "map[{k}, {v}]"),
+            Ty::Float => write!(f, "float"),
+            Ty::Big => write!(f, "big"),
+            Ty::Result(t) => write!(f, "result[{t}]"),
+            Ty::Tuple(ts) => {
+                let parts: Vec<String> = ts.iter().map(|t| t.to_string()).collect();
+                write!(f, "({})", parts.join(", "))
+            }
             Ty::Error => write!(f, "?"),
             Ty::Struct(n) => write!(f, "{n}"),
         }
@@ -92,6 +105,11 @@ pub enum EK {
     IfElse(Box<Expr>, Box<Expr>, Box<Expr>),
     /// A function named as an argument (only `sort_by` takes one), with its id.
     FnRef(String, usize),
+    Float(f64),
+    Tuple(Vec<Expr>),
+    /// `expr?`: the value of a `result`, or return its error from the
+    /// function. Only valid as the whole right-hand side of a statement.
+    Try(Box<Expr>),
 }
 
 pub struct Stmt {
@@ -108,6 +126,8 @@ pub enum SK {
     /// `for x in xs`: visits positions 0, 1, ... while they exist.
     ForEach { var: String, slot: usize, list: Expr, body: Vec<Stmt> },
     Match { subject: Expr, arms: Vec<Arm>, els: Option<Vec<Stmt>> },
+    /// `let (a, b) = pair`
+    LetTuple { names: Vec<(String, usize)>, mutable: bool, init: Expr },
     Return(Option<Expr>),
     Break,
     Continue,
@@ -171,12 +191,13 @@ impl Item {
 
 pub const KEYWORDS: &[&str] = &[
     "fn", "struct", "let", "var", "if", "else", "while", "for", "in", "return", "break",
-    "continue", "true", "false", "int", "bool", "text", "list", "map", "enum", "match",
+    "continue", "true", "false", "int", "bool", "text", "list", "map", "enum", "match", "float",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
     Int(i64),
+    Float(f64),
     Char(u8),
     Str(String),
     Ident(String),
@@ -192,6 +213,7 @@ fn show(t: &Tok) -> String {
     match t {
         Tok::Int(n) => format!("`{n}`"),
         Tok::Char(_) => "a character".into(),
+        Tok::Float(x) => format!("`{x:?}`"),
         Tok::Str(_) => "a text literal".into(),
         Tok::Ident(s) => format!("`{s}`"),
         Tok::Sym(s) => format!("`{s}`"),
@@ -204,7 +226,7 @@ fn show(t: &Tok) -> String {
 
 const SYMS2: &[&str] = &["->", "..", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%="];
 const SYMS1: &[&str] = &[
-    "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!",
+    "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!", "?",
 ];
 
 fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
@@ -248,6 +270,29 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             let s = i;
             while i < b.len() && b[i].is_ascii_digit() {
                 i += 1;
+            }
+            // `1.5`, `2e9`, `1.5e-3` are floats. Not `0..n` (a range), and
+            // not the `0.1` in `pair.0.1` (two tuple positions).
+            let after_dot = matches!(out.last(), Some((Tok::Sym("."), _)));
+            let frac = b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(|c| c.is_ascii_digit());
+            let mut j = if frac { i + 1 } else { i };
+            while frac && j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if matches!(b.get(j), Some(b'e' | b'E')) {
+                let k = if matches!(b.get(j + 1), Some(b'+' | b'-')) { j + 2 } else { j + 1 };
+                if b.get(k).is_some_and(|c| c.is_ascii_digit()) {
+                    j = k;
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                }
+            }
+            if j > i && !after_dot {
+                let x = src[s..j].parse::<f64>().map_err(|_| format!("line {line}: `{}` is not a number", &src[s..j]))?;
+                out.push((Tok::Float(x), line));
+                i = j;
+                continue;
             }
             let n = src[s..i]
                 .parse::<i64>()
@@ -478,11 +523,30 @@ impl Parser {
     }
 
     fn ty(&mut self) -> R<Ty> {
+        if self.eat("(") {
+            let mut parts = vec![self.ty()?];
+            while self.eat(",") {
+                parts.push(self.ty()?);
+            }
+            self.expect(")")?;
+            if parts.len() < 2 {
+                return Err(format!("line {}: a tuple type has two or more parts: `(int, text)`", self.line()));
+            }
+            return Ok(Ty::Tuple(parts));
+        }
         match self.peek().clone() {
             Tok::Ident(s) => {
                 self.p += 1;
                 Ok(match s.as_str() {
                     "int" => Ty::Int,
+                    "float" => Ty::Float,
+                    "big" => Ty::Big,
+                    "result" if self.is_sym("[") => {
+                        self.p += 1;
+                        let t = self.ty()?;
+                        self.expect("]")?;
+                        Ty::Result(Box::new(t))
+                    }
                     "bool" => Ty::Bool,
                     "text" => Ty::Text,
                     "list" => {
@@ -630,6 +694,19 @@ impl Parser {
             _ => String::new(),
         };
         let kind = match kw.as_str() {
+            "let" | "var" if matches!(self.toks.get(self.p + 1), Some((Tok::Sym("("), _))) => {
+                self.p += 2;
+                let mut names = Vec::new();
+                loop {
+                    names.push((self.ident("a name")?, 0));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect(")")?;
+                self.expect("=")?;
+                SK::LetTuple { names, mutable: kw == "var", init: self.expr()? }
+            }
             "let" | "var" => {
                 self.p += 1;
                 let name = self.ident("a name")?;
@@ -814,8 +891,17 @@ impl Parser {
         let mut e = self.primary()?;
         loop {
             let line = self.line();
-            if self.eat(".") {
-                let f = self.ident("a field name")?;
+            if self.eat("?") {
+                e = ex(EK::Try(Box::new(e)), line);
+            } else if self.eat(".") {
+                // `.name` is a struct field; `.0`, `.1` are tuple positions.
+                let f = match self.peek().clone() {
+                    Tok::Int(n) => {
+                        self.p += 1;
+                        n.to_string()
+                    }
+                    _ => self.ident("a field name")?,
+                };
                 e = ex(EK::Field(Box::new(e), f, 0), line);
             } else if self.eat("[") {
                 let i = self.expr()?;
@@ -833,6 +919,17 @@ impl Parser {
             Tok::Int(n) => {
                 self.p += 1;
                 Ok(ex(EK::Int(n), line))
+            }
+            Tok::Float(x) => {
+                self.p += 1;
+                Ok(ex(EK::Float(x), line))
+            }
+            // `int(x)` and `float(x)` convert; elsewhere these words are types.
+            Tok::Ident(s) if (s == "int" || s == "float") && matches!(self.toks.get(self.p + 1), Some((Tok::Sym("("), _))) => {
+                self.p += 2;
+                let arg = self.expr()?;
+                self.expect(")")?;
+                Ok(ex(EK::Call(s, vec![arg], Callee::Unresolved), line))
             }
             Tok::Char(c) => {
                 self.p += 1;
@@ -936,6 +1033,17 @@ impl Parser {
             Tok::Sym("(") => {
                 self.p += 1;
                 let e = self.expr()?;
+                if self.eat(",") {
+                    let mut parts = vec![e];
+                    while !self.is_sym(")") {
+                        parts.push(self.expr()?);
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    self.expect(")")?;
+                    return Ok(ex(EK::Tuple(parts), line));
+                }
                 self.expect(")")?;
                 Ok(e)
             }

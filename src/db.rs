@@ -563,7 +563,12 @@ impl Db {
 
 fn rename_ty(t: &mut Ty, old: &str, new: &str) {
     match t {
-        Ty::List(t) => rename_ty(t, old, new),
+        Ty::List(t) | Ty::Result(t) => rename_ty(t, old, new),
+        Ty::Map(k, v) => {
+            rename_ty(k, old, new);
+            rename_ty(v, old, new);
+        }
+        Ty::Tuple(ts) => ts.iter_mut().for_each(|t| rename_ty(t, old, new)),
         Ty::Struct(n) if n == old => *n = new.to_string(),
         _ => {}
     }
@@ -615,7 +620,9 @@ fn rename_expr(e: &mut Expr, old: &str, new: &str) {
                 *n = new.to_string();
             }
         }
-        EK::Int(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Local(..) => {}
+        EK::Tuple(parts) => parts.iter_mut().for_each(|a| rename_expr(a, old, new)),
+        EK::Try(v) => rename_expr(v, old, new),
+        EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Local(..) => {}
     }
 }
 
@@ -658,6 +665,7 @@ fn rename_block(body: &mut [Stmt], old: &str, new: &str) {
                 }
             }
             SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, old, new),
+            SK::LetTuple { init, .. } => rename_expr(init, old, new),
             SK::Return(None) | SK::Break | SK::Continue => {}
         }
     }

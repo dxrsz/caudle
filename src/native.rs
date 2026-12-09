@@ -77,7 +77,7 @@ pub fn shared(src: &Path, out: &Path) -> R<()> {
 }
 
 pub fn executable(src: &Path, out: &Path, extra: &[String]) -> R<()> {
-    run(Command::new(cc()).args(["-O2", "-w", "-o"]).arg(out).arg(src).args(extra))
+    run(Command::new(cc()).args(["-O2", "-w", "-o"]).arg(out).arg(src).args(extra).arg("-lm"))
 }
 
 /// The runtime as a shared library, built once per runtime version.

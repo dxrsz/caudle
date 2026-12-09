@@ -678,3 +678,305 @@ API int64_t tr_words(int64_t tw) {
   }
   return out;
 }
+
+/* ---- floats: a double kept in the 64 bits of a word ---- */
+#include <math.h>
+
+static double tr_f(int64_t w) { double d; memcpy(&d, &w, 8); return d; }
+static int64_t tr_w(double d) { int64_t w; memcpy(&w, &d, 8); return w; }
+
+API int64_t tr_float_add(int64_t a, int64_t b) { return tr_w(tr_f(a) + tr_f(b)); }
+API int64_t tr_float_sub(int64_t a, int64_t b) { return tr_w(tr_f(a) - tr_f(b)); }
+API int64_t tr_float_mul(int64_t a, int64_t b) { return tr_w(tr_f(a) * tr_f(b)); }
+API int64_t tr_float_div(int64_t a, int64_t b) { return tr_w(tr_f(a) / tr_f(b)); }
+API int64_t tr_float_mod(int64_t a, int64_t b) { return tr_w(fmod(tr_f(a), tr_f(b))); }
+API int64_t tr_float_lt(int64_t a, int64_t b) { return tr_f(a) < tr_f(b); }
+API int64_t tr_float_le(int64_t a, int64_t b) { return tr_f(a) <= tr_f(b); }
+API int64_t tr_float_gt(int64_t a, int64_t b) { return tr_f(a) > tr_f(b); }
+API int64_t tr_float_ge(int64_t a, int64_t b) { return tr_f(a) >= tr_f(b); }
+API int64_t tr_float_eq(int64_t a, int64_t b) { return tr_f(a) == tr_f(b); }
+API int64_t tr_float_ne(int64_t a, int64_t b) { return tr_f(a) != tr_f(b); }
+API int64_t tr_float_neg(int64_t a) { return tr_w(-tr_f(a)); }
+API int64_t tr_float_abs(int64_t a) { return tr_w(fabs(tr_f(a))); }
+API int64_t tr_float_min(int64_t a, int64_t b) { return tr_f(a) < tr_f(b) ? a : b; }
+API int64_t tr_float_max(int64_t a, int64_t b) { return tr_f(a) > tr_f(b) ? a : b; }
+API int64_t tr_int_to_float(int64_t n) { return tr_w((double)n); }
+API int64_t tr_sqrt(int64_t a) { return tr_w(sqrt(tr_f(a))); }
+API int64_t tr_floor(int64_t a) { return tr_w(floor(tr_f(a))); }
+API int64_t tr_pow(int64_t a, int64_t b) { return tr_w(pow(tr_f(a), tr_f(b))); }
+
+static int64_t tr_float_int(double d, const char *what) {
+  if (!(d >= -9223372036854775808.0 && d < 9223372036854775808.0)) {
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s: %g does not fit in an int", what, d);
+    tr_die(buf);
+  }
+  return (int64_t)d;
+}
+API int64_t tr_float_to_int(int64_t a) { return tr_float_int(trunc(tr_f(a)), "int"); }
+API int64_t tr_round(int64_t a) { return tr_float_int(round(tr_f(a)), "round"); }
+
+/* The shortest text that reads back as the same float, always with a `.` or
+ * an exponent so it cannot be mistaken for an int. */
+API int64_t tr_float_to_text(int64_t a) {
+  double d = tr_f(a);
+  char buf[40];
+  if (isnan(d)) return tr_text_new((int64_t)"nan", 3);
+  if (isinf(d)) return d > 0 ? tr_text_new((int64_t)"inf", 3) : tr_text_new((int64_t)"-inf", 4);
+  if (d == 0) return tr_text_new((int64_t)(signbit(d) ? "-0.0" : "0.0"), signbit(d) ? 4 : 3);
+  int p = 1;
+  for (; p <= 17; p++) {
+    snprintf(buf, sizeof buf, "%.*e", p - 1, d);
+    if (strtod(buf, 0) == d) break;
+  }
+  /* buf is d.ddde+XX with p significant digits. Ordinary sizes are written
+   * without an exponent: 100.0, 0.001, 1234.5. */
+  int exp10 = atoi(strchr(buf, 'e') + 1);
+  if (exp10 >= -5 && exp10 < 16) {
+    int decimals = p - 1 - exp10;
+    snprintf(buf, sizeof buf, "%.*f", decimals < 1 ? 1 : decimals, d);
+  }
+  return tr_text_new((int64_t)buf, (int64_t)strlen(buf));
+}
+
+API int64_t tr_print_float(int64_t a) { return tr_print_text(tr_float_to_text(a)); }
+
+API int64_t tr_parse_float(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  char buf[64], *end;
+  if (t->len == 0 || t->len >= (int64_t)sizeof buf || tr_blank(t->d[0])) tr_die("parse_float: not a number");
+  memcpy(buf, t->d, (size_t)t->len);
+  buf[t->len] = 0;
+  double d = strtod(buf, &end);
+  if (*end || !strpbrk(buf, "0123456789") || strpbrk(buf, "xXnNiI")) tr_die("parse_float: not a number");
+  return tr_w(d);
+}
+
+/* ---- results: [0, value] or [1, message] ---- */
+API int64_t tr_is_ok(int64_t r) { return ((int64_t *)r)[0] == 0; }
+
+/* ---- big integers: sign and magnitude, base 1e9, lowest part first ---- */
+#define TR_BASE 1000000000u
+typedef struct { int64_t sign; int64_t n; uint32_t d[]; } tr_big; /* sign is -1, 0 or 1 */
+
+static tr_big *tr_big_alloc(int64_t n) {
+  tr_big *b = tr_mem(sizeof(tr_big) + (size_t)n * 4);
+  b->sign = 1;
+  b->n = n;
+  memset(b->d, 0, (size_t)n * 4);
+  return b;
+}
+
+static tr_big *tr_big_trim(tr_big *b, int64_t sign) {
+  while (b->n > 0 && b->d[b->n - 1] == 0) b->n--;
+  b->sign = b->n == 0 ? 0 : sign;
+  return b;
+}
+
+static int tr_mag_cmp(const tr_big *a, const tr_big *b) {
+  if (a->n != b->n) return a->n < b->n ? -1 : 1;
+  for (int64_t i = a->n - 1; i >= 0; i--)
+    if (a->d[i] != b->d[i]) return a->d[i] < b->d[i] ? -1 : 1;
+  return 0;
+}
+
+static tr_big *tr_mag_add(const tr_big *a, const tr_big *b) {
+  int64_t n = (a->n > b->n ? a->n : b->n) + 1;
+  tr_big *r = tr_big_alloc(n);
+  uint64_t carry = 0;
+  for (int64_t i = 0; i < n; i++) {
+    uint64_t s = carry + (i < a->n ? a->d[i] : 0) + (i < b->n ? b->d[i] : 0);
+    r->d[i] = (uint32_t)(s % TR_BASE);
+    carry = s / TR_BASE;
+  }
+  return r;
+}
+
+/* a - b for magnitudes with a >= b */
+static tr_big *tr_mag_sub(const tr_big *a, const tr_big *b) {
+  tr_big *r = tr_big_alloc(a->n);
+  int64_t borrow = 0;
+  for (int64_t i = 0; i < a->n; i++) {
+    int64_t s = (int64_t)a->d[i] - borrow - (i < b->n ? (int64_t)b->d[i] : 0);
+    borrow = s < 0;
+    r->d[i] = (uint32_t)(s + (borrow ? TR_BASE : 0));
+  }
+  return r;
+}
+
+static int64_t tr_big_addsub(int64_t aw, int64_t bw, int64_t bsign) {
+  tr_big *a = (tr_big *)aw, *b = (tr_big *)bw;
+  int64_t sb = b->sign * bsign;
+  if (sb == 0) return aw;
+  if (a->sign == 0) {
+    if (bsign == 1) return bw;
+    tr_big *r = tr_big_alloc(b->n);
+    memcpy(r->d, b->d, (size_t)b->n * 4);
+    return (int64_t)tr_big_trim(r, sb);
+  }
+  if (a->sign == sb) return (int64_t)tr_big_trim(tr_mag_add(a, b), a->sign);
+  int c = tr_mag_cmp(a, b);
+  if (c == 0) return (int64_t)tr_big_trim(tr_big_alloc(0), 0);
+  return c > 0 ? (int64_t)tr_big_trim(tr_mag_sub(a, b), a->sign) : (int64_t)tr_big_trim(tr_mag_sub(b, a), sb);
+}
+API int64_t tr_big_add(int64_t a, int64_t b) { return tr_big_addsub(a, b, 1); }
+API int64_t tr_big_sub(int64_t a, int64_t b) { return tr_big_addsub(a, b, -1); }
+
+API int64_t tr_big_mul(int64_t aw, int64_t bw) {
+  tr_big *a = (tr_big *)aw, *b = (tr_big *)bw;
+  tr_big *r = tr_big_alloc(a->n + b->n);
+  for (int64_t i = 0; i < a->n; i++) {
+    uint64_t carry = 0;
+    for (int64_t j = 0; j < b->n || carry; j++) {
+      uint64_t cur = r->d[i + j] + carry + (j < b->n ? (uint64_t)a->d[i] * b->d[j] : 0);
+      r->d[i + j] = (uint32_t)(cur % TR_BASE);
+      carry = cur / TR_BASE;
+    }
+  }
+  return (int64_t)tr_big_trim(r, a->sign * b->sign);
+}
+
+static int tr_big_cmp(int64_t aw, int64_t bw) {
+  tr_big *a = (tr_big *)aw, *b = (tr_big *)bw;
+  if (a->sign != b->sign) return a->sign < b->sign ? -1 : 1;
+  return a->sign >= 0 ? tr_mag_cmp(a, b) : tr_mag_cmp(b, a);
+}
+API int64_t tr_big_lt(int64_t a, int64_t b) { return tr_big_cmp(a, b) < 0; }
+API int64_t tr_big_le(int64_t a, int64_t b) { return tr_big_cmp(a, b) <= 0; }
+API int64_t tr_big_gt(int64_t a, int64_t b) { return tr_big_cmp(a, b) > 0; }
+API int64_t tr_big_ge(int64_t a, int64_t b) { return tr_big_cmp(a, b) >= 0; }
+API int64_t tr_big_eq(int64_t a, int64_t b) { return tr_big_cmp(a, b) == 0; }
+API int64_t tr_big_ne(int64_t a, int64_t b) { return tr_big_cmp(a, b) != 0; }
+
+API int64_t tr_big_neg(int64_t aw) {
+  tr_big *a = (tr_big *)aw;
+  tr_big *r = tr_big_alloc(a->n);
+  memcpy(r->d, a->d, (size_t)a->n * 4);
+  return (int64_t)tr_big_trim(r, -a->sign);
+}
+
+API int64_t tr_big_abs(int64_t aw) { return ((tr_big *)aw)->sign < 0 ? tr_big_neg(aw) : aw; }
+
+API int64_t tr_int_to_big(int64_t v) {
+  uint64_t m = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+  tr_big *r = tr_big_alloc(3);
+  for (int i = 0; i < 3; i++) {
+    r->d[i] = (uint32_t)(m % TR_BASE);
+    m /= TR_BASE;
+  }
+  return (int64_t)tr_big_trim(r, v < 0 ? -1 : 1);
+}
+
+/* magnitude times a small number, plus a small number, in place (r has room) */
+static void tr_mag_muladd(tr_big *r, uint32_t mul, uint32_t add) {
+  uint64_t carry = add;
+  for (int64_t i = 0; i < r->n; i++) {
+    uint64_t cur = (uint64_t)r->d[i] * mul + carry;
+    r->d[i] = (uint32_t)(cur % TR_BASE);
+    carry = cur / TR_BASE;
+  }
+}
+
+/* Truncating division of magnitudes, one base-1e9 digit of the quotient at a
+ * time, each found by bisection. Simple, and fast enough for a few thousand
+ * digits. */
+static void tr_mag_divmod(const tr_big *a, const tr_big *b, tr_big **q, tr_big **rem) {
+  tr_big *quo = tr_big_alloc(a->n);
+  tr_big *r = tr_big_alloc(0);
+  for (int64_t i = a->n - 1; i >= 0; i--) {
+    /* r = r * BASE + a[i]: one place up, with a[i] in the lowest place */
+    tr_big *nr = tr_big_alloc(r->n + 1);
+    memcpy(nr->d + 1, r->d, (size_t)r->n * 4);
+    nr->d[0] = a->d[i];
+    r = tr_big_trim(nr, 1);
+    uint32_t lo = 0, hi = TR_BASE - 1;
+    while (lo < hi) {
+      uint32_t mid = lo + (hi - lo + 1) / 2;
+      tr_big *t = tr_big_alloc(b->n + 1);
+      memcpy(t->d, b->d, (size_t)b->n * 4);
+      tr_mag_muladd(t, mid, 0);
+      if (tr_mag_cmp(tr_big_trim(t, 1), r) <= 0) lo = mid; else hi = mid - 1;
+    }
+    quo->d[i] = lo;
+    if (lo) {
+      tr_big *t = tr_big_alloc(b->n + 1);
+      memcpy(t->d, b->d, (size_t)b->n * 4);
+      tr_mag_muladd(t, lo, 0);
+      r = tr_big_trim(tr_mag_sub(r, tr_big_trim(t, 1)), 1);
+    }
+  }
+  *q = quo;
+  *rem = r;
+}
+
+/* Like ints: the quotient truncates toward zero, the remainder takes the
+ * sign of the left operand. */
+API int64_t tr_big_div(int64_t aw, int64_t bw) {
+  tr_big *a = (tr_big *)aw, *b = (tr_big *)bw, *q, *r;
+  if (b->sign == 0) tr_die("division by zero");
+  tr_mag_divmod(a, b, &q, &r);
+  return (int64_t)tr_big_trim(q, a->sign * b->sign);
+}
+
+API int64_t tr_big_mod(int64_t aw, int64_t bw) {
+  tr_big *a = (tr_big *)aw, *b = (tr_big *)bw, *q, *r;
+  if (b->sign == 0) tr_die("remainder by zero");
+  tr_mag_divmod(a, b, &q, &r);
+  return (int64_t)tr_big_trim(r, a->sign);
+}
+
+API int64_t tr_big_pow(int64_t aw, int64_t n) {
+  if (n < 0) tr_die("big_pow: the power is negative");
+  int64_t result = tr_int_to_big(1), base = aw;
+  while (n > 0) {
+    if (n & 1) result = tr_big_mul(result, base);
+    n >>= 1;
+    if (n) base = tr_big_mul(base, base);
+  }
+  return result;
+}
+
+API int64_t tr_parse_big(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  int64_t i = 0, sign = 1;
+  if (i < t->len && (t->d[i] == '-' || t->d[i] == '+')) sign = t->d[i++] == '-' ? -1 : 1;
+  if (i == t->len) tr_die("parse_big: not a number");
+  int64_t digits = t->len - i;
+  tr_big *r = tr_big_alloc(digits / 9 + 1);
+  /* Take nine digits at a time from the right. */
+  for (int64_t end = t->len, k = 0; end > i; end -= 9, k++) {
+    int64_t start = end - 9 < i ? i : end - 9;
+    uint32_t v = 0;
+    for (int64_t j = start; j < end; j++) {
+      if (t->d[j] < '0' || t->d[j] > '9') tr_die("parse_big: not a number");
+      v = v * 10 + (uint32_t)(t->d[j] - '0');
+    }
+    r->d[k] = v;
+  }
+  return (int64_t)tr_big_trim(r, sign);
+}
+
+API int64_t tr_big_to_text(int64_t aw) {
+  tr_big *a = (tr_big *)aw;
+  if (a->sign == 0) return tr_text_new((int64_t)"0", 1);
+  char *buf = tr_mem((size_t)a->n * 9 + 2), *p = buf;
+  if (a->sign < 0) *p++ = '-';
+  p += sprintf(p, "%u", a->d[a->n - 1]);
+  for (int64_t i = a->n - 2; i >= 0; i--) p += sprintf(p, "%09u", a->d[i]);
+  int64_t t = tr_text_new((int64_t)buf, p - buf);
+  free(buf);
+  return t;
+}
+
+API int64_t tr_print_big(int64_t a) { return tr_print_text(tr_big_to_text(a)); }
+
+API int64_t tr_big_to_int(int64_t aw) {
+  tr_big *a = (tr_big *)aw;
+  uint64_t m = 0;
+  int fits = a->n <= 3;
+  for (int64_t i = a->n - 1; fits && i >= 0; i--) {
+    if (m > (UINT64_MAX - a->d[i]) / TR_BASE) fits = 0; else m = m * TR_BASE + a->d[i];
+  }
+  if (!fits || m > (uint64_t)INT64_MAX + (a->sign < 0)) tr_die("to_int: the number does not fit in an int");
+  return a->sign < 0 ? (int64_t)(0 - m) : (int64_t)m;
+}

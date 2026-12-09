@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-2";
+const VERSION: &str = "glue-3";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -41,6 +41,8 @@ fn arg_type(t: &Ty, db: &Db) -> String {
     match t {
         Ty::Int => "i64".into(),
         Ty::Bool => "bool".into(),
+        Ty::Float => "f64".into(),
+        Ty::Tuple(ts) => format!("({},)", ts.iter().map(|t| arg_type(t, db)).collect::<Vec<_>>().join(", ")),
         Ty::Text => "&str".into(),
         Ty::List(t) => format!("Vec<{}>", arg_type(t, db)),
         Ty::Struct(n) => format!("&mut {}", rust_path(n, db)),
@@ -54,6 +56,8 @@ fn marker(t: &Ty) -> String {
         Ty::Int => "tern::Int".into(),
         Ty::Bool => "tern::Bool".into(),
         Ty::Text => "tern::Text".into(),
+        Ty::Float => "tern::Float".into(),
+        Ty::Tuple(ts) => format!("({},)", ts.iter().map(marker).collect::<Vec<_>>().join(", ")),
         Ty::List(t) => format!("tern::List<{}>", marker(t)),
         _ => "tern::Unit".into(),
     }
@@ -307,6 +311,22 @@ pub mod tern {
             }
         }
     }
+    impl FromTern for f64 {
+        unsafe fn from_tern(w: i64) -> Self {
+            f64::from_bits(w as u64)
+        }
+    }
+    // A Tern tuple is a block of words, one per part.
+    macro_rules! tuples_in {
+        ($(($($t:ident $i:tt),+))*) => {$(
+            impl<$($t: FromTern),+> FromTern for ($($t,)+) {
+                unsafe fn from_tern(w: i64) -> Self {
+                    ($($t::from_tern(*(w as *const i64).add($i)),)+)
+                }
+            }
+        )*};
+    }
+    tuples_in!((A 0, B 1) (A 0, B 1, C 2) (A 0, B 1, C 2, D 3));
     impl FromTern for &'static [u8] {
         unsafe fn from_tern(w: i64) -> Self {
             bytes(w)
@@ -337,6 +357,7 @@ pub mod tern {
     pub struct Bool;
     pub struct Text;
     pub struct Unit;
+    pub struct Float;
     pub struct List<T>(PhantomData<T>);
 
     /// Rust result to Tern value of the type the marker `M` names.
@@ -353,6 +374,34 @@ pub mod tern {
         )*};
     }
     ints!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize);
+    impl IntoTern<Float> for f64 {
+        fn into_tern(self) -> i64 {
+            self.to_bits() as i64
+        }
+    }
+    impl IntoTern<Float> for f32 {
+        fn into_tern(self) -> i64 {
+            (self as f64).to_bits() as i64
+        }
+    }
+    extern "C" {
+        fn tr_alloc(words: i64) -> i64;
+    }
+    // The marker for a tuple is the tuple of its parts' markers.
+    macro_rules! tuples_out {
+        ($(($n:expr; $($t:ident $m:ident $i:tt),+))*) => {$(
+            impl<$($m, $t: IntoTern<$m>),+> IntoTern<($($m,)+)> for ($($t,)+) {
+                fn into_tern(self) -> i64 {
+                    unsafe {
+                        let p = tr_alloc($n) as *mut i64;
+                        $(*p.add($i) = self.$i.into_tern();)+
+                        p as i64
+                    }
+                }
+            }
+        )*};
+    }
+    tuples_out!((2; A MA 0, B MB 1) (3; A MA 0, B MB 1, C MC 2) (4; A MA 0, B MB 1, C MC 2, D MD 3));
     impl IntoTern<Bool> for bool {
         fn into_tern(self) -> i64 {
             self as i64

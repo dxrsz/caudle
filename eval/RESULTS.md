@@ -139,3 +139,17 @@ never empty: round 1 lacked maps and `split`; round 4's complaints are a
 128-bit integer and a `?` operator. A fairer version of the condition would
 count only gaps that forced a workaround above some size, or would compare
 against the same question asked about an established language.
+
+## After round 4
+
+The gaps still open in the round 4 table were then closed:
+
+| Gap | Change |
+|---|---|
+| No integer wider than 64 bits | `big`: integers of any size, with `+ - * / %` and comparisons |
+| No standard "value or error" type | `result[T]`, built with `ok(v)` and `err(message)` |
+| No shorthand for passing an error up | `let v = f()?` |
+| No tuples | `(A, B)` types, `(a, b)` values, `let (a, b) = ...`, `.0` |
+| No floating point | `float` |
+
+Floats and tuples also cross to Rust and back.

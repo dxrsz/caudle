@@ -44,6 +44,12 @@ printf 'rust fn bad(s: text) -> int {\n    s.to_string()\n}\n' | "$T" --db "$D" 
 # A Rust type cannot be built or taken apart from Tern.
 printf 'fn sneaky() -> Regex {\n  return Regex { }\n}\n' | "$T" --db "$D" put 2>&1 | grep -q 'is a Rust type' \
   && echo "ok   a Rust type cannot be constructed in Tern" || { echo "FAIL opaque"; fail=1; }
+# Floats and tuples cross in both directions.
+printf 'rust fn hypot(p: (float, float)) -> float {\n    p.0.hypot(p.1)\n}\nrust fn split_at(s: text, at: int) -> (text, text, int) {\n    let (a, b) = s.split_at(at as usize);\n    (a, b, s.len())\n}\nfn main() {\n  let (a, b, n) = split_at("hello", 2)\n  print(a + "|" + b + "|" + str(n) + "|" + str(hypot((3.0, 4.0))))\n}\n' > "$W/ft.tn"
+"$T" --db "$W/ft.db" put "$W/ft.tn" > /dev/null 2>&1; "$T" --db "$W/ft.db" build -o "$W/ftprog" > /dev/null 2>&1
+[ "$("$T" --db "$W/ft.db" run --interp --no-warm)" = "he|llo|5|5.0" ] && [ "$("$W/ftprog")" = "he|llo|5|5.0" ] \
+  && echo "ok   floats and tuples cross to Rust and back" || { echo "FAIL rust floats/tuples"; "$T" --db "$W/ft.db" put "$W/ft.tn" 2>&1 | head -20; fail=1; }
+
 # Editing a Tern function does not rebuild the Rust.
 before=$(ls "$D/cache" | grep -c '^rust-')
 printf 'fn numbers(re: Regex, line: text) -> int {\n  return len(find_all(re, line))\n}\n' | "$T" --db "$D" put > /dev/null

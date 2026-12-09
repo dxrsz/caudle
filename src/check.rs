@@ -74,6 +74,50 @@ pub const RT: &[(&str, usize)] = &[
     ("heap_pop", 1),
     ("pad_left", 3),
     ("words", 1),
+    ("float_add", 2),
+    ("float_sub", 2),
+    ("float_mul", 2),
+    ("float_div", 2),
+    ("float_mod", 2),
+    ("float_lt", 2),
+    ("float_le", 2),
+    ("float_gt", 2),
+    ("float_ge", 2),
+    ("float_eq", 2),
+    ("float_ne", 2),
+    ("float_neg", 1),
+    ("big_add", 2),
+    ("big_sub", 2),
+    ("big_mul", 2),
+    ("big_div", 2),
+    ("big_mod", 2),
+    ("big_lt", 2),
+    ("big_le", 2),
+    ("big_gt", 2),
+    ("big_ge", 2),
+    ("big_eq", 2),
+    ("big_ne", 2),
+    ("big_neg", 1),
+    ("int_to_float", 1),
+    ("float_to_int", 1),
+    ("float_to_text", 1),
+    ("print_float", 1),
+    ("parse_float", 1),
+    ("sqrt", 1),
+    ("floor", 1),
+    ("round", 1),
+    ("pow", 2),
+    ("float_abs", 1),
+    ("float_min", 2),
+    ("float_max", 2),
+    ("int_to_big", 1),
+    ("parse_big", 1),
+    ("big_to_text", 1),
+    ("print_big", 1),
+    ("big_to_int", 1),
+    ("big_abs", 1),
+    ("big_pow", 2),
+    ("is_ok", 1),
 ];
 pub const INTERNAL: usize = 8;
 pub const RT_MAP_NEW: usize = 7;
@@ -86,7 +130,8 @@ pub const RT_LIST_SET: usize = 5;
 pub const RT_TEXT_NEW: usize = 6;
 
 /// Short spellings accepted on input and expanded once, at write time.
-pub const SUGAR: &[&str] = &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order"];
+pub const SUGAR: &[&str] =
+    &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order", "int", "float", "big", "to_int", "ok", "err"];
 // `sort_by` is in RT so that `is_builtin` knows it; the checker handles it specially.
 
 pub fn rt_id(name: &str) -> usize {
@@ -114,11 +159,12 @@ pub struct Env {
 /// Whether a value of this type can be handed to or returned from Rust.
 fn bridgeable(t: &Ty, env: &Env, nested: bool) -> bool {
     match t {
-        Ty::Int | Ty::Bool | Ty::Text => true,
+        Ty::Int | Ty::Bool | Ty::Text | Ty::Float => true,
+        Ty::Tuple(ts) => ts.iter().all(|t| bridgeable(t, env, true)),
         Ty::Unit => !nested,
         Ty::List(t) => bridgeable(t, env, true) && !matches!(**t, Ty::Struct(_)),
         Ty::Struct(n) => !nested && env.opaque.contains(n),
-        Ty::Map(..) | Ty::Error => false,
+        Ty::Map(..) | Ty::Error | Ty::Big | Ty::Result(_) => false,
     }
 }
 
@@ -268,6 +314,8 @@ impl<'a> Ck<'a> {
                 }
                 self.ty(v, line)
             }
+            Ty::Result(t) => self.ty(t, line),
+            Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.ty(t, line)),
             Ty::Struct(n) => {
                 if !self.env.structs.contains_key(n) && !self.env.enums.contains_key(n) {
                     return e(line, format!("unknown type `{n}`"));
@@ -337,6 +385,23 @@ impl<'a> Ck<'a> {
         Ok(())
     }
 
+    /// Checks the right-hand side of a statement, the one place `expr?` is
+    /// allowed: it gives the value of a result, or returns its error.
+    fn value(&mut self, x: &mut Expr, want: Option<&Ty>) -> R<()> {
+        let line = x.line;
+        let EK::Try(inner) = &mut x.kind else { return self.expr(x, want) };
+        let wanted = want.map(|t| Ty::Result(Box::new(t.clone())));
+        self.expr(inner, wanted.as_ref())?;
+        let Ty::Result(t) = inner.ty.clone() else {
+            return e(line, format!("`?` needs a result[...], found {}", inner.ty));
+        };
+        if !matches!(self.ret, Ty::Result(_)) {
+            return e(line, "`?` returns the error from this function, so the function must itself return a result[...]".into());
+        }
+        x.ty = *t;
+        Ok(())
+    }
+
     fn stmt(&mut self, s: &mut Stmt) -> R<()> {
         let line = s.line;
         match &mut s.kind {
@@ -344,9 +409,12 @@ impl<'a> Ck<'a> {
                 if let Some(t) = ty {
                     self.ty(t, line)?;
                     let t = t.clone();
-                    self.want(init, &t, &format!("the value of `{name}`"))?;
+                    self.value(init, Some(&t))?;
+                    if init.ty != t {
+                        return e(line, format!("the value of `{name}` must be {t}, found {}", init.ty));
+                    }
                 } else {
-                    self.expr(init, None)?;
+                    self.value(init, None)?;
                     if init.ty == Ty::Unit {
                         return e(line, format!("`{name}` is given a call that returns nothing"));
                     }
@@ -380,7 +448,10 @@ impl<'a> Ck<'a> {
                     }
                 }
                 let t = target.ty.clone();
-                self.want(value, &t, "the assigned value")?;
+                self.value(value, Some(&t))?;
+                if value.ty != t {
+                    return e(line, format!("the assigned value must be {t}, found {}", value.ty));
+                }
             }
             SK::If(c, t, f) => {
                 self.want(c, &Ty::Bool, "an `if` condition")?;
@@ -407,10 +478,19 @@ impl<'a> Ck<'a> {
             SK::Match { subject, arms, els } => {
                 self.expr(subject, None)?;
                 let env = self.env;
+                let of_result;
                 let variants = match &subject.ty {
                     Ty::Struct(n) if env.enums.contains_key(n) => {
                         self.deps.insert(n.clone());
                         &env.enums[n].1
+                    }
+                    // A result matches like `enum { Ok(value: T), Err(message: text) }`.
+                    Ty::Result(t) => {
+                        of_result = vec![
+                            ("Ok".to_string(), vec![("value".to_string(), (**t).clone())]),
+                            ("Err".to_string(), vec![("message".to_string(), Ty::Text)]),
+                        ];
+                        &of_result
                     }
                     t => return e(line, format!("`match` needs an enum value, found {t}")),
                 };
@@ -489,7 +569,21 @@ impl<'a> Ck<'a> {
                     return e(line, "`break` and `continue` are only valid inside a loop".into());
                 }
             }
-            SK::Expr(x) => self.expr(x, None)?,
+            SK::Expr(x) => self.value(x, None)?,
+            SK::LetTuple { names, mutable, init } => {
+                self.value(init, None)?;
+                let Ty::Tuple(ts) = init.ty.clone() else {
+                    return e(line, format!("`let (a, b) = ...` needs a tuple, found {}", init.ty));
+                };
+                if ts.len() != names.len() {
+                    return e(line, format!("this tuple has {} parts but {} names are given", ts.len(), names.len()));
+                }
+                for (n, t) in names.iter_mut().zip(ts) {
+                    if n.0 != "_" {
+                        n.1 = self.declare(&n.0.clone(), t, *mutable, line)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -502,6 +596,44 @@ impl<'a> Ck<'a> {
             self.expr(r, None)?;
             let (lt, rt) = (l.ty.clone(), r.ty.clone());
             let both = |t: Ty| lt == t && rt == t;
+            // float and big arithmetic is stored as calls: `@float_add(a, b)`.
+            // An int on the other side is converted.
+            let wide = |t: &Ty| matches!(t, Ty::Float | Ty::Big);
+            if wide(&lt) || wide(&rt) {
+                let target = if wide(&lt) { lt.clone() } else { rt.clone() };
+                let p = if target == Ty::Float { "float" } else { "big" };
+                let suffix = match op {
+                    Op::Add => "add",
+                    Op::Sub => "sub",
+                    Op::Mul => "mul",
+                    Op::Div => "div",
+                    Op::Mod => "mod",
+                    Op::Lt => "lt",
+                    Op::Le => "le",
+                    Op::Gt => "gt",
+                    Op::Ge => "ge",
+                    Op::Eq => "eq",
+                    Op::Ne => "ne",
+                    Op::And | Op::Or => return e(line, format!("`{}` needs bools, found {lt} and {rt}", crate::print::op_str(op, false))),
+                };
+                let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                let mut sides = Vec::new();
+                for side in [*l, *r] {
+                    if side.ty == target {
+                        sides.push(side);
+                    } else if side.ty == Ty::Int {
+                        let conv = format!("int_to_{p}");
+                        let call = EK::Call(format!("@{conv}"), vec![side], Callee::Rt(rt_id(&conv)));
+                        sides.push(Expr { kind: call, ty: target.clone(), line });
+                    } else {
+                        return e(line, format!("`{}` cannot mix {lt} and {rt}", crate::print::op_str(op, false)));
+                    }
+                }
+                let name = format!("{p}_{suffix}");
+                x.kind = EK::Call(format!("@{name}"), sides, Callee::Rt(rt_id(&name)));
+                x.ty = if matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod) { target } else { Ty::Bool };
+                return Ok(());
+            }
             if both(Ty::Text) && matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) {
                 // `a < b` on text is stored as `text_cmp(a, b) < 0`.
                 let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
@@ -532,6 +664,55 @@ impl<'a> Ck<'a> {
                 _ => return e(line, format!("`{sym}` cannot be applied to {lt} and {rt}")),
             };
             return Ok(());
+        }
+        if let EK::Neg(v) = &mut x.kind {
+            self.expr(v, None)?;
+            let p = match v.ty {
+                Ty::Int => {
+                    x.ty = Ty::Int;
+                    return Ok(());
+                }
+                Ty::Float => "float_neg",
+                Ty::Big => "big_neg",
+                _ => return e(line, format!("the operand of `-` must be a number, found {}", v.ty)),
+            };
+            let EK::Neg(v) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+            x.ty = v.ty.clone();
+            x.kind = EK::Call(format!("@{p}"), vec![*v], Callee::Rt(rt_id(p)));
+            return Ok(());
+        }
+        // `ok(v)` and `err(message)` build a result; which result an `err`
+        // is comes from where it is used.
+        if let EK::Call(n, args, _) = &mut x.kind {
+            let bare = n.trim_start_matches('@').to_string();
+            if (bare == "ok" || bare == "err") && (n.starts_with('@') || !self.env.fns.contains_key(&bare)) {
+                if args.len() != 1 {
+                    return e(line, format!("`{bare}` takes one value"));
+                }
+                let inner = match want {
+                    Some(Ty::Result(t)) => Some((**t).clone()),
+                    _ => None,
+                };
+                let ty = if bare == "ok" {
+                    self.expr(&mut args[0], inner.as_ref())?;
+                    let t = inner.unwrap_or_else(|| args[0].ty.clone());
+                    if args[0].ty != t || t == Ty::Unit {
+                        return e(line, format!("this `ok` must hold {t}, found {}", args[0].ty));
+                    }
+                    t
+                } else {
+                    self.want(&mut args[0], &Ty::Text, "an error message")?;
+                    match inner {
+                        Some(t) => t,
+                        None => return e(line, "cannot tell which result type this `err` is; use it in a `return`, or write `let r: result[int] = err(...)`".into()),
+                    }
+                };
+                let EK::Call(_, args, _) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                let (v, tag) = if bare == "ok" { ("Ok", 0) } else { ("Err", 1) };
+                x.kind = EK::Variant("result".into(), v.into(), args, tag);
+                x.ty = Ty::Result(Box::new(ty));
+                return Ok(());
+            }
         }
         if let EK::Index(l, i) = &mut x.kind {
             self.expr(l, None)?;
@@ -565,6 +746,14 @@ impl<'a> Ck<'a> {
             EK::Call(name, args, callee) => self.call(name, args, callee, line)?,
             EK::Field(obj, fname, idx) => {
                 self.expr(obj, None)?;
+                if let Ty::Tuple(ts) = obj.ty.clone() {
+                    let Some(i) = fname.parse::<usize>().ok().filter(|i| *i < ts.len()) else {
+                        return e(line, format!("a tuple of {} parts has positions .0 to .{}, not `.{fname}`", ts.len(), ts.len() - 1));
+                    };
+                    *idx = i;
+                    x.ty = ts[i].clone();
+                    return Ok(());
+                }
                 let Ty::Struct(s) = &obj.ty else {
                     return e(line, format!("`.{fname}` needs a struct value, found {}", obj.ty));
                 };
@@ -694,6 +883,23 @@ impl<'a> Ck<'a> {
                 t
             }
             EK::FnRef(..) => return e(line, "a function name can only be passed to `sort_by`".into()),
+            EK::Float(_) => Ty::Float,
+            EK::Tuple(parts) => {
+                let wants = match want {
+                    Some(Ty::Tuple(ts)) if ts.len() == parts.len() => Some(ts.clone()),
+                    _ => None,
+                };
+                for (i, p) in parts.iter_mut().enumerate() {
+                    self.expr(p, wants.as_ref().map(|w| &w[i]))?;
+                    if p.ty == Ty::Unit {
+                        return e(p.line, "a tuple cannot hold a call that returns nothing".into());
+                    }
+                }
+                Ty::Tuple(parts.iter().map(|p| p.ty.clone()).collect())
+            }
+            EK::Try(_) => {
+                return e(line, "`?` applies to a whole right-hand side: write `let v = f()?`, then use `v`".into());
+            }
             EK::Bin(..) | EK::Index(..) => unreachable!(),
         };
         x.ty = ty;
@@ -790,6 +996,36 @@ impl<'a> Ck<'a> {
             ("split", [Text, Text]) => ("split", List(Box::new(Text))),
             ("fields", [Text]) => ("fields", List(Box::new(Text))),
             ("fields" | "fields_on", [Text, Text]) => ("fields_on", List(Box::new(Text))),
+            ("print" | "print_float", [Float]) => ("print_float", Unit),
+            ("print" | "print_big", [Big]) => ("print_big", Unit),
+            ("str" | "float_to_text", [Float]) => ("float_to_text", Text),
+            ("str" | "big_to_text", [Big]) => ("big_to_text", Text),
+            ("float" | "int_to_float", [Int]) => ("int_to_float", Float),
+            ("int" | "float_to_int", [Float]) => ("float_to_int", Int),
+            ("parse_float", [Text]) => ("parse_float", Float),
+            ("sqrt", [Float]) => ("sqrt", Float),
+            ("floor", [Float]) => ("floor", Float),
+            ("round", [Float]) => ("round", Int),
+            ("pow", [Float, Float]) => ("pow", Float),
+            ("abs" | "float_abs", [Float]) => ("float_abs", Float),
+            ("min" | "float_min", [Float, Float]) => ("float_min", Float),
+            ("max" | "float_max", [Float, Float]) => ("float_max", Float),
+            ("big" | "int_to_big", [Int]) => ("int_to_big", Big),
+            ("parse_big", [Text]) => ("parse_big", Big),
+            ("to_int" | "big_to_int", [Big]) => ("big_to_int", Int),
+            ("abs" | "big_abs", [Big]) => ("big_abs", Big),
+            ("big_pow", [Big, Int]) => ("big_pow", Big),
+            ("float_neg", [Float]) => ("float_neg", Float),
+            ("big_neg", [Big]) => ("big_neg", Big),
+            ("is_ok", [Result(_)]) => ("is_ok", Bool),
+            (n, [Float, Float]) if n.starts_with("float_") && is_builtin(n) => {
+                let stored = RT.iter().find(|r| r.0 == n).unwrap().0;
+                (stored, if matches!(&n[6..], "add" | "sub" | "mul" | "div" | "mod") { Float } else { Bool })
+            }
+            (n, [Big, Big]) if n.starts_with("big_") && is_builtin(n) => {
+                let stored = RT.iter().find(|r| r.0 == n).unwrap().0;
+                (stored, if matches!(&n[4..], "add" | "sub" | "mul" | "div" | "mod") { Big } else { Bool })
+            }
             ("heap_push", [List(t), Int]) if **t == Int => ("heap_push", Unit),
             ("heap_pop", [List(t)]) if **t == Int => ("heap_pop", Int),
             ("pad_left", [Text, Int, Text]) => ("pad_left", Text),
@@ -826,9 +1062,20 @@ impl<'a> Ck<'a> {
 /// The accepted argument types of a built-in, for error messages.
 fn usage(name: &str) -> &'static str {
     match name {
-        "print" => "print(int | bool | text)",
+        "print" => "print(int | bool | text | float | big)",
+        "str" => "str(int | bool | float | big)",
+        "float" => "float(int) -> float",
+        "int" => "int(float) -> int, dropping the fraction",
+        "big" => "big(int) -> big",
+        "to_int" => "to_int(big) -> int",
+        "parse_float" => "parse_float(text) -> float",
+        "parse_big" => "parse_big(text) -> big",
+        "sqrt" | "floor" => "(float) -> float",
+        "round" => "round(float) -> int",
+        "pow" => "pow(float, float) -> float",
+        "big_pow" => "big_pow(big, int) -> big",
+        "is_ok" => "is_ok(result[T]) -> bool",
         "len" => "len(list | text | map)",
-        "str" => "str(int | bool)",
         "push" => "push(list[T], T)",
         "pop" => "pop(list[T]) -> T",
         "insert" => "insert(list[T], index, T)",
@@ -859,8 +1106,8 @@ fn usage(name: &str) -> &'static str {
         "join" => "join(list[text], separator text) -> text",
         "find" => "find(text, text) -> int",
         "trim" | "lower" | "upper" => "(text) -> text",
-        "min" | "max" => "(int, int) -> int",
-        "abs" => "abs(int) -> int",
+        "min" | "max" => "(int, int) or (float, float)",
+        "abs" => "abs(int | float | big)",
         "input" => "input() -> list[text]",
         "fault" => "fault(text)",
         _ => "a stored-form built-in; see SPEC.md",

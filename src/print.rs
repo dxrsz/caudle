@@ -99,6 +99,34 @@ fn short_name(n: &str) -> Option<&'static str> {
         "sort_ints" | "sort_texts" => "sort",
         "order_ints" | "order_texts" => "order",
         "fields_on" => "fields",
+        "print_float" | "print_big" => "print",
+        "float_to_text" | "big_to_text" => "str",
+        "int_to_float" => "float",
+        "float_to_int" => "int",
+        "int_to_big" => "big",
+        "big_to_int" => "to_int",
+        "float_abs" | "big_abs" => "abs",
+        "float_min" => "min",
+        "float_max" => "max",
+        _ => return None,
+    })
+}
+
+/// `float_add` and `big_lt` are how `a + b` and `a < b` are stored.
+fn wide_op(bare: &str) -> Option<Op> {
+    let suffix = bare.strip_prefix("float_").or_else(|| bare.strip_prefix("big_"))?;
+    Some(match suffix {
+        "add" => Op::Add,
+        "sub" => Op::Sub,
+        "mul" => Op::Mul,
+        "div" => Op::Div,
+        "mod" => Op::Mod,
+        "lt" => Op::Lt,
+        "le" => Op::Le,
+        "gt" => Op::Gt,
+        "ge" => Op::Ge,
+        "eq" => Op::Eq,
+        "ne" => Op::Ne,
         _ => return None,
     })
 }
@@ -121,6 +149,12 @@ impl<'a> Pr<'a> {
             Ty::List(t) => format!("list[{}]", self.ty(t)),
             Ty::Map(k, v) => format!("{}[{}, {}]", if self.py { "dict" } else { "map" }, self.ty(k), self.ty(v)),
             Ty::Struct(n) => (self.namer)(n),
+            Ty::Result(t) => format!("result[{}]", self.ty(t)),
+            Ty::Tuple(ts) => {
+                let parts: Vec<String> = ts.iter().map(|t| self.ty(t)).collect();
+                if self.py { format!("tuple[{}]", parts.join(", ")) } else { format!("({})", parts.join(", ")) }
+            }
+            Ty::Big if self.py => "int".into(),
             Ty::Text if self.py => "str".into(),
             Ty::Unit if self.py => "None".into(),
             t => t.to_string(),
@@ -159,6 +193,21 @@ impl<'a> Pr<'a> {
                 if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@text_eq") {
                     let op = if n == "@text_eq" { Op::Eq } else { Op::Add };
                     return self.infix(op, &args[0], &args[1], min);
+                }
+                if let (true, Some(bare)) = (self.sugar, n.strip_prefix('@')) {
+                    if let (Some(op), 2) = (wide_op(bare), args.len()) {
+                        // Division on floats is real division, also in the reading view.
+                        let s = format!(
+                            "{} {} {}",
+                            self.expr(&args[0], prec(op)),
+                            if op == Op::Div && bare.starts_with("float") { "/" } else { op_str(op, self.py) },
+                            self.expr(&args[1], prec(op) + 1)
+                        );
+                        return Self::wrap(s, prec(op), min);
+                    }
+                    if (bare == "float_neg" || bare == "big_neg") && args.len() == 1 {
+                        return Self::wrap(format!("-{}", self.expr(&args[0], 6)), 6, min);
+                    }
                 }
                 if self.sugar && args.len() == 2 && n == "@map_get" {
                     return format!("{}[{}]", self.expr(&args[0], 7), self.expr(&args[1], 1));
@@ -217,6 +266,19 @@ impl<'a> Pr<'a> {
             EK::MapLit(entries) => {
                 let a: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", self.expr(k, 1), self.expr(v, 1))).collect();
                 format!("{{{}}}", a.join(", "))
+            }
+            EK::Float(x) => format!("{x:?}"),
+            EK::Tuple(parts) => {
+                let a: Vec<String> = parts.iter().map(|a| self.expr(a, 1)).collect();
+                format!("({})", a.join(", "))
+            }
+            EK::Try(v) => format!("{}?", self.expr(v, 7)),
+            // A result is built with `ok(v)` or `err(message)`.
+            EK::Variant(en, v, args, _) if en == "result" => {
+                let name = if v == "Ok" { "ok" } else { "err" };
+                let mark = if !self.py && (!self.sugar || (self.user)(name)) { "@" } else { "" };
+                let a: Vec<String> = args.iter().map(|a| self.expr(a, 1)).collect();
+                format!("{mark}{name}({})", a.join(", "))
             }
             EK::Variant(en, v, args, _) => {
                 let a: Vec<String> = args.iter().map(|a| self.expr(a, 1)).collect();
@@ -306,6 +368,15 @@ impl<'a> Pr<'a> {
                 }
                 self.block(body, ind + 1, out);
                 out.push_str(&close);
+            }
+            SK::LetTuple { names, mutable, init } => {
+                let list: Vec<&str> = names.iter().map(|n| n.0.as_str()).collect();
+                let v = self.expr(init, 1);
+                if py {
+                    out.push_str(&format!("{pad}{} = {v}\n", list.join(", ")));
+                } else {
+                    out.push_str(&format!("{pad}{} ({}) = {v}\n", if *mutable { "var" } else { "let" }, list.join(", ")));
+                }
             }
             SK::Match { subject, arms, els } => {
                 let inner = if py { "    " } else { "  " }.repeat(ind + 1);

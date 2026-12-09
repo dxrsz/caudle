@@ -1,0 +1,129 @@
+struct Stats { count: int, mean: float }
+
+fn mean(xs: list[float]) -> result[float] {
+  if len(xs) == 0 { return err("mean of nothing") }
+  var total = 0.0
+  for x in xs { total += x }
+  return ok(total / float(len(xs)))
+}
+
+fn parse_point(t: text) -> result[(int, int)] {
+  let parts = fields(t, ",")
+  if len(parts) != 2 { return err("expected x,y but got " + t) }
+  if !is_int(parts[0]) || !is_int(parts[1]) { return err("not numbers: " + t) }
+  return ok((parse_int(parts[0]), parse_int(parts[1])))
+}
+
+fn distance(a: text, b: text) -> result[float] {
+  let (x1, y1) = parse_point(a)?
+  let p = parse_point(b)?
+  let dx = float(p.0 - x1)
+  let dy = float(p.1 - y1)
+  return ok(sqrt(dx * dx + dy * dy))
+}
+
+fn describe(r: result[float]) -> text {
+  match r {
+    Ok(v) { return "ok " + str(v) }
+    Err(m) { return "error: " + m }
+  }
+}
+
+fn min_max(xs: list[int]) -> (int, int) {
+  var lo = xs[0]
+  var hi = xs[0]
+  for x in xs {
+    lo = min(lo, x)
+    hi = max(hi, x)
+  }
+  return (lo, hi)
+}
+
+fn factorial(n: int) -> big {
+  var f = big(1)
+  for i in 2..n + 1 { f = f * i }
+  return f
+}
+
+fn floats() {
+  print(0.1 + 0.2)
+  print(1.0 / 3.0)
+  print(7.0 / 2)
+  print(2 * 3.5 - 1)
+  print(-2.5 * -2.0)
+  print(1e21 + 1.0)
+  print(1.5e-7)
+  print(100.0)
+  print(7.5 % 2.0)
+  print(sqrt(2.0) * sqrt(2.0) == 2.0)
+  print(0.1 + 0.2 > 0.3 && 1.0 <= 1.0 && 2.5 != 2.0)
+  print(int(3.99) + int(-3.99) + round(2.5) + round(-0.4))
+  print(str(floor(-1.5)) + " " + str(abs(-0.25)) + " " + str(min(1.5, -2.0)) + " " + str(max(1.5, 2.0)))
+  print(pow(2.0, 10.0) + parse_float("0.5") + parse_float("-1e2"))
+  print(1.0 / 0.0)
+  let s = Stats { count: 3, mean: 2.0 }
+  s.mean = s.mean * float(s.count)
+  print(s.mean)
+  print(describe(mean([1.0, 2.0, 4.5])) + "; " + describe(mean([])))
+}
+
+fn bigs() {
+  print(factorial(30))
+  let a = parse_big("123456789012345678901234567890")
+  let b = parse_big("-987654321098765432109876543210")
+  print(a + b)
+  print(a - b)
+  print(a * b)
+  print(b / a)
+  print(b % a)
+  print(a / 7)
+  print(a % 1000000007)
+  print(-a / 1000000000)
+  print(a > b && b < a && a == a + 0 && a != b)
+  print(big_pow(big(2), 200))
+  print(str(abs(b)) + " " + str(to_int(big(999999999) * 999999999 + 1)))
+  print(factorial(25) / factorial(23))
+  print(big(0) * a == big(0))
+  var total = big(0)
+  for i in 0..3000 { total += 999999999 * 999999999 }
+  print(total)
+  print(parse_big("0000") + parse_big("+12") - 12)
+}
+
+fn tuples() {
+  let (lo, hi) = min_max([4, -2, 9, 0])
+  print(lo * 100 + hi)
+  let pair = ("k", (1, 2.5))
+  print(pair.0 + str(pair.1.0) + str(pair.1.1))
+  let ps: list[(text, int)] = [("b", 2), ("a", 1)]
+  push(ps, ("c", 3))
+  var names = ""
+  for p in ps { names = names + p.0 + str(p.1) }
+  print(names)
+  var (x, _) = (1, "unused")
+  x += 41
+  print(x)
+  let m: map[text, (int, int)] = {}
+  m["o"] = (3, 4)
+  m["o"].0 = 30
+  print(m["o"].0 + m["o"].1)
+}
+
+fn results() {
+  print(describe(distance("0,0", "3,4")))
+  print(describe(distance("0,0", "3")))
+  print(describe(distance("a,b", "3,4")))
+  let r: result[int] = err("nope")
+  print(is_ok(r) || is_ok(parse_point("1,2")))
+  match parse_point("5,6") {
+    Ok(p) { print(p.0 + p.1) }
+    Err(_) { print("bad") }
+  }
+}
+
+fn main() {
+  floats()
+  bigs()
+  tuples()
+  results()
+}
