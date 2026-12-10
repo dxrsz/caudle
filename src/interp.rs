@@ -757,37 +757,7 @@ impl<'a> Machine<'a> {
                     self.eval(b, f)
                 }
             }
-            EK::Match(st) => {
-                let SK::Match { subject, arms, els } = &st.kind else { unreachable!() };
-                let held = self.peek(subject, f);
-                if self.bail.get() {
-                    self.unpeek(held);
-                    return 0;
-                }
-                let p = held.0 as *const i64;
-                let which = unsafe { *p } as usize;
-                let body = match arms.iter().find(|a| a.tag == which) {
-                    Some(arm) => {
-                        for (i, (name, slot)) in arm.binds.iter().enumerate() {
-                            if name != "_" {
-                                let part = unsafe { *p.add(1 + i) };
-                                let counted = self.counted(&arm.tys[i]);
-                                if counted {
-                                    self.keep(part);
-                                }
-                                self.put(f, *slot, part, counted);
-                            }
-                        }
-                        Some(&arm.body)
-                    }
-                    None => els.as_ref(),
-                };
-                self.unpeek(held);
-                match body.and_then(|b| b.first()).map(|s| &s.kind) {
-                    Some(SK::Expr(v)) => self.eval(v, f),
-                    _ => 0,
-                }
-            }
+            EK::Match(st) => self.eval_match(st, f),
             EK::FnRef(_, id) => *id as i64,
             EK::Flag(inner) => self.eval(inner, f),
             EK::Float(x) => x.to_bits() as i64,
@@ -1005,6 +975,42 @@ impl<'a> Machine<'a> {
                 }
                 self.made(m)
             }
+        }
+    }
+
+    /// A `match` used as a value. On its own, and never inlined: `eval`
+    /// calls itself, a browser's stack is small, and everything rare that
+    /// is kept out of `eval` keeps its stack frame small.
+    #[inline(never)]
+    fn eval_match(&self, st: &Stmt, f: &mut [i64]) -> i64 {
+        let SK::Match { subject, arms, els } = &st.kind else { unreachable!() };
+        let held = self.peek(subject, f);
+        if self.bail.get() {
+            self.unpeek(held);
+            return 0;
+        }
+        let p = held.0 as *const i64;
+        let which = unsafe { *p } as usize;
+        let body = match arms.iter().find(|a| a.tag == which) {
+            Some(arm) => {
+                for (i, (name, slot)) in arm.binds.iter().enumerate() {
+                    if name != "_" {
+                        let part = unsafe { *p.add(1 + i) };
+                        let counted = self.counted(&arm.tys[i]);
+                        if counted {
+                            self.keep(part);
+                        }
+                        self.put(f, *slot, part, counted);
+                    }
+                }
+                Some(&arm.body)
+            }
+            None => els.as_ref(),
+        };
+        self.unpeek(held);
+        match body.and_then(|b| b.first()).map(|s| &s.kind) {
+            Some(SK::Expr(v)) => self.eval(v, f),
+            _ => 0,
         }
     }
 
