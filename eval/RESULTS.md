@@ -1789,3 +1789,16 @@ parameter that reads and writes two of its lists and a counter, called 205
 million times, takes 0.44 s (0.57 s before the above) against 0.07 s for
 the same in C. Keeping the struct's address after the first write, by
 hand in the generated C, gives 14% more.
+
+Ownership known from one statement to the next. Each write through
+`s.buf[i] = ...` asked whether the struct in `s` and then the list in
+`s.buf` were this code's alone. The generator now remembers that they are
+after the first write, until something could come to hold either (the
+variable or a part of it read as a value, handed to a function to change,
+given a new value; the end of the block of code; any loop boundary), and
+leaves the question out of the writes between. Gains are small: the
+spreadsheet 0.86 -> 0.83 s, the first-written regex tool 1.00 -> 0.97 s,
+the small case above 0.44 -> 0.40 s. `tests/ownfacts` holds the cases
+written to break it (a copy taken, kept by a callee, captured, shared
+between two fields, inside loops and branches) and agrees in every way of
+running; `CAUDLE_NO_FACTS=1` at build time turns it off.

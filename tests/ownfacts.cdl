@@ -1,0 +1,116 @@
+struct Box { buf: list[int], marks: list[int], n: int, name: text }
+struct Pair { a: Box, b: Box }
+
+fn sum(xs: list[int]) -> int {
+  var t = 0
+  for x in xs { t += x }
+  return t
+}
+
+fn show(b: Box) -> text { return str(sum(b.buf)) + "/" + str(sum(b.marks)) + "/" + str(b.n) }
+
+fn keep(mut held: list[Box], b: Box) { push(held, b) }
+
+fn swap_in(mut b: Box, with: list[int]) { b.buf = with }
+
+fn touch(mut b: Box, i: int) {
+  b.buf[i] = b.buf[i] + 1
+  b.n = b.n + 1
+  b.marks[i] = 7
+}
+
+fn same(a: list[int]) -> list[int] { return a }
+
+fn work(mut s: Box, mut held: list[Box], flag: bool) -> text {
+  var out = ""
+  s.buf[0] = 1
+  let b1 = s.buf
+  s.buf[0] = 2
+  out = out + str(b1[0]) + str(s.buf[0]) + " "
+  s.marks[1] = 5
+  let whole = s
+  s.marks[1] = 6
+  s.n = 9
+  out = out + show(whole) + " " + show(s) + " "
+  s.buf[1] = 3
+  keep(held, s)
+  s.buf[1] = 4
+  s.n = 10
+  out = out + show(held[0]) + " "
+  s.buf[2] = 1
+  if flag { push(held, s) }
+  s.buf[2] = 2
+  out = out + show(held[len(held) - 1]) + " "
+  s.marks[2] = 1
+  let f = |k: int| s.marks[2] + k
+  s.marks[2] = 2
+  out = out + str(f(10)) + str(s.marks[2]) + " "
+  s.buf[3] = 1
+  let shared = same(s.buf)
+  s.buf[3] = 2
+  out = out + str(shared[3]) + str(s.buf[3]) + " "
+  s.buf[3] = 5
+  var acc = 0
+  for x in s.buf {
+    s.buf[3] = s.buf[3] + 1
+    acc = acc + x
+  }
+  out = out + str(acc) + "," + str(s.buf[3]) + " "
+  s.buf[0] = 0
+  let other = [9, 9, 9, 9]
+  swap_in(s, other)
+  s.buf[0] = 8
+  out = out + str(other[0]) + str(s.buf[0]) + " "
+  s.marks[0] = 1
+  s.marks = s.buf
+  s.marks[0] = 2
+  out = out + str(s.buf[0]) + str(s.marks[0]) + " "
+  var i = 0
+  while i < 3 {
+    s.buf[i] = i
+    if i == 1 { push(held, s) }
+    s.buf[i] = s.buf[i] + 10
+    i += 1
+  }
+  out = out + show(held[len(held) - 1]) + " " + show(s) + " "
+  touch(s, 1)
+  let t = s
+  touch(s, 1)
+  out = out + show(t) + " " + show(s)
+  return out
+}
+
+fn pairs() -> text {
+  var p = Pair { a: Box { buf: [1, 2], marks: [0, 0], n: 0, name: "a" }, b: Box { buf: [3, 4], marks: [0, 0], n: 0, name: "b" } }
+  p.a.buf[0] = 5
+  p.b = p.a
+  p.a.buf[0] = 6
+  p.b.n = 3
+  let q = p
+  p.a.n = 1
+  p.b.buf[1] = 7
+  var m: map[text, Box] = {}
+  p.a.marks[0] = 1
+  m["k"] = p.a
+  p.a.marks[0] = 2
+  var ls: list[list[int]] = []
+  p.a.buf[1] = 1
+  push(ls, p.a.buf)
+  p.a.buf[1] = 2
+  let o: option[Box] = some(p.b)
+  p.b.n = 44
+  let on = match o { Some(x) { x.n } None { -1 } }
+  return show(p.a) + " " + show(p.b) + " " + show(q.a) + " " + show(q.b) + " " + show(m["k"]) + " " + str(ls[0][1]) + " " + str(on)
+}
+
+fn main() {
+  var held: list[Box] = []
+  var s = Box { buf: [0, 0, 0, 0], marks: [0, 0, 0, 0], n: 0, name: "s" }
+  print(work(s, held, true))
+  print(show(s) + " " + str(len(held)))
+  var s2 = Box { buf: [0, 0, 0, 0], marks: [0, 0, 0, 0], n: 0, name: "s" }
+  let before = s2
+  print(work(s2, held, false))
+  print(show(before) + " " + show(s2) + " " + str(len(held)))
+  print(pairs())
+}

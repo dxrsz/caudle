@@ -197,6 +197,9 @@ CAUDLE_RC_CHECK=1 check numtuple /dev/null "$W/want" "a tuple of numbers: return
 load floatenum
 { cat tests/floatenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check floatenum /dev/null "$W/want" "floats in enum values: round ones kept in the word, others in blocks, equal either way"
+load ownfacts
+{ cat tests/ownfacts.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check ownfacts /dev/null "$W/want" "a block made this code's own is not asked about again, until something else could hold it"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"

@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-60";
+pub const VERSION: &str = "cgen-61";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -495,6 +495,34 @@ thread_local! {
     static OWNED: std::cell::RefCell<Option<(usize, String, String, usize)>> = const { std::cell::RefCell::new(None) };
 }
 
+/// What a function's code knows, where it stands, of the blocks it has
+/// made its own. After `s.marks[i] = v` the struct in `s` and the list in
+/// `s.marks` are this code's alone, and stay so until something could come
+/// to hold either: `s` or a part of it read as a value (a peek at an item,
+/// a field or a length is not that), handed to a function to change, or
+/// given a new value. Until then the next write need not ask again.
+#[derive(Default)]
+struct Facts {
+    /// The places known, with how deep in the C the knowing began: it
+    /// ends where that block of C does.
+    sure: Vec<(Path, usize)>,
+    /// Those the statement being written has made its own so far, to be
+    /// known from the next statement on.
+    pending: Vec<(Path, usize)>,
+    /// Every variable something of which may have come to be held
+    /// elsewhere, in order.
+    kills: Vec<usize>,
+    /// The expressions read only to look inside them.
+    peeks: Vec<*const Expr>,
+}
+
+thread_local! {
+    static FACTS: std::cell::RefCell<Facts> = std::cell::RefCell::new(Facts::default());
+}
+
+/// The built-ins that look at a list, a map or a text and keep nothing of it.
+const PEEKERS: &[&str] = &["len", "has", "map_has", "map_get", "map_get_or", "get", "contains", "index_of", "is_empty"];
+
 /// Whether a place is named by variables and constant indexes alone.
 fn still(o: &Expr) -> bool {
     match &o.kind {
@@ -804,12 +832,47 @@ fn entry(db: &Db, unbox: bool, id: usize) -> String {
 
 impl<'a> Gen<'a> {
     fn line(&mut self, s: &str) {
+        if s.starts_with('}') {
+            let ind = self.ind;
+            FACTS.with(|f| f.borrow_mut().sure.retain(|k| k.1 <= ind));
+        }
         // (A long `else if` chain nests as deep as it is long.)
         for _ in 0..self.ind.min(24) {
             self.out.push_str("  ");
         }
         self.out.push_str(s);
         self.out.push('\n');
+    }
+
+    /// The block at a place, this code's own: asked for, unless the code
+    /// before has seen to it (see `Facts`).
+    fn own_at(&mut self, e: &Expr, at: &str) -> String {
+        if self.release && std::env::var("CAUDLE_NO_FACTS").is_err() {
+            if let Some(p) = path_of(e) {
+                let ind = self.ind;
+                let known = FACTS.with(|f| {
+                    let mut f = f.borrow_mut();
+                    let known = f.sure.iter().any(|k| k.0 == p);
+                    if !known {
+                        f.pending.push((p, ind));
+                    }
+                    known
+                });
+                if known {
+                    return format!("(*(int64_t *){at})");
+                }
+            }
+        }
+        format!("tr_own((int64_t){at})")
+    }
+
+    /// Something of this variable may be held elsewhere from here on.
+    fn kill(&mut self, slot: usize) {
+        FACTS.with(|f| {
+            let mut f = f.borrow_mut();
+            f.sure.retain(|k| k.0 .0 != slot);
+            f.kills.push(slot);
+        });
     }
 
     /// Whether this code keeps `tr_at` current: development code, and a
@@ -1076,12 +1139,14 @@ impl<'a> Gen<'a> {
             }
             EK::Field(o, _, idx) => {
                 let p = self.place(o, keys);
-                format!("&((int64_t *)tr_own((int64_t){p}))[{idx}]")
+                let own = self.own_at(o, &p);
+                format!("&((int64_t *){own})[{idx}]")
             }
             EK::Index(l, _) => {
                 let p = self.place(l, keys);
                 let i = keys.next().unwrap();
-                format!("(int64_t *)tr_list_slot(tr_own((int64_t){p}), {})", i.c)
+                let own = self.own_at(l, &p);
+                format!("(int64_t *)tr_list_slot({own}, {})", i.c)
             }
             EK::Call(_, args, _) => {
                 let p = self.place(&args[0], keys);
@@ -1160,6 +1225,29 @@ impl<'a> Gen<'a> {
     }
 
     fn val(&mut self, e: &Expr) -> Val {
+        if self.release {
+            // (What is only looked inside is not taken; anything else read
+            // from a variable may come to be held where it is taken to.)
+            let inside: Vec<&Expr> = match &e.kind {
+                EK::Index(l, _) => vec![&**l],
+                EK::Field(o, _, _) => vec![&**o],
+                EK::Call(_, args, Callee::Rt(i)) if PEEKERS.contains(&RT[*i].0) => args.iter().collect(),
+                _ => Vec::new(),
+            };
+            let me = unheld(e) as *const Expr;
+            let peeked = FACTS.with(|f| {
+                let mut f = f.borrow_mut();
+                f.peeks.extend(inside.iter().map(|x| unheld(x) as *const Expr));
+                f.peeks.contains(&me)
+            });
+            if !peeked && !matches!(e.kind, EK::Flag(_)) {
+                if let Some(p) = path_of(e) {
+                    if self.counted(&e.ty) {
+                        self.kill(p.0);
+                    }
+                }
+            }
+        }
         match &e.kind {
             EK::Int(n) => plain(format!("INT64_C({n})")),
             EK::Float(x) => plain(format!("(int64_t)UINT64_C({})", x.to_bits())),
@@ -1365,7 +1453,9 @@ impl<'a> Gen<'a> {
                     own: None,
                     fixed: Vec::new(),
                 };
+                let mine = FACTS.with(|f| std::mem::take(&mut *f.borrow_mut()));
                 g.function(&def);
+                FACTS.with(|f| *f.borrow_mut() = Facts { sure: Vec::new(), pending: Vec::new(), peeks: Vec::new(), kills: { let mut k = mine.kills; k.extend(mine.sure.iter().map(|x| x.0 .0)); k.extend(mine.pending.iter().map(|x| x.0 .0)); k } });
                 self.lit = g.lit;
                 self.statics.push_str(&g.statics);
                 self.callees.extend(g.callees);
@@ -1692,7 +1782,15 @@ impl<'a> Gen<'a> {
                         }
                         None => self.place(x, &mut std::mem::take(&mut ways[i]).into_iter()),
                     };
-                    a[i] = plain(if matches!(callee, Callee::Rt(_)) { format!("tr_own((int64_t){at})") } else { format!("(int64_t){at}") });
+                    a[i] = plain(if matches!(callee, Callee::Rt(_)) {
+                        self.own_at(x, &at)
+                    } else {
+                        // (The function may give it a new value, or a part of it.)
+                        if let Some(p) = path_of(x) {
+                            self.kill(p.0);
+                        }
+                        format!("(int64_t){at}")
+                    });
                 }
                 // A context changed through a `mut` parameter is lent to the
                 // call: not reachable by name until it returns.
@@ -2062,7 +2160,54 @@ impl<'a> Gen<'a> {
         if is_loop && self.release {
             self.lift(s);
         }
+        // (See `Facts`. A loop starts knowing nothing: what its end does
+        // comes before its start, the second time round.)
+        let base = self.ind;
+        match &s.kind {
+            SK::Let { slot, .. } => self.kill(*slot),
+            SK::LetTuple { names, .. } => names.iter().for_each(|n| self.kill(n.1)),
+            SK::Match { subject, mutable: true, .. } => {
+                if let Some(p) = path_of(subject) {
+                    self.kill(p.0);
+                }
+            }
+            _ => {}
+        }
+        let (k0, p0, before) = FACTS.with(|f| {
+            let mut f = f.borrow_mut();
+            let before = if is_loop { Some(std::mem::take(&mut f.sure)) } else { None };
+            (f.kills.len(), f.pending.len(), before)
+        });
         self.stmt_inner(s);
+        if let SK::Assign(target, _) = &s.kind {
+            // (A new value in a variable or a field may be held elsewhere too.)
+            if let Some(p) = path_of(target) {
+                if p.1.is_empty() || self.counted(&target.ty) {
+                    self.kill(p.0);
+                }
+            }
+        }
+        if let SK::Match { subject, mutable: true, .. } = &s.kind {
+            if let Some(p) = path_of(subject) {
+                self.kill(p.0);
+            }
+        }
+        FACTS.with(|f| {
+            let mut f = f.borrow_mut();
+            let killed: Vec<usize> = f.kills[k0.min(f.kills.len())..].to_vec();
+            if let Some(mut before) = before {
+                before.retain(|k| !killed.contains(&k.0 .0));
+                f.sure = before;
+            }
+            f.sure.retain(|k| k.1 <= base);
+            let from = p0.min(f.pending.len());
+            let made: Vec<(Path, usize)> = f.pending.drain(from..).collect();
+            for (path, ind) in made {
+                if ind == base && !killed.contains(&path.0) && !f.sure.iter().any(|k| k.0 == path) {
+                    f.sure.push((path, base));
+                }
+            }
+        });
         self.hoisted.truncate(lifted);
         if !matches!(s.kind, SK::Assign(..)) {
             OWNED.with(|o| o.borrow_mut().take());
@@ -2442,7 +2587,8 @@ impl<'a> Gen<'a> {
                     let at = self.place(l, &mut keys.into_iter());
                     // (A list of numbers, in a built program: nothing to count.)
                     let plain = self.release && matches!(&l.ty, Ty::List(t) if matches!(**t, Ty::Int | Ty::Float | Ty::Bool));
-                    self.line(&format!("{}(tr_own((int64_t){at}), {i}, {});", if plain { "tr_list_put" } else { "tr_list_set" }, v.c));
+                    let own = self.own_at(l, &at);
+                    self.line(&format!("{}({own}, {i}, {});", if plain { "tr_list_put" } else { "tr_list_set" }, v.c));
                     self.done(&v);
                 }
                 EK::Context(..) => {
@@ -2490,7 +2636,8 @@ impl<'a> Gen<'a> {
                         }
                         None => {
                             let at = self.place(o, &mut keys);
-                            self.temp(&format!("tr_own((int64_t){at})"))
+                            let own = self.own_at(o, &at);
+                            self.temp(&own)
                         }
                     };
                     // (Only where working the value out could not have changed
@@ -2665,6 +2812,7 @@ impl<'a> Gen<'a> {
     }
 
     fn function(&mut self, f: &FnDef) {
+        FACTS.with(|k| *k.borrow_mut() = Facts::default());
         let n = f.params.len();
         let types = local_types(f);
         self.mutp = (0..types.len()).map(|i| f.params.get(i).map_or(false, |p| p.mutable)).collect();
