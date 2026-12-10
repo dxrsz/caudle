@@ -308,8 +308,12 @@ static void tr_dead(int64_t w);
 #else
 #define TR_SMALL(w) 0
 #endif
-#define TR_SMALL_TAG(w) (((w) >> 1) & 63)
-#define TR_SMALL_VAL(w) ((int64_t)(w) >> 7)
+/* (A float whose last seven bits are zero, as those of most that people
+ * write are, is kept the same way, marked by a bit after the variant: the
+ * word is the float's own bits with the variant and the marks put in
+ * those seven.) */
+#define TR_SMALL_TAG(w) (((w) >> 1) & 31)
+#define TR_SMALL_VAL(w) (((w) & 64) ? (int64_t)((uint64_t)(w) & ~UINT64_C(127)) : (int64_t)(w) >> 7)
 #define TR_TAG(w) (TR_SMALL(w) ? TR_SMALL_TAG(w) : ((int64_t *)(w))[0])
 #define TR_PART(w, i) (TR_SMALL(w) ? TR_SMALL_VAL(w) : ((int64_t *)(w))[i])
 
@@ -449,11 +453,19 @@ static inline void tr_en_free(tr_en x, uint64_t refs) {
 }
 static inline int64_t tr_en_box(tr_en x, uint64_t unit, uint64_t refs) {
   if (x.w) return x.w;
-  if ((unit >> x.e) & 1) return (int64_t)tr_unit[x.e].w;
+  /* (Both masks set for a variant: its field is a float.) */
+  int fl = (int)(((unit & refs) >> x.e) & 1);
+  if (!fl && ((unit >> x.e) & 1)) return (int64_t)tr_unit[x.e].w;
 #if defined(TR_STATIC) && !defined(TR_EXTERN)
-  if (!((refs >> x.e) & 1) && (int64_t)((uint64_t)x.v << 7) >> 7 == x.v) return (int64_t)(((uint64_t)x.v << 7) | ((uint64_t)x.e << 1) | 1);
+  if (x.e < 32) {
+    if (fl) {
+      if (!(x.v & 127)) return (int64_t)((uint64_t)x.v | 64 | ((uint64_t)x.e << 1) | 1);
+    } else if (!((refs >> x.e) & 1) && (int64_t)((uint64_t)x.v << 7) >> 7 == x.v) {
+      return (int64_t)(((uint64_t)x.v << 7) | ((uint64_t)x.e << 1) | 1);
+    }
+  }
 #endif
-  int64_t *p = (int64_t *)tr_alloc(2, (refs >> x.e) & 1 ? 2 : 0);
+  int64_t *p = (int64_t *)tr_alloc(2, !fl && ((refs >> x.e) & 1) ? 2 : 0);
   p[0] = x.e;
   p[1] = x.v;
   return (int64_t)p;

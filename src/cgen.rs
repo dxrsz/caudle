@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-56";
+pub const VERSION: &str = "cgen-57";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -71,8 +71,8 @@ impl Repr {
             Repr::W => format!("tr_retain({c})"),
             Repr::V(i) => format!("tr_retain_if({c}, v{i})"),
             Repr::Res(ok) => format!("tr_res_keep({c}, {})", ok as i64),
-            Repr::En { refs, .. } => format!("tr_en_keep({c}, UINT64_C({refs}))"),
-            Repr::ResEn { refs, .. } => format!("tr_res2_keep({c}, UINT64_C({refs}))"),
+            Repr::En { unit, refs } => format!("tr_en_keep({c}, UINT64_C({}))", refs & !unit),
+            Repr::ResEn { unit, refs } => format!("tr_res2_keep({c}, UINT64_C({}))", refs & !unit),
             Repr::St(_) => c.to_string(),
         }
     }
@@ -82,8 +82,8 @@ impl Repr {
             Repr::W => format!("tr_drop({c})"),
             Repr::V(i) => format!("tr_drop_if({c}, v{i})"),
             Repr::Res(ok) => format!("tr_res_free({c}, {})", ok as i64),
-            Repr::En { refs, .. } => format!("tr_en_free({c}, UINT64_C({refs}))"),
-            Repr::ResEn { refs, .. } => format!("tr_res2_free({c}, UINT64_C({refs}))"),
+            Repr::En { unit, refs } => format!("tr_en_free({c}, UINT64_C({}))", refs & !unit),
+            Repr::ResEn { unit, refs } => format!("tr_res2_free({c}, UINT64_C({}))", refs & !unit),
             Repr::St(_) => "(void)0".to_string(),
         }
     }
@@ -234,6 +234,12 @@ fn flat(db: &Db, ty: &Ty) -> Option<(u64, u64)> {
         match fields.first() {
             None => masks.0 |= 1 << i,
             Some(f) if is_ref(&f.ty, &h) => masks.1 |= 1 << i,
+            // (Both, which nothing else is, says the field is a float:
+            // see `tr_en_box`.)
+            Some(f) if f.ty == Ty::Float => {
+                masks.0 |= 1 << i;
+                masks.1 |= 1 << i;
+            }
             Some(_) => {}
         }
     }

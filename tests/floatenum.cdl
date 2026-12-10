@@ -1,0 +1,56 @@
+enum Value { Empty, Num(n: float), Str(t: text), Flag(b: bool), Count(k: int) }
+
+fn show(v: Value) -> text {
+  match v {
+    Empty { return "empty" }
+    Num(n) { return str(n) }
+    Str(t) { return t }
+    Flag(b) { return if b { "yes" } else { "no" } }
+    Count(k) { return "#" + str(k) }
+  }
+}
+
+fn twice(mut v: Value) {
+  match mut v {
+    Num(n) { n = n * 2.0 }
+    Count(k) { k = k * 2 }
+    else { }
+  }
+}
+
+fn main() {
+  let third = 1.0 / 3.0
+  var vs: list[Value] = [Value.Num(0.0), Value.Num(-0.0), Value.Num(1.5), Value.Num(third), Value.Num(0.1), Value.Num(1.0e300), Value.Num(-2.5e-300), Value.Num(4503599627370496.0), Value.Num(9007199254740993.0), Value.Empty, Value.Str("s"), Value.Flag(true), Value.Count(-7), Value.Count(72057594037927936)]
+  push(vs, Value.Num(1.0 / 0.0))
+  push(vs, Value.Num(0.0 - 1.0 / 0.0))
+  var line = ""
+  for v in vs { line = line + show(v) + " " }
+  print(line)
+  // equal by value, however each was made and stored
+  var m: map[text, Value] = {}
+  m["a"] = Value.Num(1.5)
+  m["b"] = Value.Num(third)
+  let o: option[Value] = some(Value.Num(0.1))
+  var eq = ""
+  for (a, b) in [(vs[2], m["a"]), (vs[3], m["b"]), (vs[4], value_or(o, Value.Empty)), (vs[0], vs[1]), (vs[2], Value.Count(1)), (Value.Num(2.0), Value.Count(2)), (vs[3], Value.Num(third))] {
+    eq = eq + (if a == b { "=" } else { "/" })
+  }
+  print(eq)
+  // changed where they are, in the list and in a copy of it
+  let held = vs
+  twice(vs[2])
+  twice(vs[3])
+  twice(vs[12])
+  twice(vs[9])
+  print(show(vs[2]) + " " + show(held[2]) + " " + show(vs[3]) + " " + show(vs[12]) + " " + show(vs[9]))
+  var sum = 0.0
+  for i in 0..100000 {
+    let v = if i % 3 == 0 { Value.Num(float(i) / 7.0) } else { Value.Num(float(i)) }
+    push(vs, v)
+    match vs[len(vs) - 1] {
+      Num(n) { sum = sum + n }
+      else { }
+    }
+  }
+  print(str(sum) + " " + str(index_of(vs, Value.Num(99999.0))) + " " + str(contains(vs, Value.Num(3.0 / 7.0))))
+}

@@ -1693,3 +1693,11 @@ changed too (the heap's sift-down, not its `push`). The blocks half was
 right throughout and is what the builder tuned by. Wishes not acted on yet:
 `ok(...)`/`some(...)` of a float makes a block; `else name` in a `match`;
 `clear` for maps; names of generic instances in a profiler (`tn_f246i0`).
+
+Floats in enum values. The spreadsheet's `Value.Num(x)` was a block every
+time it was stored: a small int in a one-field variant was already kept in
+the word, a float was not. A float whose last seven bits are zero (every
+whole number up to 2^46, halves, quarters; not 0.1 or 1/3) is now kept in
+the word too. The spreadsheet bench makes 5.35 million blocks where it made
+9.93 million; its time went from 1.08 to 0.99 s of user time (C 0.39 s),
+so, as with the order book, the blocks were not most of the gap.
