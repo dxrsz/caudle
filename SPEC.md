@@ -732,7 +732,9 @@ let c: Chain[int] = Chain.Link(1, Chain.Link(2, Chain.End))
 - Types name it with a type for each parameter, `Lookup[int]`, and every
   type parameter must be the type of some variant's field, or part of one.
 - A variant's field may be the enum itself (`rest: Chain[T]`), as for any
-  enum.
+  enum. A type no value of which could ever be made is refused: a
+  struct with a field of its own type (hold it in an `option` or a list),
+  an enum every variant of which holds the enum.
 - A function with type parameters called with a struct or an enum of
   numbers is written once for those types; one whose types grow at each
   call of itself (`Nest[(T, T)]` inside `Nest[T]`) is written once for all

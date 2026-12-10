@@ -916,4 +916,10 @@ both "50 50 100 2 true false " && "$T" --db "$W/r4.db" build -o "$W/eqn" > /dev/
 r4 'enum Pr[A, B] { Both(a: A, b: B), Left(a: A), Neither }\nstruct Two[X, Y] { x: X, y: Y }\nfn id[T](x: T) -> T { return x }\nfn tw[X, Y](x: X, y: Y) -> Two[X, Y] { return Two { x: x, y: y } }\nfn first[T](xs: list[T], or: T) -> T { return if len(xs) > 0 { xs[0] } else { or } }\nfn give() -> list[text] { return id([]) }\nfn main() {\n  let a: list[int] = id([])\n  let o: option[float] = id(none)\n  var n: Two[Pr[int, int], Pr[int, text]] = tw(Pr.Both(1, 2), Pr.Left(5))\n  let k: Pr[int, text] = first([], Pr.Neither)\n  print(str(len(a)) + " " + str(o == none) + " " + str(n.y == Pr.Left(5)) + " " + str(k == Pr.Neither) + " " + str(len(give())))\n}\n' > /dev/null
 both "0 true true true 0 "; reg $? "what a call is wanted to give settles its type parameters where the arguments say nothing"
 
+r4 'struct S { me: S }\n' | grep -q 'no `S` could ever be made: field `me`'; reg $? "a struct that needs itself to exist first is refused, with what to hold it in"
+r4 'struct A { b: B }\nstruct B { a: A }\n' | grep -q 'no `A` could ever be made'; reg $? "so are two structs that need each other"
+r4 'enum Lp[T] { Only(me: Lp[T], v: T) }\n' | grep -q 'Add a variant that holds none'; reg $? "an enum with no variant that can be made first is refused"
+r4 'struct N { next: option[N], kids: list[N] }\nenum L { End, Cons(v: int, rest: L) }\nstruct A { b: (int, B) }\nstruct B { a: list[A] }\nenum E { X(a: A), Y(e: E) }\nfn main() { print(len(N { next: none, kids: [] }.kids)) }\n' > /dev/null
+both "0 "; reg $? "types that hold themselves through an option, a list or another variant are fine"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

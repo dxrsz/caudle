@@ -882,6 +882,30 @@ pub fn type_count(fields: &[(String, Ty)]) -> usize {
     (0..).find(|i| !fields.iter().any(|f| crate::syntax::ty_mentions(&f.1, *i))).unwrap()
 }
 
+/// Whether any value of the type can be made at all. `struct S { me: S }`
+/// has none: an `S` is needed first. (`on`: the types being looked into.)
+fn makeable(env: &Env, t: &Ty, on: &mut Vec<String>) -> bool {
+    match t {
+        Ty::Tuple(ts) => ts.iter().all(|t| makeable(env, t, on)),
+        Ty::Struct(n) | Ty::Of(n, _) => {
+            if on.contains(n) {
+                return false;
+            }
+            on.push(n.clone());
+            let can = if let Some((_, variants)) = env.enums.get(n.as_str()) {
+                variants.iter().any(|v| v.1.iter().all(|f| makeable(env, &f.1, on)))
+            } else if let Some((_, fields)) = env.structs.get(n.as_str()) {
+                fields.iter().all(|f| makeable(env, &f.1, on))
+            } else {
+                true
+            };
+            on.pop();
+            can
+        }
+        _ => true,
+    }
+}
+
 /// How many type parameters an enum with these variants has.
 pub fn enum_count(variants: &[(String, Vec<(String, Ty)>)]) -> usize {
     (0..).find(|i| !variants.iter().flat_map(|v| &v.1).any(|f| crate::syntax::ty_mentions(&f.1, *i))).unwrap()
@@ -1403,6 +1427,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                     return e(line, format!("field `{}` is listed twice", f.name));
                 }
             }
+            if let Some(f) = fields.iter().find(|f| !makeable(ck.env, &f.ty, &mut vec![item.name.clone()])) {
+                return e(line, format!("no `{0}` could ever be made: field `{1}` cannot be filled until a `{0}` exists. Hold it in something that can be empty: `{1}: option[...]` or `{1}: list[...]`", leaf(&item.name), f.name));
+            }
             ck.tparams.clear();
         }
         ItemKind::Fn(f) => {
@@ -1632,6 +1659,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 for f in fields {
                     ck.ty(&f.ty, line)?;
                 }
+            }
+            if !variants.iter().any(|v| v.1.iter().all(|f| makeable(ck.env, &f.ty, &mut vec![item.name.clone()]))) {
+                return e(line, format!("no `{0}` could ever be made: every variant holds something that cannot be made until a `{0}` exists. Add a variant that holds none, like `End`", leaf(&item.name)));
             }
         }
         ItemKind::RustType(_) => {
