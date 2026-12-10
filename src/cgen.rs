@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-42";
+pub const VERSION: &str = "cgen-43";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -137,6 +137,10 @@ struct Gen<'a> {
     /// When this generates a function written with `|...|`: its C name.
     /// Such a function takes and gives words, as anything called through a
     /// function value does.
+    /// For a function written for one choice of types: what tells its
+    /// names from those of the others, and its first line.
+    suffix: String,
+    own: Option<String>,
     lam: Option<String>,
     /// The functions written with `|...|` inside this one, as C.
     lambdas: String,
@@ -246,18 +250,79 @@ fn repr(db: &Db, unbox: bool, ty: &Ty) -> Repr {
 /// build compiles (a Rust function takes and gives words).
 fn shape(db: &Db, unbox: bool, id: usize) -> (Vec<Repr>, Repr) {
     match &db.defs[&id].item.kind {
-        // A `mut` parameter is an address, which is a word; so, to a caller,
-        // is a value of one of the function's type parameters, and the
-        // hidden parameter for each.
-        ItemKind::Fn(f) => {
-            let word = |r: Repr| if matches!(r, Repr::V(_)) { Repr::W } else { r };
-            let hidden = f.arity() - f.params.len();
-            let mut ps = vec![Repr::W; hidden];
-            ps.extend(f.params.iter().map(|p| if p.mutable { Repr::W } else { word(repr(db, unbox, &p.ty)) }));
-            (ps, word(repr(db, unbox, &f.ret)))
-        }
+        ItemKind::Fn(f) => shape_of(db, unbox, f),
         _ => (vec![Repr::W; arity(db, id)], Repr::W),
     }
+}
+
+// A `mut` parameter is an address, which is a word; so, to a caller, is a
+// value of one of the function's type parameters, and the hidden parameter
+// for each.
+fn shape_of(db: &Db, unbox: bool, f: &FnDef) -> (Vec<Repr>, Repr) {
+    let word = |r: Repr| if matches!(r, Repr::V(_)) { Repr::W } else { r };
+    let hidden = f.arity() - f.params.len();
+    let mut ps = vec![Repr::W; hidden];
+    ps.extend(f.params.iter().map(|p| if p.mutable { Repr::W } else { word(repr(db, unbox, &p.ty)) }));
+    (ps, word(repr(db, unbox, &f.ret)))
+}
+
+/// In a program that is all compiled code, a function with type parameters
+/// is written once for each choice of types it is called with: every value
+/// in it is then of a known type, held and counted as that type is. Each
+/// is numbered as it is first called for; `todo` are those not yet written.
+#[derive(Default)]
+struct Insts {
+    known: std::collections::HashMap<(usize, String), usize>,
+    defs: Vec<(usize, std::rc::Rc<FnDef>)>,
+    todo: Vec<usize>,
+}
+
+thread_local! {
+    static INSTS: std::cell::RefCell<Option<Insts>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The function a call is of, when it is one written for the types of this
+/// call: its number and itself.
+fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty) -> Option<(usize, std::rc::Rc<FnDef>)> {
+    let ItemKind::Fn(f) = &db.defs[&id].item.kind else { return None };
+    if f.tparams.is_empty() || f.params.len() != args.len() {
+        return None;
+    }
+    INSTS.with(|i| {
+        let mut i = i.borrow_mut();
+        let insts = i.as_mut()?;
+        let mut chosen: Vec<Option<Ty>> = vec![None; f.tparams.len()];
+        for (p, a) in f.params.iter().zip(args).skip(f.tparams.len()) {
+            if !crate::check::fit(&p.ty, &a.ty, &mut chosen) {
+                return None;
+            }
+        }
+        if !crate::check::fit(&f.ret, gives, &mut chosen) && chosen.iter().any(|c| c.is_none()) {
+            return None;
+        }
+        let chosen: Vec<Ty> = chosen.into_iter().collect::<Option<_>>()?;
+        if chosen.iter().any(has_var) {
+            return None;
+        }
+        let key = (id, chosen.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(","));
+        if let Some(k) = insts.known.get(&key) {
+            return Some((*k, insts.defs[*k].1.clone()));
+        }
+        // (A function that calls itself with ever larger types has no end
+        // of them: past a number, the one function for all types serves.)
+        if insts.defs.len() >= 4000 {
+            return None;
+        }
+        let mut def = f.clone();
+        let named: Vec<(String, Ty)> = f.tparams.iter().cloned().zip(chosen).collect();
+        crate::check::retype(&mut def, &named);
+        let k = insts.defs.len();
+        let def = std::rc::Rc::new(def);
+        insts.defs.push((id, def.clone()));
+        insts.known.insert(key, k);
+        insts.todo.push(k);
+        Some((k, def))
+    })
 }
 
 fn head(db: &Db, unbox: bool, id: usize) -> String {
@@ -921,7 +986,7 @@ impl<'a> Gen<'a> {
             // A function as a value: one block that is never counted.
             EK::FnRef(_, id) => {
                 self.lit += 1;
-                let name = format!("fv{}_{}", self.id, self.lit);
+                let name = format!("fv{}{}_{}", self.id, self.suffix, self.lit);
                 self.statics.push_str(&format!(
                     "static const struct {{ uint32_t rc; uint8_t kind, refs; uint16_t words; uint64_t mask; int64_t w[2]; }} {name} = {{ UINT32_MAX, 1, 0, 2, 0, {{ 0, {id} }} }};\n"
                 ));
@@ -943,7 +1008,7 @@ impl<'a> Gen<'a> {
             // The text of a literal is never counted or freed.
             EK::Str(s, _) => {
                 self.lit += 1;
-                let name = format!("s{}_{}", self.id, self.lit);
+                let name = format!("s{}{}_{}", self.id, self.suffix, self.lit);
                 let bytes: String = s.bytes().map(|b| format!("\\{b:03o}")).collect();
                 self.statics.push_str(&format!(
                     "static const struct {{ uint32_t rc; uint8_t kind, refs; uint16_t words; uint64_t mask; int64_t len; char d[{}]; }} {name} = {{ UINT32_MAX, 0, 0, 0, 0, {}, \"{bytes}\" }};\n",
@@ -1038,7 +1103,7 @@ impl<'a> Gen<'a> {
             // A function written here: its code is beside this function's,
             // and its value is a block with a copy of each variable it names.
             EK::Lambda(l) => {
-                let name = format!("tn_l{}_{}", self.id, l.index);
+                let name = format!("tn_l{}{}_{}", self.id, self.suffix, l.index);
                 let def = l.lifted();
                 let mut g = Gen {
                     db: self.db,
@@ -1070,6 +1135,8 @@ impl<'a> Gen<'a> {
                     fast: Vec::new(),
                     lam: Some(name.clone()),
                     lambdas: String::new(),
+                    suffix: self.suffix.clone(),
+                    own: None,
                 };
                 g.function(&def);
                 self.lit = g.lit;
@@ -1251,7 +1318,12 @@ impl<'a> Gen<'a> {
             EK::Call(_, args, callee) => {
                 // What the function takes and gives: its own forms if this
                 // build compiles it, and words otherwise.
+                let inst = match callee {
+                    Callee::Fn(id) if self.unbox && self.release => instance(self.db, *id, args, &e.ty),
+                    _ => None,
+                };
                 let (takes, gives) = match callee {
+                    Callee::Fn(_) if inst.is_some() => shape_of(self.db, true, &inst.as_ref().unwrap().1),
                     Callee::Fn(id) if self.unbox => shape(self.db, true, *id),
                     _ => (vec![Repr::W; args.len()], Repr::W),
                 };
@@ -1323,6 +1395,7 @@ impl<'a> Gen<'a> {
                         let list = if a.is_empty() { "0".to_string() } else { codes.join(", ") };
                         format!("tr_call(v{slot}, (int64_t[]){{ {list} }}, {})", a.len())
                     }
+                    Callee::Fn(id) if inst.is_some() => format!("tn_f{id}i{}({})", inst.as_ref().unwrap().0, codes.join(", ")),
                     Callee::Fn(id) if self.release || *id == self.id => format!("tn_f{id}({})", codes.join(", ")),
                     Callee::Fn(id) => {
                         self.callees.insert(*id);
@@ -2081,6 +2154,7 @@ impl<'a> Gen<'a> {
         let body = std::mem::take(&mut self.out);
         let head = match &self.lam {
             Some(name) => format!("int64_t {name}({})", params(n, "v")),
+            None if self.own.is_some() => self.own.clone().unwrap(),
             None if self.unbox => head(self.db, true, self.id),
             None => format!("int64_t tn_f{}({})", self.id, params(n, "v")),
         };
@@ -2147,7 +2221,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new() };
+    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: String::new(), own: None };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
@@ -2220,13 +2294,36 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
         }
     }
     let mut bodies = String::new();
+    INSTS.with(|i| *i.borrow_mut() = unbox.then(Insts::default));
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new() };
+        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: String::new(), own: None };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}{}", db.defs[id].item.name, g.lambdas, g.out));
     }
+    // Each function with type parameters, for each choice of types found.
+    let mut heads = String::new();
+    loop {
+        let Some((k, id, def)) = INSTS.with(|i| {
+            let mut i = i.borrow_mut();
+            let insts = i.as_mut()?;
+            let k = insts.todo.pop()?;
+            Some((k, insts.defs[k].0, insts.defs[k].1.clone()))
+        }) else {
+            break;
+        };
+        let (ps, r) = shape_of(db, unbox, &def);
+        let list: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("{} v{i}", p.c())).collect();
+        let head = format!("{} tn_f{id}i{k}({})", r.c(), if list.is_empty() { "void".to_string() } else { list.join(", ") });
+        heads.push_str(&format!("static {head};\n"));
+        let mut g = Gen { db, release: true, unbox, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: format!("i{k}"), own: Some(head) };
+        g.function(&def);
+        c.push_str(&g.statics);
+        bodies.push_str(&format!("// {} for types\n{}{}", db.defs[&id].item.name, g.lambdas, g.out));
+    }
+    INSTS.with(|i| *i.borrow_mut() = None);
+    c.push_str(&heads);
     c.push_str(&bodies);
     // Every function by id, for calls through a function value.
     let size = db.defs.keys().next_back().map_or(0, |m| m + 1);

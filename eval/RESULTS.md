@@ -1439,3 +1439,13 @@ definition that takes a library function's place gets no note.
 Asked for and not there: structs held in a list without a block each;
 generic structs; a heap of anything but ints; `sort_by` with a function
 written in place; `add-param` for a `mut` parameter.
+
+After round fourteen: in a program that is all compiled code, a function
+with type parameters is written once for each choice of types it is
+called with, so every value in it is held and counted as its type is
+(before, one version served every type, told at run time which values
+were counted). Measured here, an insertion sort of 20,000 ints written
+with a type parameter and a comparison function: 0.59 s to 0.23 s (the
+same sort written for ints, comparing in line: 0.13 s; what is left is
+the call through the function value). The round-twelve VM and the
+round-fourteen simulator give the same output built this way.

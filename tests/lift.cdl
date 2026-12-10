@@ -79,6 +79,7 @@ fn main() {
   print(str(total(rows[0]) + total(rows[1])) + " " + str(total(rows2[0]) + total(rows2[1])))
   print(fields())
   ranges()
+  typed()
 }
 
 struct Img { w: int, px: list[int], tag: text }
@@ -146,4 +147,37 @@ fn ranges() {
   var x = [1, 1]
   scale(x, x, 7, 0, 2)
   print(str(len(z2)) + " " + str(y[3]) + str(y2[3]) + " " + str(x[1]))
+}
+
+fn sift[T](mut xs: list[T], before: fn(T, T) -> bool) {
+  for i in 1..len(xs) {
+    var j = i
+    while j > 0 && before(xs[j], xs[j - 1]) {
+      swap(xs, j, j - 1)
+      j = j - 1
+    }
+  }
+}
+
+fn pairs[A, B](xs: list[A], f: fn(A) -> B) -> list[(A, B)] {
+  var out: list[(A, B)] = []
+  for x in xs { push(out, (x, f(x))) }
+  return out
+}
+
+enum Mark { Hit(n: int), Miss }
+
+// A function with type parameters is written once for each choice of
+// types in a built program: the same answers for numbers, text, enums.
+fn typed() {
+  var ns = [5, 3, 9, 1]
+  sift(ns, |a, b| a < b)
+  var ws = ["pear", "fig", "apple"]
+  let held = ws
+  sift(ws, |a, b| len(a) < len(b))
+  var ms = [Mark.Hit(3), Mark.Miss, Mark.Hit(1)]
+  sift(ms, |a, b| match a { Hit(x) { match b { Hit(y) { x < y } else { true } } } else { false } })
+  let ps = pairs(ws, |w| len(w))
+  let qs = pairs(ms, |m| m == Mark.Miss)
+  print(str(ns[0]) + str(ns[3]) + " " + ws[0] + held[0] + " " + str(ps[2].1) + " " + str(qs[2].1) + str(ms[0] == Mark.Hit(1)))
 }

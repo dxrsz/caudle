@@ -769,9 +769,126 @@ fn subst(t: &Ty, chosen: &[Option<Ty>]) -> Ty {
     }
 }
 
+/// A function with its type parameters given types: every type in it that
+/// names one (by name: inside a function written in place they are numbered
+/// differently) is the type chosen. What is left takes the same arguments, the hidden
+/// ones included, and has no value whose type is not known.
+pub fn retype(f: &mut FnDef, chosen: &[(String, Ty)]) {
+    fn ty(t: &mut Ty, c: &[(String, Ty)]) {
+        match t {
+            Ty::Var(n, _) => {
+                if let Some((_, to)) = c.iter().find(|(name, _)| name == n) {
+                    *t = to.clone();
+                }
+            }
+            Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => ty(t, c),
+            Ty::Map(k, v) => {
+                ty(k, c);
+                ty(v, c);
+            }
+            Ty::Tuple(ts) => ts.iter_mut().for_each(|t| ty(t, c)),
+            Ty::Fn(ps, r) => {
+                ps.iter_mut().for_each(|t| ty(t, c));
+                ty(r, c);
+            }
+            _ => {}
+        }
+    }
+    fn expr(e: &mut Expr, c: &[(String, Ty)]) {
+        ty(&mut e.ty, c);
+        match &mut e.kind {
+            EK::Call(_, args, _) | EK::ListLit(args) | EK::Tuple(args) | EK::Variant(_, _, args, _) => args.iter_mut().for_each(|a| expr(a, c)),
+            EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Flag(o) | EK::Context(_, _, o) => expr(o, c),
+            EK::Index(a, b) | EK::Bin(_, a, b) => {
+                expr(a, c);
+                expr(b, c);
+            }
+            EK::StructLit(_, fields) => fields.iter_mut().for_each(|f| expr(&mut f.1, c)),
+            EK::MapLit(entries) => entries.iter_mut().for_each(|(k, v)| {
+                expr(k, c);
+                expr(v, c);
+            }),
+            EK::IfElse(a, b, d) => {
+                expr(a, c);
+                expr(b, c);
+                expr(d, c);
+            }
+            EK::Leave(Some(v)) => expr(v, c),
+            EK::Lambda(l) => {
+                l.params.iter_mut().for_each(|p| {
+                    if let Some(t) = &mut p.1 {
+                        ty(t, c);
+                    }
+                });
+                expr(&mut l.body, c);
+                l.captures.iter_mut().for_each(|cap| expr(&mut cap.1, c));
+                l.inner.iter_mut().for_each(|t| ty(t, c));
+            }
+            EK::Match(s) => stmt(s, c),
+            _ => {}
+        }
+    }
+    fn block(b: &mut [Stmt], c: &[(String, Ty)]) {
+        b.iter_mut().for_each(|s| stmt(s, c));
+    }
+    fn stmt(s: &mut Stmt, c: &[(String, Ty)]) {
+        match &mut s.kind {
+            SK::Let { ty: t, init, .. } => {
+                if let Some(t) = t {
+                    ty(t, c);
+                }
+                expr(init, c);
+            }
+            SK::Assign(a, b) => {
+                expr(a, c);
+                expr(b, c);
+            }
+            SK::If(x, a, b) => {
+                expr(x, c);
+                block(a, c);
+                block(b, c);
+            }
+            SK::While(x, a) => {
+                expr(x, c);
+                block(a, c);
+            }
+            SK::For { lo, hi, body, .. } => {
+                expr(lo, c);
+                expr(hi, c);
+                block(body, c);
+            }
+            SK::ForEach { list, body, .. } => {
+                expr(list, c);
+                block(body, c);
+            }
+            SK::Match { subject, arms, els, .. } => {
+                expr(subject, c);
+                for arm in arms {
+                    arm.tys.iter_mut().for_each(|t| ty(t, c));
+                    block(&mut arm.body, c);
+                }
+                if let Some(b) = els {
+                    block(b, c);
+                }
+            }
+            SK::LetTuple { init, .. } | SK::Expr(init) | SK::Expect(init) | SK::Return(Some(init)) => expr(init, c),
+            SK::With { value, body, .. } => {
+                expr(value, c);
+                block(body, c);
+            }
+            SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
+        }
+    }
+    for p in &mut f.params {
+        ty(&mut p.ty, chosen);
+    }
+    ty(&mut f.ret, chosen);
+    block(&mut f.body, chosen);
+}
+
 /// Fits a parameter's type to an argument's, choosing types for the type
 /// parameters it mentions. False if they cannot be the same type.
-fn fit(param: &Ty, arg: &Ty, chosen: &mut Vec<Option<Ty>>) -> bool {
+pub fn fit(param: &Ty, arg: &Ty, chosen: &mut Vec<Option<Ty>>) -> bool {
     match (param, arg) {
         (Ty::Var(_, i), a) => match &chosen[*i] {
             Some(t) => t == a,
