@@ -656,7 +656,7 @@ impl Parser {
     fn def_name(&mut self, what: &str) -> R<String> {
         let line = self.line();
         let s = match self.peek().clone() {
-            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => s,
+            Tok::Ident(s) if !reserved(&s) => s,
             _ => return self.err(what),
         };
         self.p += 1;
@@ -1430,9 +1430,9 @@ pub fn check_path(path: &str, def: bool) -> R<()> {
             && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
             && !part.as_bytes()[0].is_ascii_digit()
             && (last || !part.as_bytes()[0].is_ascii_uppercase())
-            && !KEYWORDS.contains(part);
+            && !reserved(part);
         if !ok {
-            let why = if KEYWORDS.contains(part) {
+            let why = if reserved(part) {
                 format!(": `{part}` is a reserved word")
             } else if !last && part.as_bytes().first().is_some_and(|c| c.is_ascii_uppercase()) {
                 ": a scope's name starts with a lower-case letter".to_string()

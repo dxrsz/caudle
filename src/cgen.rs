@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-15";
+pub const VERSION: &str = "cgen-16";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1357,7 +1357,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
         (0..size).map(|i| if callable.contains(&i) { format!("(void *){}", entry(db, unbox, i)) } else { "0".into() }).collect();
     c.push_str(&format!("void *tr_fn_table[] = {{ {} }};\n", entries.join(", ")));
     if let Some(main) = main {
-        c.push_str(&format!("int main(void) {{\n  tn_f{main}();\n  return 0;\n}}\n"));
+        c.push_str(&format!("int main(int argc, char **argv) {{\n  tr_set_args(argc, argv);\n  tn_f{main}();\n  return 0;\n}}\n"));
     }
     c
 }

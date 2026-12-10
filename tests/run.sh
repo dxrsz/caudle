@@ -96,6 +96,18 @@ unset TERN_RC_CHECK
 left=$(TERN_RC_STATS=1 "$W/more.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
 [ "$left" = 0 ] && echo "ok   and every block of that is freed" || { echo "FAIL blocks were never freed (${left:-?})"; fail=1; }
 
+# The standard library and the built-ins that came with it.
+export TERN_STD_TMP="$W"
+load std
+{ cat tests/std.out; echo "exit 0"; } > "$W/want"
+export TERN_RC_CHECK=1
+check std /dev/null "$W/want" "the standard library's list, map, text, maths and file functions"
+unset TERN_RC_CHECK
+left=$(TERN_RC_STATS=1 "$W/std.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
+[ "$left" = 0 ] && echo "ok   and every block of that is freed" || { echo "FAIL blocks were never freed (${left:-?})"; fail=1; }
+"$T" --db "$W/std.db" show --all | grep -q '^fn std::' && { echo "FAIL show --all lists the standard library"; fail=1; }
+"$T" --db "$W/std.db" index | grep -q '^std::    (.* the standard library' && "$T" --db "$W/std.db" show std::filter | grep -q 'fn std::filter\[T\]' && echo "ok   the library is one line of the index and is shown by name" || { echo "FAIL library listing"; fail=1; }
+
 load scopes
 { cat tests/scopes.out; echo "exit 0"; } > "$W/want"
 check scopes /dev/null "$W/want" "scopes: nearest name wins, :: for the top, built-ins taken over in one scope"

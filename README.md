@@ -18,6 +18,10 @@ rather than for a person to organise in files.
   function changes its caller's value only through a parameter it declares
   `mut`. So what a call can change is read off its signature, memory needs
   no collector, and no value can refer to itself.
+- **A standard library in the language itself.** Functions for lists, maps
+  and text (`map`, `filter`, `group_by`, `sorted_by`, ...) are ordinary
+  generic Tern definitions in the scope `std`, in every database, called by
+  their plain names. A build compiles only what `main` reaches.
 - **Interpreted and compiled, mixed per definition.** After an edit, `tern run`
   runs the edited definition in an interpreter and everything else as native
   code. A background step then compiles the edit. `tern build` makes an

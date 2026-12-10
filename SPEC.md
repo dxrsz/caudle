@@ -793,6 +793,70 @@ Costs, roughly: `push`, `pop`, indexing and map operations are constant time;
 `+` on text copies both sides; `print` is buffered and cheap, and output
 printed before a fault is still written.
 
+## The standard library
+
+More functions come with every database, written in Tern, in the scope
+`std`. Call them by their plain names: a name that is not one of your
+definitions is looked for there. `tern index std::` lists them with their
+signatures, `tern show std::NAME` prints one, and `tern find --in std --sig
+TEXT` searches them. A definition of your own with the same name takes its
+place.
+
+**Lists.** Functions that take a function take the *name* of one.
+
+| Call | Gives |
+|---|---|
+| `map(xs, f)` | A list of `f(x)` for each item. |
+| `filter(xs, keep)` | The items `keep(x)` is true for. |
+| `any(xs, f)`, `all(xs, f)`, `count(xs, f)` | Whether `f` holds for one, for all; for how many. |
+| `position(xs, f)` | The position of the first item `f` holds for, or -1. |
+| `reduce(xs, start, f)` | `f(f(f(start, x0), x1), ...)`. |
+| `sum_by(xs, f)`, `min_by(xs, f)`, `max_by(xs, f)` | The sum of `f(x)` (ints); the item with the least or greatest `f(x)`. |
+| `first(xs)`, `last(xs)` | The first or last item (a fault if there is none). |
+| `take(xs, n)`, `drop(xs, n)`, `chunks(xs, n)` | The first n, the rest, runs of n. |
+| `unique(xs)`, `flatten(xss)`, `reversed(xs)` | Without repeats; one list of several; a reversed copy. |
+| `sorted_by(xs, before)` | A sorted copy, by your own rule (`before(a, b)`: a comes first). Stable. |
+| `zip(a, b)`, `enumerate(xs)` | Pairs `(a[i], b[i])`; pairs `(i, xs[i])`. |
+| `range(from, to)` | The ints from `from` up to, not including, `to`. |
+| `group_by(xs, key)`, `count_by(xs, key)` | A map from `key(x)` (text) to the items, or to how many. |
+| `partition(xs, f)` | `(those f holds for, the rest)`. |
+| `entries(m)` | A text-keyed map as a list of `(key, value)`. |
+| `lower_bound(xs, x)` | In a sorted `list[int]`, where `x` would go. |
+
+**Numbers and text.** `clamp(x, lo, hi)`, `gcd(a, b)`, `pow_int(base, n)`,
+and `lines(t)` (a text's lines, without their ends).
+
+**Built into the language** (these work on several types, which a Tern
+function cannot):
+
+| Call | Gives |
+|---|---|
+| `xs + ys` | A new list: the items of `xs`, then of `ys`. |
+| `contains(xs, x)`, `index_of(xs, x)` | Whether a list has an item equal to `x`; where (or -1). |
+| `contains(t, part)`, `index_of(t, part)` | The same for a text within a text. |
+| `starts_with(t, p)`, `ends_with(t, p)` | Whether a text begins or ends with another. |
+| `replace(t, from, to)` | Every `from` in `t` replaced by `to`. |
+| `sum(xs)`, `min(xs)`, `max(xs)` | Over a `list[int]` or `list[float]` (min and max fault on an empty list). |
+| `sorted(xs)` | A sorted copy of a `list[int]` or `list[text]`. |
+| `values(m)` | A map's values, in the order its keys were added. |
+| `sin cos tan exp ln log10 ceil` (one float), `atan2(y, x)` | As named. |
+
+**The system.** What can fail gives a `result`.
+
+| Call | Gives |
+|---|---|
+| `args()` | The program's arguments (`list[text]`); empty under `tern run`. |
+| `env(name)` | An environment variable, or `""`. |
+| `read_file(path)` | `result[text]`: the whole file. |
+| `write_file(path, t)`, `append_file(path, t)` | `result[int]`: the bytes written. |
+| `file_exists(path)`, `list_dir(path)`, `remove_file(path)` | A bool; `result[list[text]]`, sorted; `result[int]`. |
+| `now()`, `clock()` | Seconds since 1970 (int); seconds on a clock that only goes forward (float), for timing. |
+| `eprint(t)`, `exit(code)` | A line on standard error; end the program now. |
+
+A test that reads a file or the clock depends on more than the code, so its
+kept result can go stale: keep such calls out of what tests run, or pass
+the data in.
+
 ## Rust and the browser
 
 Two things are documented separately, since most programs need neither:

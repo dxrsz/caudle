@@ -130,6 +130,42 @@ pub const RT: &[(&str, usize)] = &[
     ("eq", 2),
     ("copy", 1),
     ("eq_any", 3),
+    ("starts_with", 2),
+    ("ends_with", 2),
+    ("text_contains", 2),
+    ("replace", 3),
+    ("list_index_of", 2),
+    ("list_contains", 2),
+    ("list_concat", 2),
+    ("sum_ints", 1),
+    ("sum_floats", 1),
+    ("min_ints", 1),
+    ("max_ints", 1),
+    ("min_floats", 1),
+    ("max_floats", 1),
+    ("map_values", 1),
+    ("sorted_ints", 1),
+    ("sorted_texts", 1),
+    ("sin", 1),
+    ("cos", 1),
+    ("tan", 1),
+    ("atan2", 2),
+    ("exp", 1),
+    ("ln", 1),
+    ("log10", 1),
+    ("ceil", 1),
+    ("args", 0),
+    ("env", 1),
+    ("read_file", 1),
+    ("write_file", 2),
+    ("append_file", 2),
+    ("file_exists", 1),
+    ("list_dir", 1),
+    ("remove_file", 1),
+    ("now", 0),
+    ("clock", 0),
+    ("eprint", 1),
+    ("exit", 1),
     // For the interpreter and the Rust glue; no source spelling reaches them.
     ("retain", 1),
     ("drop", 1),
@@ -158,7 +194,7 @@ pub const RT_TEXT_NEW: usize = 6;
 
 /// Short spellings accepted on input and expanded once, at write time.
 pub const SUGAR: &[&str] =
-    &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order", "int", "float", "big", "to_int", "ok", "err"];
+    &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order", "int", "float", "big", "to_int", "ok", "err", "contains", "index_of", "sum", "values", "sorted"];
 // `sort_by` is in RT so that `is_builtin` knows it; the checker handles it specially.
 
 /// The expressions directly inside an expression, in the order written.
@@ -653,9 +689,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 let hidden: Vec<Param> = f.tparams.iter().map(|t| Param { name: format!("${t}"), ty: Ty::Int, mutable: false }).collect();
                 f.params.splice(0..0, hidden);
             }
-            if let Some(t) = f.tparams.iter().find(|t| env.structs.contains_key(*t) || env.enums.contains_key(*t)) {
-                return e(line, format!("`{t}` is already the name of a type; choose another name for the type parameter"));
-            }
+            // (A type parameter hides a type of the same name inside its function.)
             ck.tparams = f.tparams.clone();
             if f.params.len() > MAX_PARAMS {
                 return e(line, format!("a function takes at most {MAX_PARAMS} parameters{}; group them in a struct", if f.tparams.is_empty() { "" } else { ", counting each type parameter as one" }));
@@ -1392,6 +1426,12 @@ impl<'a> Ck<'a> {
                 x.ty = Ty::Bool;
                 return Ok(());
             }
+            if let (Op::Add, Ty::List(_), true) = (op, &lt, lt == rt) {
+                let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                x.kind = EK::Call("@list_concat".into(), vec![*l, *r], Callee::Rt(rt_id("list_concat")));
+                x.ty = lt;
+                return Ok(());
+            }
             if both(Ty::Text) && matches!(op, Op::Add | Op::Eq | Op::Ne) {
                 let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
                 let name = if op == Op::Add { "text_concat" } else { "text_eq" };
@@ -1924,6 +1964,43 @@ impl<'a> Ck<'a> {
             // one anyway; this is for whoever reads the code, and the checker).
             ("copy", [t]) if is_ref(t, &|n| self.env.opaque.contains(n)) => ("copy", t.clone()),
             ("eq_any", [a, b, Int]) if a == b => ("eq_any", Bool),
+            ("starts_with", [Text, Text]) => ("starts_with", Bool),
+            ("ends_with", [Text, Text]) => ("ends_with", Bool),
+            ("contains" | "text_contains", [Text, Text]) => ("text_contains", Bool),
+            ("contains" | "list_contains", [List(t), v]) if **t == *v => ("list_contains", Bool),
+            ("index_of" | "list_index_of", [List(t), v]) if **t == *v => ("list_index_of", Int),
+            ("index_of", [Text, Text]) => ("find", Int),
+            ("replace", [Text, Text, Text]) => ("replace", Text),
+            ("list_concat", [List(a), List(b)]) if a == b => ("list_concat", List(a.clone())),
+            ("sum" | "sum_ints", [List(t)]) if **t == Int => ("sum_ints", Int),
+            ("sum" | "sum_floats", [List(t)]) if **t == Float => ("sum_floats", Float),
+            ("min" | "min_ints", [List(t)]) if **t == Int => ("min_ints", Int),
+            ("max" | "max_ints", [List(t)]) if **t == Int => ("max_ints", Int),
+            ("min" | "min_floats", [List(t)]) if **t == Float => ("min_floats", Float),
+            ("max" | "max_floats", [List(t)]) if **t == Float => ("max_floats", Float),
+            ("values" | "map_values", [Map(_, v)]) => ("map_values", List(v.clone())),
+            ("sorted" | "sorted_ints", [List(t)]) if **t == Int => ("sorted_ints", List(t.clone())),
+            ("sorted" | "sorted_texts", [List(t)]) if **t == Text => ("sorted_texts", List(t.clone())),
+            ("sin", [Float]) => ("sin", Float),
+            ("cos", [Float]) => ("cos", Float),
+            ("tan", [Float]) => ("tan", Float),
+            ("atan2", [Float, Float]) => ("atan2", Float),
+            ("exp", [Float]) => ("exp", Float),
+            ("ln", [Float]) => ("ln", Float),
+            ("log10", [Float]) => ("log10", Float),
+            ("ceil", [Float]) => ("ceil", Float),
+            ("args", []) => ("args", List(Box::new(Text))),
+            ("env", [Text]) => ("env", Text),
+            ("read_file", [Text]) => ("read_file", Result(Box::new(Text))),
+            ("write_file", [Text, Text]) => ("write_file", Result(Box::new(Int))),
+            ("append_file", [Text, Text]) => ("append_file", Result(Box::new(Int))),
+            ("file_exists", [Text]) => ("file_exists", Bool),
+            ("list_dir", [Text]) => ("list_dir", Result(Box::new(List(Box::new(Text))))),
+            ("remove_file", [Text]) => ("remove_file", Result(Box::new(Int))),
+            ("now", []) => ("now", Int),
+            ("clock", []) => ("clock", Float),
+            ("eprint", [Text]) => ("eprint", Unit),
+            ("exit", [Int]) => ("exit", Unit),
             ("substr", [Text, Int, Int]) => ("substr", Text),
             ("ord", [Text, Int]) => ("ord", Int),
             ("chr", [Int]) => ("chr", Text),

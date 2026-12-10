@@ -618,7 +618,9 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
 fn build(db: &mut Db, out: &Path) -> R<()> {
     let start = Instant::now();
     let main = main_id(db)?;
-    let ids: Vec<usize> = db.defs.keys().copied().collect();
+    // Only what `main` can reach is built.
+    let reached = tests::closure(db, main);
+    let ids: Vec<usize> = reached.iter().copied().filter(|id| db.defs.contains_key(id)).collect();
     db.resolve(&ids)?;
     let src = db.dir.join("cache").join("release.c");
     let (mut rust_fns, mut extra) = (Vec::new(), Vec::new());
@@ -628,7 +630,7 @@ fn build(db: &mut Db, out: &Path) -> R<()> {
         extra.extend(rust::link_args(db, &glue));
         rust_fns = glue.fns;
     }
-    let unit = cgen::release_unit(db, Some(main), native::RUNTIME, &rust_fns, None, false);
+    let unit = cgen::release_unit(db, Some(main), native::RUNTIME, &rust_fns, Some(&reached), false);
     std::fs::write(&src, unit).map_err(|e| format!("{}: {e}", src.display()))?;
     native::executable(&src, out, &extra)?;
     let built = ids.iter().filter(|id| !matches!(db.defs[id].item.kind, ItemKind::Test(_))).count();
@@ -640,8 +642,9 @@ fn select<'a>(db: &'a mut Db, args: &[String]) -> R<Vec<&'a db::Def>> {
     if args.is_empty() {
         return Err("give one or more names, or --all".into());
     }
+    // `--all` is the program: the standard library is shown by naming it (`std::`).
     let mut ids: Vec<usize> = if args[0] == "--all" {
-        db.defs.keys().copied().collect()
+        db.defs.iter().filter(|(_, d)| !tern::stdlib::is_std(&d.item.name)).map(|(id, _)| *id).collect()
     } else {
         let mut ids = Vec::new();
         for n in expand(db, args)? {
@@ -817,6 +820,11 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
     }
     for child in scopes {
         let n = db.in_scope(&child).len();
+        // The standard library is one line in an index of the program.
+        if child == tern::stdlib::SCOPE && scope.is_empty() {
+            out.push_str(&format!("{pad}std::    ({n} definitions: the standard library; `tern index std::` lists it)\n"));
+            continue;
+        }
         out.push_str(&format!("{pad}{}::    ({n} definition{})\n", syntax::leaf(&child), if n == 1 { "" } else { "s" }));
         let deeper = depth.map_or(true, |d| level + 1 - base < d);
         if deeper {
@@ -1331,6 +1339,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 }
                 out + rest
             };
+            tern::stdlib::ensure(db)?;
             let outcome = db.put(&text).map_err(located);
             for line in outcome? {
                 println!("{line}");
@@ -1376,11 +1385,11 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let mut names: Vec<&str> = db
                 .defs
                 .values()
-                .filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && !called.contains(&d.id) && syntax::within(&d.item.name, &scope) && d.item.name != "main")
+                .filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && !called.contains(&d.id) && syntax::within(&d.item.name, &scope) && d.item.name != "main" && (!scope.is_empty() || !tern::stdlib::is_std(&d.item.name)))
                 .map(|d| d.item.name.as_str())
                 .collect();
             names.sort();
-            let total = db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && syntax::within(&d.item.name, &scope) && d.item.name != "main").count();
+            let total = db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && syntax::within(&d.item.name, &scope) && d.item.name != "main" && (!scope.is_empty() || !tern::stdlib::is_std(&d.item.name))).count();
             for n in &names {
                 println!("{}", print::stored().sig(&db.defs[&db.names[*n]].item));
             }
@@ -1550,7 +1559,10 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let mut lines: Vec<String> = db
                 .defs
                 .values()
-                .filter(|d| rest.first().map_or(true, |t| d.item.name.contains(t.trim_end_matches("::"))))
+                .filter(|d| match rest.first() {
+                    Some(t) => d.item.name.contains(t.trim_end_matches("::")),
+                    None => !tern::stdlib::is_std(&d.item.name),
+                })
                 .map(|d| {
                     let note = if check::is_builtin(&d.item.name) && matches!(d.item.kind, ItemKind::Fn(_) | ItemKind::RustFn { .. }) {
                         format!("    // takes the place of the built-in `{0}`; `@{0}(...)` calls the built-in", d.item.name)

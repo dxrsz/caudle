@@ -1,0 +1,286 @@
+scope std
+
+// The last item; faults on an empty list.
+fn last[T](xs: list[T]) -> T {
+  return xs[len(xs) - 1]
+}
+
+// The first item; faults on an empty list.
+fn first[T](xs: list[T]) -> T {
+  return xs[0]
+}
+
+// A new list of what `f` gives for each item, in order.
+fn map[T, U](xs: list[T], f: fn(T) -> U) -> list[U] {
+  var out: list[U] = []
+  for x in xs { push(out, f(x)) }
+  return out
+}
+
+// The items for which `keep` is true, in order.
+fn filter[T](xs: list[T], keep: fn(T) -> bool) -> list[T] {
+  var out: list[T] = []
+  for x in xs {
+    if keep(x) { push(out, x) }
+  }
+  return out
+}
+
+// Whether `f` is true for at least one item.
+fn any[T](xs: list[T], f: fn(T) -> bool) -> bool {
+  for x in xs {
+    if f(x) { return true }
+  }
+  return false
+}
+
+// Whether `f` is true for every item (true for an empty list).
+fn all[T](xs: list[T], f: fn(T) -> bool) -> bool {
+  for x in xs {
+    if !f(x) { return false }
+  }
+  return true
+}
+
+// How many items `f` is true for.
+fn count[T](xs: list[T], f: fn(T) -> bool) -> int {
+  var n = 0
+  for x in xs {
+    if f(x) { n += 1 }
+  }
+  return n
+}
+
+// The position of the first item `f` is true for, or -1.
+fn position[T](xs: list[T], f: fn(T) -> bool) -> int {
+  for i in 0..len(xs) {
+    if f(xs[i]) { return i }
+  }
+  return -1
+}
+
+// `f(f(f(start, xs[0]), xs[1]), ...)`: the items folded into one value.
+fn reduce[T, A](xs: list[T], start: A, f: fn(A, T) -> A) -> A {
+  var acc = start
+  for x in xs { acc = f(acc, x) }
+  return acc
+}
+
+// The sum of what `f` gives for each item.
+fn sum_by[T](xs: list[T], f: fn(T) -> int) -> int {
+  var total = 0
+  for x in xs { total += f(x) }
+  return total
+}
+
+// The item `f` gives the smallest number for (the first such); faults on an empty list.
+fn min_by[T](xs: list[T], f: fn(T) -> int) -> T {
+  var best = 0
+  var least = f(xs[0])
+  for i in 1..len(xs) {
+    let v = f(xs[i])
+    if v < least {
+      least = v
+      best = i
+    }
+  }
+  return xs[best]
+}
+
+// The item `f` gives the largest number for (the first such); faults on an empty list.
+fn max_by[T](xs: list[T], f: fn(T) -> int) -> T {
+  var best = 0
+  var most = f(xs[0])
+  for i in 1..len(xs) {
+    let v = f(xs[i])
+    if v > most {
+      most = v
+      best = i
+    }
+  }
+  return xs[best]
+}
+
+// The items with later repeats of an equal item left out, in order.
+fn unique[T](xs: list[T]) -> list[T] {
+  var out: list[T] = []
+  for x in xs {
+    if !contains(out, x) { push(out, x) }
+  }
+  return out
+}
+
+// One list of all the items of the lists, in order.
+fn flatten[T](xss: list[list[T]]) -> list[T] {
+  var out: list[T] = []
+  for xs in xss {
+    for x in xs { push(out, x) }
+  }
+  return out
+}
+
+// The first `n` items, or all of them if there are fewer.
+fn take[T](xs: list[T], n: int) -> list[T] {
+  return slice(xs, 0, max(0, min(n, len(xs))))
+}
+
+// The items after the first `n`.
+fn drop[T](xs: list[T], n: int) -> list[T] {
+  return slice(xs, max(0, min(n, len(xs))), len(xs))
+}
+
+// The items in runs of `size`; the last run may be shorter.
+fn chunks[T](xs: list[T], size: int) -> list[list[T]] {
+  var out: list[list[T]] = []
+  if size < 1 { fault("chunks: the size must be at least 1") }
+  var at = 0
+  while at < len(xs) {
+    push(out, slice(xs, at, min(at + size, len(xs))))
+    at += size
+  }
+  return out
+}
+
+// Pairs of the items at the same position, as many as the shorter list has.
+fn zip[A, B](a: list[A], b: list[B]) -> list[(A, B)] {
+  var out: list[(A, B)] = []
+  for i in 0..min(len(a), len(b)) { push(out, (a[i], b[i])) }
+  return out
+}
+
+// Each item with its position: `(0, xs[0]), (1, xs[1]), ...`.
+fn enumerate[T](xs: list[T]) -> list[(int, T)] {
+  var out: list[(int, T)] = []
+  for i in 0..len(xs) { push(out, (i, xs[i])) }
+  return out
+}
+
+// The whole numbers from `from` up to but not including `to`.
+fn range(from: int, to: int) -> list[int] {
+  var out: list[int] = []
+  for i in from..to { push(out, i) }
+  return out
+}
+
+// The items in the opposite order, as a new list.
+fn reversed[T](xs: list[T]) -> list[T] {
+  var out = xs
+  reverse(out)
+  return out
+}
+
+// The items in the order `before` gives (`before(a, b)`: a must come first). Stable; a new list.
+fn sorted_by[T](xs: list[T], before: fn(T, T) -> bool) -> list[T] {
+  if len(xs) < 2 { return xs }
+  let half = len(xs) / 2
+  let a = sorted_by(slice(xs, 0, half), before)
+  let b = sorted_by(slice(xs, half, len(xs)), before)
+  var out: list[T] = []
+  var i = 0
+  var j = 0
+  while i < len(a) && j < len(b) {
+    if before(b[j], a[i]) {
+      push(out, b[j])
+      j += 1
+    } else {
+      push(out, a[i])
+      i += 1
+    }
+  }
+  while i < len(a) {
+    push(out, a[i])
+    i += 1
+  }
+  while j < len(b) {
+    push(out, b[j])
+    j += 1
+  }
+  return out
+}
+
+// The items by what `key` gives for each, keys in the order first met.
+fn group_by[T](xs: list[T], key: fn(T) -> text) -> map[text, list[T]] {
+  var out: map[text, list[T]] = {}
+  for x in xs {
+    let k = key(x)
+    if !has(out, k) { out[k] = [] }
+    push(out[k], x)
+  }
+  return out
+}
+
+// How many items give each key.
+fn count_by[T](xs: list[T], key: fn(T) -> text) -> map[text, int] {
+  var out: map[text, int] = {}
+  for x in xs {
+    let k = key(x)
+    out[k] = get(out, k, 0) + 1
+  }
+  return out
+}
+
+// The items `f` is true for, and the rest, each in order.
+fn partition[T](xs: list[T], f: fn(T) -> bool) -> (list[T], list[T]) {
+  var yes: list[T] = []
+  var no: list[T] = []
+  for x in xs {
+    if f(x) { push(yes, x) } else { push(no, x) }
+  }
+  return (yes, no)
+}
+
+// A map's keys and values as pairs, in the order the keys were added.
+fn entries[V](m: map[text, V]) -> list[(text, V)] {
+  var out: list[(text, V)] = []
+  for k in keys(m) { push(out, (k, m[k])) }
+  return out
+}
+
+// In a sorted list, the first position whose item is not less than `x` (`len(xs)` if none).
+fn lower_bound(xs: list[int], x: int) -> int {
+  var lo = 0
+  var hi = len(xs)
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if xs[mid] < x { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+// `x` kept within `lo` and `hi`.
+fn clamp(x: int, lo: int, hi: int) -> int {
+  return max(lo, min(x, hi))
+}
+
+// The greatest common divisor, never negative.
+fn gcd(a: int, b: int) -> int {
+  var x = abs(a)
+  var y = abs(b)
+  while y != 0 {
+    let r = x % y
+    x = y
+    y = r
+  }
+  return x
+}
+
+// `base` to the power `exponent` (0 or more), wrapping like other int arithmetic.
+fn pow_int(base: int, exponent: int) -> int {
+  if exponent < 0 { fault("pow_int: the exponent is negative") }
+  var result = 1
+  var b = base
+  var e = exponent
+  while e > 0 {
+    if e % 2 == 1 { result *= b }
+    b *= b
+    e /= 2
+  }
+  return result
+}
+
+// The lines of a text, without their line ends; a final line end adds no empty line.
+fn lines(t: text) -> list[text] {
+  var out = split(replace(t, "\r\n", "\n"), "\n")
+  if len(out) > 0 && out[len(out) - 1] == "" { pop(out) }
+  return out
+}

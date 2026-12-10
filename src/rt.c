@@ -1347,6 +1347,204 @@ API int64_t tr_float_min(int64_t a, int64_t b) { return tr_f(a) < tr_f(b) ? a : 
 API int64_t tr_float_max(int64_t a, int64_t b) { return tr_f(a) > tr_f(b) ? a : b; }
 API int64_t tr_int_to_float(int64_t n) { return tr_w((double)n); }
 API int64_t tr_sqrt(int64_t a) { return tr_w(sqrt(tr_f(a))); }
+static void tr_need_items(const tr_list *l, const char *what) {
+  if (l->len == 0) tr_die(what);
+}
+
+API int64_t tr_sin(int64_t a) { return tr_w(sin(tr_f(a))); }
+API int64_t tr_cos(int64_t a) { return tr_w(cos(tr_f(a))); }
+API int64_t tr_tan(int64_t a) { return tr_w(tan(tr_f(a))); }
+API int64_t tr_atan2(int64_t a, int64_t b) { return tr_w(atan2(tr_f(a), tr_f(b))); }
+API int64_t tr_exp(int64_t a) { return tr_w(exp(tr_f(a))); }
+API int64_t tr_ln(int64_t a) { return tr_w(log(tr_f(a))); }
+API int64_t tr_log10(int64_t a) { return tr_w(log10(tr_f(a))); }
+API int64_t tr_ceil(int64_t a) { return tr_w(ceil(tr_f(a))); }
+
+API int64_t tr_sum_floats(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  double s = 0;
+  for (int64_t i = 0; i < l->len; i++) s += tr_f(l->d[i]);
+  return tr_w(s);
+}
+API int64_t tr_min_floats(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  tr_need_items(l, "min of an empty list");
+  double m = tr_f(l->d[0]);
+  for (int64_t i = 1; i < l->len; i++)
+    if (tr_f(l->d[i]) < m) m = tr_f(l->d[i]);
+  return tr_w(m);
+}
+API int64_t tr_max_floats(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  tr_need_items(l, "max of an empty list");
+  double m = tr_f(l->d[0]);
+  for (int64_t i = 1; i < l->len; i++)
+    if (tr_f(l->d[i]) > m) m = tr_f(l->d[i]);
+  return tr_w(m);
+}
+
+/* ---- the system: arguments, environment, files, time ----
+ *
+ * What can fail gives a result: [0, value] or [1, message], as `ok` and
+ * `err` make. None of it exists in a page. */
+static int64_t tr_ok(int64_t v, int counted) {
+  int64_t *p = (int64_t *)tr_alloc(2, counted ? 2 : 0);
+  p[0] = 0;
+  p[1] = v;
+  return (int64_t)p;
+}
+
+static int64_t tr_bad(const char *what, int64_t pathw) {
+  tr_text *path = (tr_text *)pathw;
+  char buf[400];
+  int n = snprintf(buf, sizeof buf, "%s %.*s", what, (int)(path->len > 300 ? 300 : path->len), path->d);
+  int64_t *p = (int64_t *)tr_alloc(2, 2);
+  p[0] = 1;
+  p[1] = tr_text_new((int64_t)buf, n);
+  return (int64_t)p;
+}
+
+static int tr_argc;
+static char **tr_argv;
+API void tr_set_args(int argc, char **argv) {
+  tr_argc = argc;
+  tr_argv = argv;
+}
+
+/* The program's arguments, without its own name. */
+API int64_t tr_args(void) {
+  int64_t out = tr_ref_list(4);
+  for (int i = 1; i < tr_argc; i++) tr_push_own(out, tr_text_new((int64_t)tr_argv[i], (int64_t)strlen(tr_argv[i])));
+  return out;
+}
+
+#ifdef __wasm__
+static int64_t tr_nowhere(void) { tr_die("files, the environment and the clock are not available in a page"); return 0; }
+API int64_t tr_env(int64_t n) { (void)n; return tr_nowhere(); }
+API int64_t tr_read_file(int64_t p) { (void)p; return tr_nowhere(); }
+API int64_t tr_write_file(int64_t p, int64_t t) { (void)p; (void)t; return tr_nowhere(); }
+API int64_t tr_append_file(int64_t p, int64_t t) { (void)p; (void)t; return tr_nowhere(); }
+API int64_t tr_file_exists(int64_t p) { (void)p; return tr_nowhere(); }
+API int64_t tr_list_dir(int64_t p) { (void)p; return tr_nowhere(); }
+API int64_t tr_remove_file(int64_t p) { (void)p; return tr_nowhere(); }
+API int64_t tr_now(void) { return tr_nowhere(); }
+API int64_t tr_clock(void) { return tr_nowhere(); }
+API int64_t tr_eprint(int64_t t) { (void)t; return tr_nowhere(); }
+API int64_t tr_exit(int64_t c) { (void)c; return tr_nowhere(); }
+#else
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <time.h>
+
+/* A text as a C string, in memory the caller frees with tr_free_block. */
+static char *tr_cstr(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  char *s = tr_mem_bytes((size_t)t->len + 1);
+  memcpy(s, t->d, (size_t)t->len);
+  s[t->len] = 0;
+  return s;
+}
+
+/* An environment variable, or "" if it is not set. */
+API int64_t tr_env(int64_t nw) {
+  char *n = tr_cstr(nw);
+  const char *v = getenv(n);
+  tr_free_block(n);
+  return tr_text_new((int64_t)(v ? v : ""), v ? (int64_t)strlen(v) : 0);
+}
+
+API int64_t tr_read_file(int64_t pw) {
+  char *path = tr_cstr(pw);
+  FILE *f = fopen(path, "rb");
+  tr_free_block(path);
+  if (!f) return tr_bad(errno == ENOENT ? "no such file:" : "cannot read", pw);
+  size_t cap = 1 << 16, len = 0, got;
+  char *buf = tr_mem_bytes(cap);
+  while ((got = fread(buf + len, 1, cap - len, f)) > 0) {
+    len += got;
+    if (len == cap) {
+      cap *= 2;
+      buf = tr_grow(buf, cap);
+    }
+  }
+  int failed = ferror(f);
+  fclose(f);
+  int64_t t = tr_text_new((int64_t)buf, (int64_t)len);
+  tr_free_block(buf);
+  if (failed) {
+    tr_drop(t);
+    return tr_bad("cannot read", pw);
+  }
+  return tr_ok(t, 1);
+}
+
+static int64_t tr_put_file(int64_t pw, int64_t tw, const char *mode) {
+  tr_text *t = (tr_text *)tw;
+  char *path = tr_cstr(pw);
+  FILE *f = fopen(path, mode);
+  tr_free_block(path);
+  if (!f) return tr_bad("cannot write", pw);
+  size_t n = fwrite(t->d, 1, (size_t)t->len, f);
+  if (fclose(f) != 0 || n != (size_t)t->len) return tr_bad("cannot write", pw);
+  return tr_ok(t->len, 0);
+}
+API int64_t tr_write_file(int64_t p, int64_t t) { return tr_put_file(p, t, "wb"); }
+API int64_t tr_append_file(int64_t p, int64_t t) { return tr_put_file(p, t, "ab"); }
+
+API int64_t tr_file_exists(int64_t pw) {
+  char *path = tr_cstr(pw);
+  struct stat st;
+  int yes = stat(path, &st) == 0;
+  tr_free_block(path);
+  return yes;
+}
+
+/* The names in a directory, sorted, without `.` and `..`. */
+API int64_t tr_list_dir(int64_t pw) {
+  char *path = tr_cstr(pw);
+  DIR *d = opendir(path);
+  tr_free_block(path);
+  if (!d) return tr_bad("cannot list", pw);
+  int64_t out = tr_ref_list(16);
+  struct dirent *e;
+  while ((e = readdir(d)))
+    if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) tr_push_own(out, tr_text_new((int64_t)e->d_name, (int64_t)strlen(e->d_name)));
+  closedir(d);
+  tr_sort(out, 1);
+  return tr_ok(out, 1);
+}
+
+API int64_t tr_remove_file(int64_t pw) {
+  char *path = tr_cstr(pw);
+  int r = remove(path);
+  tr_free_block(path);
+  return r == 0 ? tr_ok(1, 0) : tr_bad("cannot remove", pw);
+}
+
+/* Seconds since the start of 1970, and seconds on a clock that only goes forward. */
+API int64_t tr_now(void) { return (int64_t)time(0); }
+API int64_t tr_clock(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return tr_w((double)ts.tv_sec + (double)ts.tv_nsec / 1e9);
+}
+
+API int64_t tr_eprint(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  fflush(stdout);
+  fwrite(t->d, 1, (size_t)t->len, stderr);
+  fputc('\n', stderr);
+  return 0;
+}
+
+API int64_t tr_exit(int64_t code) {
+  fflush(stdout);
+  exit((int)code);
+  return 0;
+}
+#endif
+
 API int64_t tr_floor(int64_t a) { return tr_w(floor(tr_f(a))); }
 API int64_t tr_pow(int64_t a, int64_t b) { return tr_w(pow(tr_f(a), tr_f(b))); }
 
@@ -1656,6 +1854,123 @@ API int64_t tr_big_to_int(int64_t aw) {
  * and how Rust calls back into Tern. In development the id goes through the
  * slot table (or back into the interpreter); a release build has a table of
  * all its functions. */
+/* ---- more for text, lists and maps ---- */
+
+static int tr_same(int64_t a, int64_t b);
+
+API int64_t tr_starts_with(int64_t tw, int64_t pw) {
+  tr_text *t = (tr_text *)tw, *p = (tr_text *)pw;
+  return p->len <= t->len && memcmp(t->d, p->d, (size_t)p->len) == 0;
+}
+
+API int64_t tr_ends_with(int64_t tw, int64_t pw) {
+  tr_text *t = (tr_text *)tw, *p = (tr_text *)pw;
+  return p->len <= t->len && memcmp(t->d + t->len - p->len, p->d, (size_t)p->len) == 0;
+}
+
+API int64_t tr_text_contains(int64_t tw, int64_t sw) { return tr_find(tw, sw) >= 0; }
+
+/* Every occurrence of `from`, left to right and not overlapping, becomes `to`. */
+API int64_t tr_replace(int64_t tw, int64_t fw, int64_t ow) {
+  tr_text *t = (tr_text *)tw, *f = (tr_text *)fw, *o = (tr_text *)ow;
+  if (f->len == 0) tr_die("replace: the text to look for is empty");
+  int64_t n = 0;
+  for (int64_t i = 0; i + f->len <= t->len;) {
+    if (memcmp(t->d + i, f->d, (size_t)f->len) == 0) { n++; i += f->len; } else i++;
+  }
+  if (n == 0) return tr_retain(tw);
+  tr_text *r = tr_mem_bytes(sizeof(tr_text) + (size_t)(t->len + n * (o->len - f->len)));
+  r->len = t->len + n * (o->len - f->len);
+  char *p = r->d;
+  for (int64_t i = 0; i < t->len;) {
+    if (i + f->len <= t->len && memcmp(t->d + i, f->d, (size_t)f->len) == 0) {
+      memcpy(p, o->d, (size_t)o->len);
+      p += o->len;
+      i += f->len;
+    } else {
+      *p++ = t->d[i++];
+    }
+  }
+  return (int64_t)r;
+}
+
+/* The position of the first item equal to x, or -1. */
+API int64_t tr_list_index_of(int64_t lw, int64_t x) {
+  tr_list *l = (tr_list *)lw;
+  TR_USE(lw);
+  if (TR_H(lw)->refs) {
+    for (int64_t i = 0; i < l->len; i++)
+      if (tr_same(l->d[i], x)) return i;
+  } else {
+    for (int64_t i = 0; i < l->len; i++)
+      if (l->d[i] == x) return i;
+  }
+  return -1;
+}
+
+API int64_t tr_list_contains(int64_t lw, int64_t x) { return tr_list_index_of(lw, x) >= 0; }
+
+/* `a + b`: a new list, the items of a then those of b. */
+API int64_t tr_list_concat(int64_t aw, int64_t bw) {
+  tr_list *a = (tr_list *)aw, *b = (tr_list *)bw;
+  int64_t out = tr_list_new(a->len + b->len);
+  tr_list *o = (tr_list *)out;
+  memcpy(o->d, a->d, (size_t)a->len * 8);
+  memcpy(o->d + a->len, b->d, (size_t)b->len * 8);
+  o->len = a->len + b->len;
+  if (TR_H(aw)->refs || TR_H(bw)->refs) tr_refs(out, TR_ITEMS);
+  return out;
+}
+
+API int64_t tr_sum_ints(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  uint64_t s = 0;
+  for (int64_t i = 0; i < l->len; i++) s += (uint64_t)l->d[i];
+  return (int64_t)s;
+}
+
+API int64_t tr_min_ints(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  tr_need_items(l, "min of an empty list");
+  int64_t m = l->d[0];
+  for (int64_t i = 1; i < l->len; i++)
+    if (l->d[i] < m) m = l->d[i];
+  return m;
+}
+
+API int64_t tr_max_ints(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  tr_need_items(l, "max of an empty list");
+  int64_t m = l->d[0];
+  for (int64_t i = 1; i < l->len; i++)
+    if (l->d[i] > m) m = l->d[i];
+  return m;
+}
+
+/* A map's values, in the order their keys were first added. */
+API int64_t tr_map_values(int64_t mw) {
+  tr_map *m = (tr_map *)mw;
+  int64_t out = tr_list_new(m->len);
+  if (TR_H(mw)->refs & TR_VALUES) TR_H(out)->refs = TR_ITEMS;
+  for (int64_t i = 0; i < m->used; i++)
+    if (m->e[i].live) tr_push(out, m->e[i].val);
+  return out;
+}
+
+static int64_t tr_sort(int64_t lw, int text);
+
+/* A sorted copy. */
+API int64_t tr_sorted_ints(int64_t lw) {
+  int64_t out = tr_slice(lw, 0, ((tr_list *)lw)->len);
+  tr_sort(out, 0);
+  return out;
+}
+API int64_t tr_sorted_texts(int64_t lw) {
+  int64_t out = tr_slice(lw, 0, ((tr_list *)lw)->len);
+  tr_sort(out, 1);
+  return out;
+}
+
 /* ---- equality ----
  *
  * Two values of one type are equal when they hold the same things: the same

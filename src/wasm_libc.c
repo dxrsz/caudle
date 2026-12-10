@@ -24,7 +24,7 @@ extern void tr_host_exit(int32_t code);
 extern int32_t tr_host_fmt(double d, int32_t style, int32_t prec, char *buf, int32_t cap);
 /* Parses all n bytes as a number; *ok says whether they were one. */
 extern double tr_host_strtod(const char *p, int32_t n, int32_t *ok);
-/* 0: pow(a, b)   1: fmod(a, b)   2: round(a) */
+/* 0: pow(a, b)   1: fmod(a, b)   2: round(a)   3-9: sin cos tan atan2 exp ln log10 */
 extern double tr_host_math(int32_t op, double a, double b);
 
 /* These four come with the Rust standard library on this target. */
@@ -82,6 +82,14 @@ static double fabs(double x) { return __builtin_fabs(x); }
 static double pow(double a, double b) { return tr_host_math(0, a, b); }
 static double fmod(double a, double b) { return tr_host_math(1, a, b); }
 static double round(double a) { return tr_host_math(2, a, 0); }
+static double ceil(double x) { return __builtin_ceil(x); }
+static double sin(double a) { return tr_host_math(3, a, 0); }
+static double cos(double a) { return tr_host_math(4, a, 0); }
+static double tan(double a) { return tr_host_math(5, a, 0); }
+static double atan2(double a, double b) { return tr_host_math(6, a, b); }
+static double exp(double a) { return tr_host_math(7, a, 0); }
+static double log(double a) { return tr_host_math(8, a, 0); }
+static double log10(double a) { return tr_host_math(9, a, 0); }
 #define isnan(x) __builtin_isnan(x)
 #define isinf(x) __builtin_isinf(x)
 #define signbit(x) __builtin_signbit(x)

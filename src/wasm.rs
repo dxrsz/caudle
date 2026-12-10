@@ -342,7 +342,14 @@ pub mod tern_host {
         match op {
             0 => a.powf(b),
             1 => a % b,
-            _ => a.round(),
+            2 => a.round(),
+            3 => a.sin(),
+            4 => a.cos(),
+            5 => a.tan(),
+            6 => a.atan2(b),
+            7 => a.exp(),
+            8 => a.ln(),
+            _ => a.log10(),
         }
     }
 }

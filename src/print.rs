@@ -99,6 +99,13 @@ fn short_name(n: &str) -> Option<&'static str> {
         "map_get_or" => "get",
         "map_remove" => "remove",
         "map_keys" => "keys",
+        "map_values" => "values",
+        "text_contains" | "list_contains" => "contains",
+        "list_index_of" => "index_of",
+        "sum_ints" | "sum_floats" => "sum",
+        "sorted_ints" | "sorted_texts" => "sorted",
+        "min_ints" | "min_floats" => "min",
+        "max_ints" | "max_floats" => "max",
         "sort_ints" | "sort_texts" => "sort",
         "order_ints" | "order_texts" => "order",
         "fields_on" => "fields",
@@ -216,8 +223,8 @@ impl<'a> Pr<'a> {
                 if n == "@eq_any" && args.len() == 2 {
                     return self.infix(Op::Eq, &args[0], &args[1], min);
                 }
-                if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@text_eq" || n == "@eq") {
-                    let op = if n == "@text_concat" { Op::Add } else { Op::Eq };
+                if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@list_concat" || n == "@text_eq" || n == "@eq") {
+                    let op = if n == "@text_concat" || n == "@list_concat" { Op::Add } else { Op::Eq };
                     return self.infix(op, &args[0], &args[1], min);
                 }
                 if let (true, Some(bare)) = (self.sugar, n.strip_prefix('@')) {

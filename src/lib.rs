@@ -23,6 +23,8 @@ pub mod refactor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod rust;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod stdlib;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wasm;

@@ -746,7 +746,9 @@ impl Db {
                 return Some(full);
             }
             if s.is_empty() {
-                return None;
+                // Not the program's own: the standard library's, if it has one.
+                let std = format!("std::{name}");
+                return self.names.contains_key(&std).then_some(std);
             }
             s = scope_of(s);
         }
@@ -771,8 +773,19 @@ impl Db {
         hash(&s)
     }
 
+    /// The program's functions: its own, and those of the standard library
+    /// that its definitions use, directly or through each other.
     pub fn fn_ids(&self) -> Vec<usize> {
-        self.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_))).map(|d| d.id).collect()
+        let mut used = BTreeSet::new();
+        let mut todo: Vec<usize> = self.defs.values().filter(|d| !d.item.name.starts_with("std::")).map(|d| d.id).collect();
+        while let Some(id) = todo.pop() {
+            if used.insert(id) {
+                if let Some(d) = self.defs.get(&id) {
+                    todo.extend(d.deps.iter().filter_map(|n| self.names.get(n).copied()));
+                }
+            }
+        }
+        self.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && used.contains(&d.id)).map(|d| d.id).collect()
     }
 }
 
@@ -803,7 +816,8 @@ pub fn lookup(all: &std::collections::HashSet<String>, scope: &str, name: &str) 
             return Some(full);
         }
         if s.is_empty() {
-            return None;
+            let std = format!("std::{name}");
+            return all.contains(&std).then_some(std);
         }
         s = scope_of(s);
     }

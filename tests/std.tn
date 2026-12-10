@@ -1,0 +1,52 @@
+// The built-ins added with the standard library, and the library's own
+// functions for lists and maps, called without a prefix.
+struct Song { title: text, plays: int }
+
+fn big(s: Song) -> bool { return s.plays > 10 }
+fn title(s: Song) -> text { return s.title }
+fn plays(s: Song) -> int { return s.plays }
+fn initial(s: Song) -> text { return substr(s.title, 0, 1) }
+fn by_plays(a: Song, b: Song) -> bool { return a.plays < b.plays }
+fn odd(n: int) -> bool { return n % 2 == 1 }
+fn double(n: int) -> int { return n * 2 }
+fn add(a: int, b: int) -> int { return a + b }
+fn longer(acc: text, s: Song) -> text { return if len(s.title) > len(acc) { s.title } else { acc } }
+fn ints(xs: list[int]) -> text { return join(map(xs, str_of), " ") }
+fn str_of(n: int) -> text { return str(n) }
+
+fn main() {
+  let songs = [Song { title: "Ant", plays: 3 }, Song { title: "Bee", plays: 30 }, Song { title: "Asp", plays: 12 }, Song { title: "Cicada", plays: 7 }]
+  print(join(map(filter(songs, big), title), ","))
+  print(str(any(songs, big)) + str(all(songs, big)) + str(count(songs, big)) + str(position(songs, big)))
+  print(reduce([1, 2, 3, 4], 10, add))
+  print(reduce(songs, "", longer) + " " + str(sum_by(songs, plays)) + " " + min_by(songs, plays).title + " " + max_by(songs, plays).title)
+  print(ints(unique([3, 1, 3, 2, 1])) + " | " + ints(flatten([[1], [], [2, 3]])) + " | " + ints(take([1, 2, 3], 2)) + " | " + ints(drop([1, 2, 3], 2)) + " | " + ints(take([1], 5)))
+  print(len(chunks(range(0, 7), 3)) * 10 + len(last(chunks(range(0, 7), 3))))
+  for pair in zip(["a", "b", "c"], [1, 2]) { print(pair.0 + str(pair.1)) }
+  for pair in enumerate(["x", "y"]) { print(str(pair.0) + pair.1) }
+  print(ints(reversed([1, 2, 3])) + " | " + join(map(sorted_by(songs, by_plays), title), ","))
+  let groups = group_by(songs, initial)
+  print(join(keys(groups), "") + str(len(groups["A"])) + str(count_by(songs, initial)["A"]))
+  let split_up = partition([1, 2, 3, 4, 5], odd)
+  print(ints(split_up.0) + " | " + ints(split_up.1))
+  for e in entries({"k": 1, "j": 2}) { print(e.0 + str(e.1)) }
+  print(str(lower_bound([1, 3, 5, 7], 4)) + str(clamp(-5, 0, 9)) + str(gcd(12, -18)) + str(pow_int(2, 10)) + str(first([8, 9])))
+  print(join(lines("one\r\ntwo\nthree\n"), "/") + str(len(lines(""))))
+
+  print(starts_with("hello", "he") && ends_with("hello", "lo") && contains("hello", "ell") && !contains("hello", "z"))
+  print(replace("a-b-c", "-", "+") + replace("aaa", "aa", "b") + replace("x", "q", "w") + str(index_of("hello", "l")))
+  let xs = [3, 1, 2]
+  print(str(sum(xs)) + str(min(xs)) + str(max(xs)) + str(index_of(xs, 2)) + str(contains(xs, 9)) + ints(sorted(xs)) + ints(xs + [9]))
+  print(str(index_of(songs, Song { title: "Bee", plays: 30 })) + str(contains(songs, Song { title: "Bee", plays: 31 })) + str(len(songs + songs)))
+  print(len(values({"x": [1], "y": [2, 3]})[1]) + len(sorted(keys({"b": 1, "a": 2}))))
+  print(str(sum([1.5, 2.5])) + " " + str(max([1.0, 7.5])) + " " + str(min([1.0, 7.5])) + " " + str(ceil(1.2)) + " " + str(floor(exp(ln(8.0)) + 0.5)) + " " + str(round(sin(0.0) + cos(0.0) + tan(0.0) + atan2(0.0, 1.0) + log10(100.0))))
+
+  let path = env("TERN_STD_TMP") + "/std_test.txt"
+  match write_file(path, "one\ntwo\n") { ok(n) { print(n) } err(e) { print(e) } }
+  match append_file(path, "three\n") { ok(n) { print(n) } err(e) { print(e) } }
+  match read_file(path) { ok(t) { print(join(lines(t), "+")) } err(e) { print(e) } }
+  match list_dir(env("TERN_STD_TMP")) { ok(names) { print(contains(names, "std_test.txt")) } err(e) { print(e) } }
+  match remove_file(path) { ok(_) { print(file_exists(path)) } err(e) { print(e) } }
+  match read_file(path) { ok(_) { print("?") } err(e) { print(starts_with(e, "no such file: ")) } }
+  print(env("TERN_NO_SUCH_VARIABLE") == "" && now() > 1700000000 && clock() >= 0.0)
+}
