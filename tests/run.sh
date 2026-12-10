@@ -743,4 +743,9 @@ r4 'struct P { a: int, g: int, h: fn(int) -> int }\nfn go(n: int, k: int) -> int
 "$T" --db "$W/r4.db" rm-field P g 2>&1 | grep -q 'an index' && "$T" --db "$W/r4.db" rm-param go k 2>&1 | grep -q 'return' && "$T" --db "$W/r4.db" rm-field P h | grep -q '^checked'; reg $? "rm-field and rm-param keep a value that could fault or leave, and drop a function written in place"
 "$T" --db "$W/r4.db" add-field P 'w: int' --default '"x"' --dry-run > /dev/null 2>&1; [ $? != 0 ]; reg $? "add-field --dry-run refuses what the write would"
 
+# Round ten.
+r4 'fn main() {\n  let a = args()\n  match read_file(a[0]) { ok(t) { print(len(t)) } err(m) { print(m) } }\n  match read_file("/dev/null") { ok(t) { print(len(t)) } err(m) { print(m) } }\n  var xs = [1]\n  let ys = xs\n  extend(xs, [2, 3])\n  print(len(xs) * 10 + len(ys))\n}\n' > /dev/null
+head -c 300000 /dev/urandom > "$W/blob"; [ "$("$T" --db "$W/r4.db" run --interp --no-warm -- "$W/blob" | tr '\n' ' ')" = "300000 0 31 " ]; reg $? "read_file of an ordinary file and of an empty device; extend"
+r4 'fn f(t: text) -> int { return len(t) }\nfn main() { print(f([])) }\n' | grep -q 'this must be text, found an empty list'; reg $? "[] where a text is wanted: the message says what is wanted"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

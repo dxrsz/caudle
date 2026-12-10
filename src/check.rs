@@ -2661,6 +2661,10 @@ impl<'a> Ck<'a> {
                     Some(Ty::Unit) => return e(line, "a list cannot hold calls that return nothing".into()),
                     Some(t) => Ty::List(Box::new(t)),
                     None => {
+                        // (Where something else is wanted, say that: a type for the list would not help.)
+                        if let Some(t) = want.filter(|t| !matches!(t, Ty::List(_) | Ty::Var(..) | Ty::Error)) {
+                            return e(line, format!("this must be {t}, found an empty list"));
+                        }
                         return e(line, "an empty list needs a type here: write `let xs: list[int] = []`".into());
                     }
                 }

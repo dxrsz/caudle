@@ -775,7 +775,11 @@ API int64_t tr_from_bytes(int64_t lw) {
   tr_list *l = (tr_list *)lw;
   char *buf = tr_mem_bytes((size_t)l->len + 1);
   for (int64_t i = 0; i < l->len; i++) {
-    if (l->d[i] < 0 || l->d[i] > 255) tr_die("from_bytes needs values from 0 to 255");
+    if (l->d[i] < 0 || l->d[i] > 255) {
+      char msg[96];
+      snprintf(msg, sizeof msg, "from_bytes needs values from 0 to 255: item %lld is %lld", (long long)i, (long long)l->d[i]);
+      tr_die(msg);
+    }
     buf[i] = (char)l->d[i];
   }
   int64_t t = tr_text_new((int64_t)buf, l->len);
@@ -1679,6 +1683,26 @@ API int64_t tr_read_file(int64_t pw) {
   FILE *f = fopen(path, "rb");
   tr_free_block(path);
   if (!f) return tr_bad(errno == ENOENT ? "no such file:" : "cannot read", pw);
+  /* An ordinary file says how long it is: read straight into the text. */
+  struct stat st;
+  if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+    size_t want = (size_t)st.st_size;
+    tr_text *t = tr_mem_bytes(sizeof(tr_text) + want);
+    size_t had = fread(t->d, 1, want, f);
+    int more = had == want && fgetc(f) != EOF;
+    if (!ferror(f) && !more) {
+      fclose(f);
+      t->len = (int64_t)had;
+      return tr_ok((int64_t)t, 1);
+    }
+    /* (It changed while being read, or could not be: start again the slow way.) */
+    tr_free_block(t);
+    if (ferror(f)) {
+      fclose(f);
+      return tr_bad("cannot read", pw);
+    }
+    rewind(f);
+  }
   size_t cap = 1 << 16, len = 0, got;
   char *buf = tr_mem_bytes(cap);
   while ((got = fread(buf + len, 1, cap - len, f)) > 0) {

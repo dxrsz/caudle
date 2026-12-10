@@ -73,6 +73,11 @@ fn sum_by[T](xs: list[T], f: fn(T) -> int) -> int {
   return total
 }
 
+// Adds every item of `ys` to the end of `xs`, where it is.
+fn extend[T](mut xs: list[T], ys: list[T]) {
+  for y in ys { push(xs, y) }
+}
+
 // Empties a list where it is.
 fn clear[T](mut xs: list[T]) {
   xs = []

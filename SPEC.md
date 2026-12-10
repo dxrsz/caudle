@@ -1063,6 +1063,7 @@ written in place (`|x| ...`).
 | `position(xs, f)` | The position of the first item `f` holds for, or -1. |
 | `reduce(xs, start, f)` | `f(f(f(start, x0), x1), ...)`. |
 | `clear(xs)` | Empties a list where it is (`xs` is a `var` or other place). |
+| `extend(xs, ys)` | Adds every item of `ys` to the end of `xs`, where it is. |
 | `sum_by(xs, f)`, `min_by(xs, f)`, `max_by(xs, f)` | The sum of `f(x)` (ints); the item with the least or greatest `f(x)`. |
 | `first(xs)`, `last(xs)` | The first or last item (a fault if there is none). |
 | `take(xs, n)`, `drop(xs, n)`, `chunks(xs, n)` | The first n, the rest, runs of n. |
