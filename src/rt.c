@@ -429,25 +429,40 @@ API int64_t tr_refs(int64_t w, int64_t refs) {
  */
 typedef struct { int64_t set, v, ref; } tr_ctx;
 typedef struct { int64_t id, set, v, ref; } tr_saved;
-static tr_ctx *tr_ctxs;
+/* One cell per context, made when first set and never moved: a context that
+ * code may change is reached by the address of its value. */
+static tr_ctx **tr_ctxs;
 static size_t tr_nctxs;
 static tr_saved *tr_ctx_stack;
 static size_t tr_nsaved, tr_cap_saved;
 
 API int64_t tr_ctx_get(int64_t id, int64_t fallback) {
-  return (size_t)id < tr_nctxs && tr_ctxs[id].set ? tr_ctxs[id].v : fallback;
+  return (size_t)id < tr_nctxs && tr_ctxs[id] && tr_ctxs[id]->set ? tr_ctxs[id]->v : fallback;
+}
+
+/* The address of a context's value, for code that changes it. Only `with`
+ * gives a context a value to change. */
+API int64_t tr_ctx_slot(int64_t id) {
+  if ((size_t)id >= tr_nctxs || !tr_ctxs[id] || !tr_ctxs[id]->set)
+    tr_die("a context was changed where it has no value: only inside a `with` that sets it can it be changed");
+  return (int64_t)&tr_ctxs[id]->v;
 }
 
 /* Takes over the caller's reference to v, if v is one (`ref`). */
 API int64_t tr_ctx_push(int64_t id, int64_t v, int64_t ref) {
   if ((size_t)id >= tr_nctxs) {
     size_t n = (size_t)id + 16;
-    tr_ctx *grown = malloc(n * sizeof *grown);
+    tr_ctx **grown = malloc(n * sizeof *grown);
     if (!grown) tr_die("out of memory");
     memset(grown, 0, n * sizeof *grown);
     if (tr_nctxs) memcpy(grown, tr_ctxs, tr_nctxs * sizeof *grown);
     tr_ctxs = grown; /* the old table is small and is left to the arena or the OS */
     tr_nctxs = n;
+  }
+  if (!tr_ctxs[id]) {
+    tr_ctxs[id] = malloc(sizeof(tr_ctx));
+    if (!tr_ctxs[id]) tr_die("out of memory");
+    memset(tr_ctxs[id], 0, sizeof(tr_ctx));
   }
   if (tr_nsaved == tr_cap_saved) {
     size_t n = tr_cap_saved ? tr_cap_saved * 2 : 64;
@@ -458,22 +473,24 @@ API int64_t tr_ctx_push(int64_t id, int64_t v, int64_t ref) {
     tr_cap_saved = n;
   }
   tr_saved *s = &tr_ctx_stack[tr_nsaved++];
+  tr_ctx *c = tr_ctxs[id];
   s->id = id;
-  s->set = tr_ctxs[id].set;
-  s->v = tr_ctxs[id].v;
-  s->ref = tr_ctxs[id].ref;
-  tr_ctxs[id].set = 1;
-  tr_ctxs[id].v = v;
-  tr_ctxs[id].ref = ref;
+  s->set = c->set;
+  s->v = c->v;
+  s->ref = c->ref;
+  c->set = 1;
+  c->v = v;
+  c->ref = ref;
   return 0;
 }
 
 API int64_t tr_ctx_pop(void) {
   tr_saved *s = &tr_ctx_stack[--tr_nsaved];
-  if (tr_ctxs[s->id].ref) tr_drop(tr_ctxs[s->id].v);
-  tr_ctxs[s->id].set = s->set;
-  tr_ctxs[s->id].v = s->v;
-  tr_ctxs[s->id].ref = s->ref;
+  tr_ctx *c = tr_ctxs[s->id];
+  if (c->ref) tr_drop(c->v);
+  c->set = s->set;
+  c->v = s->v;
+  c->ref = s->ref;
   return 0;
 }
 
@@ -1388,6 +1405,7 @@ typedef struct { int64_t sign; int64_t n; uint32_t d[]; } tr_big; /* sign is -1,
 
 static tr_big *tr_big_alloc(int64_t n) {
   tr_big *b = tr_mem_bytes(sizeof(tr_big) + (size_t)n * 4);
+  TR_H(b)->refs = 1; /* a big integer, not text: tr_eq needs to know */
   b->sign = 1;
   b->n = n;
   memset(b->d, 0, (size_t)n * 4);
@@ -1633,6 +1651,62 @@ API int64_t tr_big_to_int(int64_t aw) {
  * and how Rust calls back into Tern. In development the id goes through the
  * slot table (or back into the interpreter); a release build has a table of
  * all its functions. */
+/* ---- equality ----
+ *
+ * Two values of one type are equal when they hold the same things: the same
+ * fields, items in the same order, the same keys with equal values. The
+ * checker has refused types that hold a float, a function or a Rust value,
+ * so every word here is either a number to compare or a block to look into. */
+static int tr_big_cmp(int64_t aw, int64_t bw);
+
+static int tr_same(int64_t a, int64_t b) {
+  if (a == b) return 1;
+  tr_head *ha = TR_H(a), *hb = TR_H(b);
+  if (ha->kind != hb->kind) return 0;
+  switch (ha->kind) {
+    case TR_RAW:
+      return ha->refs ? tr_big_cmp(a, b) == 0 : (int)tr_text_eq(a, b);
+    case TR_REC: {
+      /* The same type; for an enum, the tag comes first and differs
+       * before any field is reached. */
+      int64_t *x = (int64_t *)a, *y = (int64_t *)b;
+      int n = ha->words < hb->words ? ha->words : hb->words;
+      for (int i = 0; i < n; i++) {
+        if (i < 64 && ((ha->mask >> i) & 1)) {
+          if (!tr_same(x[i], y[i])) return 0;
+        } else if (x[i] != y[i]) {
+          return 0;
+        }
+      }
+      return 1;
+    }
+    case TR_LIST: {
+      tr_list *x = (tr_list *)a, *y = (tr_list *)b;
+      if (x->len != y->len) return 0;
+      if (!ha->refs) return memcmp(x->d, y->d, (size_t)x->len * 8) == 0;
+      for (int64_t i = 0; i < x->len; i++)
+        if (!tr_same(x->d[i], y->d[i])) return 0;
+      return 1;
+    }
+    default: {
+      tr_map *x = (tr_map *)a, *y = (tr_map *)b;
+      if (x->len != y->len) return 0;
+      for (int64_t i = 0; i < x->used; i++) {
+        if (!x->e[i].live) continue;
+        int64_t at = tr_map_find(y, x->e[i].key, x->e[i].hash);
+        if (at < 0) return 0;
+        if (ha->refs & TR_VALUES ? !tr_same(x->e[i].val, y->e[at].val) : x->e[i].val != y->e[at].val) return 0;
+      }
+      return 1;
+    }
+  }
+}
+
+API int64_t tr_eq(int64_t a, int64_t b) { return tr_same(a, b); }
+
+/* `copy(v)`: v as a value of the caller's own, which sharing already makes it. */
+API int64_t tr_copy(int64_t w) { return tr_retain(w); }
+
 #ifdef TR_STATIC
 extern void *tr_fn_table[];
 #endif
@@ -1659,7 +1733,15 @@ API int64_t tr_call(int64_t id, int64_t *a, int64_t n) {
     case 5: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4]); break;
     case 6: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5]); break;
     case 7: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]); break;
-    default: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;
+    case 8: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;
+    case 9: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]); break;
+    case 10: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]); break;
+    case 11: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]); break;
+    case 12: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]); break;
+    case 13: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]); break;
+    case 14: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13]); break;
+    case 15: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14]); break;
+    default: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]); break;
   }
 #ifndef TR_STATIC
   tr_at = at;

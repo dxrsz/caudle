@@ -396,6 +396,7 @@ impl<'a> Gen<'a> {
         let at = match &e.kind {
             EK::Local(_, slot) if self.mutp[*slot] => return format!("(int64_t *)v{slot}"),
             EK::Local(_, slot) => return format!("&v{slot}"),
+            EK::Context(_, id, _) => format!("(int64_t *)tr_ctx_slot(INT64_C({id}))"),
             EK::Field(o, _, idx) => {
                 let p = self.place(o, keys);
                 format!("&((int64_t *)tr_own((int64_t){p}))[{idx}]")
@@ -904,6 +905,15 @@ impl<'a> Gen<'a> {
                     let at = self.place(l, &mut keys.into_iter());
                     self.line(&format!("tr_list_set(tr_own((int64_t){at}), {i}, {});", v.c));
                     self.done(&v);
+                }
+                EK::Context(..) => {
+                    let v = self.held_word(value);
+                    let at = self.place_now(target);
+                    if self.is_ref(&value.ty) {
+                        self.line(&format!("tr_drop(*{at});"));
+                    }
+                    self.line(&format!("*{at} = {v};"));
+                    self.moved(&v);
                 }
                 EK::Field(o, _, idx) => {
                     let mut keys = Vec::new();

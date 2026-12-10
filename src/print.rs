@@ -206,8 +206,8 @@ impl<'a> Pr<'a> {
                 (None, _) => c.to_string(),
             },
             EK::Call(n, args, callee) => {
-                if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@text_eq") {
-                    let op = if n == "@text_eq" { Op::Eq } else { Op::Add };
+                if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@text_eq" || n == "@eq") {
+                    let op = if n == "@text_concat" { Op::Add } else { Op::Eq };
                     return self.infix(op, &args[0], &args[1], min);
                 }
                 if let (true, Some(bare)) = (self.sugar, n.strip_prefix('@')) {
@@ -256,7 +256,7 @@ impl<'a> Pr<'a> {
             EK::Not(v) => {
                 if self.sugar {
                     if let EK::Call(n, args, _) = &v.kind {
-                        if n == "@text_eq" && args.len() == 2 {
+                        if (n == "@text_eq" || n == "@eq") && args.len() == 2 {
                             return self.infix(Op::Ne, &args[0], &args[1], min);
                         }
                     }
@@ -506,7 +506,7 @@ impl<'a> Pr<'a> {
             ItemKind::RustType(path) => format!("rust type {name} = {path}"),
             ItemKind::Crate(spec) => format!("crate {name} = {spec}"),
             ItemKind::Test(_) => format!("test {name}"),
-            ItemKind::Context { ty, default } => format!("context {name}: {} = {}", self.ty(ty), self.expr(default, 1)),
+            ItemKind::Context { ty, default, mutable } => format!("context {}{name}: {} = {}", if *mutable { "mut " } else { "" }, self.ty(ty), self.expr(default, 1)),
         }
     }
 

@@ -1685,8 +1685,8 @@ fn handles(db: &Db) -> std::collections::HashSet<String> {
 }
 
 /// For each definition id, a bit for each `mut` parameter of that function.
-fn mut_params(db: &Db) -> Vec<u8> {
-    let mut out = vec![0u8; db.defs.keys().next_back().map_or(0, |m| m + 1)];
+fn mut_params(db: &Db) -> Vec<u32> {
+    let mut out = vec![0u32; db.defs.keys().next_back().map_or(0, |m| m + 1)];
     for d in db.defs.values() {
         let (ItemKind::Fn(FnDef { params, .. }) | ItemKind::RustFn { params, .. }) = &d.item.kind else { continue };
         out[d.id] = params.iter().enumerate().filter(|(_, p)| p.mutable).fold(0, |m, (i, _)| m | 1 << i);

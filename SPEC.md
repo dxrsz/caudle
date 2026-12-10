@@ -70,7 +70,7 @@ fn main() {
 - Function names and variable names start with a lowercase letter or `_`.
   Struct names start with a capital letter.
 - Parameter types are required. Omit `-> type` when a function returns nothing.
-- A function takes at most 8 parameters.
+- A function takes at most 16 parameters.
 - A function that returns a value must end in `return` on every path (or in a
   call to `fault`).
 - Definitions may refer to each other in any order and may be recursive.
@@ -168,7 +168,34 @@ fn handle(req: Request) {
   one `with` inside another).
 - Outside every `with`, a context reads as its default. The default must be a
   literal: a number, `true`, `false` or a text.
-- A context cannot be assigned to. `with` is the only way to give it a value.
+- A plain context is only read; `with` is the only way to give it a value.
+- **A context that code changes** is declared `context mut`. Inside a `with`
+  that sets it, any function may assign to it or change it where it is, and
+  everything else inside that `with` sees the change. When the `with` block
+  is left, the context is what it was before. Its default may also be `[]`
+  or `{}`.
+
+  ```
+  context mut steps: int = 0
+  context mut warnings: list[text] = []
+
+  fn visit(n: Node) {
+    steps += 1                              // any depth below the `with`
+    if n.width > 80 { push(warnings, "wide: " + n.name) }
+    for kid in n.kids { visit(kid) }
+  }
+
+  with steps = 0, warnings = [] {
+    visit(root)
+    print(str(steps) + " visited, " + str(len(warnings)) + " warnings")
+  }
+  ```
+
+  Use it for what a whole run keeps and deep code updates: a count, a
+  limit being used up, a random seed, collected warnings. Changing one
+  outside any `with` that sets it is a fault. It is the one way a function
+  changes something that is not in its signature, so keep such contexts few;
+  the data a program is about belongs in `mut` parameters.
 - A variable or parameter of the same name hides it, as with any definition.
 - Use one for a setting that belongs to a whole request, order or run and is
   needed far down: a time zone, a locale, a verbosity. When a deeply
@@ -383,6 +410,9 @@ book.pages = side            // now it does
 push(book.pages, page)       // better: change it where it is
 ```
 
+When a separate copy is what you want, `var mine = copy(given)` says so, to
+the reader and to the checker (it is the same as `var mine = given`).
+
 The checker notes a copy that is changed and then never used. It cannot see
 every case, so prefer changing things by their full path.
 
@@ -438,8 +468,7 @@ let ps: list[(text, int)] = []
 push(ps, ("a", 1))
 ```
 
-`var (a, b) = ...` makes the names reassignable. Tuples cannot be compared
-with `==`.
+`var (a, b) = ...` makes the names reassignable.
 
 ## Results
 
@@ -536,7 +565,7 @@ let e = Shape.Empty
   needs no `return` after it.
 - An enum may refer to itself (`Neg(inner: Expr)`), which makes trees.
 - The names bound by an arm cannot be reassigned. Fields are read only through
-  `match`. Enum values cannot be compared with `==`.
+  `match`. Enum values are compared with `==` like any other value.
 
 ## Statements
 
@@ -600,8 +629,13 @@ continue
 - Arithmetic on ints: `+ - * / %`. Division truncates toward zero and the
   remainder takes the sign of the left operand (`-7 / 2` is `-3`, `-7 % 2` is
   `-1`). Dividing by zero is a fault.
-- Comparison: `== !=` on two ints, two bools or two texts. `< <= > >=` on two
-  ints, or two texts (byte order, so `"B" < "a"` and `"a" < "ab"`).
+- `== !=` on any two values of the same type: they are equal when they hold
+  the same things (the same fields, the same items in the same order, the
+  same keys with equal values, the same variant with equal fields). Not on a
+  type that holds a float, a function or a Rust value: compare the parts
+  that matter instead.
+- `< <= > >=` on two ints, or two texts (byte order, so `"B" < "a"` and
+  `"a" < "ab"`).
 - Logic on bools: `&& || !`, short-circuit.
 - `+` on two texts joins them. Convert other values first: `"n = " + str(n)`.
   Each `+` copies both sides; to build a long text from many pieces, push them

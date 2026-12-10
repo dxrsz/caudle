@@ -211,7 +211,8 @@ pub enum ItemKind {
     Test(FnDef),
     /// A value that code can read without being passed it, set for a stretch
     /// of the program by `with`. The expression is its default, a literal.
-    Context { ty: Ty, default: Expr },
+    /// `mutable`: declared `context mut`, so code may change it inside a `with`.
+    Context { ty: Ty, default: Expr, mutable: bool },
 }
 
 #[derive(Clone)]
@@ -767,12 +768,16 @@ impl Parser {
         }
         if self.is_kw("context") {
             self.p += 1;
+            let mutable = matches!(self.peek(), Tok::Ident(s) if s == "mut") && matches!(self.toks.get(self.p + 1).map(|t| &t.0), Some(Tok::Ident(_)));
+            if mutable {
+                self.p += 1;
+            }
             let name = self.def_name("a context name")?;
             self.expect(":")?;
             let ty = self.ty()?;
             self.expect("=")?;
             let default = self.expr()?;
-            return Ok(Item { name, doc, kind: ItemKind::Context { ty, default }, line });
+            return Ok(Item { name, doc, kind: ItemKind::Context { ty, default, mutable }, line });
         }
         if self.is_kw("rust") {
             self.p += 1;

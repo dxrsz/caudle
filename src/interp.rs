@@ -42,8 +42,8 @@ pub struct Machine<'a> {
     /// For each definition id, a bit for each `mut` parameter; and the bits
     /// of the function now running. Such a local holds the address of the
     /// word the caller's value is in.
-    pub muts: Vec<u8>,
-    pub cur: std::cell::Cell<u8>,
+    pub muts: Vec<u32>,
+    pub cur: std::cell::Cell<u32>,
     /// For each function run so far, which of its locals hold counted values.
     pub slot_refs: std::cell::RefCell<Vec<Option<std::rc::Rc<Vec<bool>>>>>,
     /// Runtime id of `ctx_push`; `ctx_get` is one before it, `ctx_pop` one after.
@@ -116,29 +116,27 @@ enum Flow {
     Ret(i64),
 }
 
-type F0 = unsafe extern "C" fn() -> i64;
-type F1 = unsafe extern "C" fn(i64) -> i64;
-type F2 = unsafe extern "C" fn(i64, i64) -> i64;
-type F3 = unsafe extern "C" fn(i64, i64, i64) -> i64;
-type F4 = unsafe extern "C" fn(i64, i64, i64, i64) -> i64;
-type F5 = unsafe extern "C" fn(i64, i64, i64, i64, i64) -> i64;
-type F6 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64;
-type F7 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64;
-type F8 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64;
-
 #[inline]
 unsafe fn call_ptr(p: *mut c_void, a: &[i64]) -> i64 {
     use std::mem::transmute as t;
     match a.len() {
-        0 => t::<_, F0>(p)(),
-        1 => t::<_, F1>(p)(a[0]),
-        2 => t::<_, F2>(p)(a[0], a[1]),
-        3 => t::<_, F3>(p)(a[0], a[1], a[2]),
-        4 => t::<_, F4>(p)(a[0], a[1], a[2], a[3]),
-        5 => t::<_, F5>(p)(a[0], a[1], a[2], a[3], a[4]),
-        6 => t::<_, F6>(p)(a[0], a[1], a[2], a[3], a[4], a[5]),
-        7 => t::<_, F7>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
-        _ => t::<_, F8>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]),
+        0 => t::<_, unsafe extern "C" fn() -> i64>(p)(),
+        1 => t::<_, unsafe extern "C" fn(i64) -> i64>(p)(a[0]),
+        2 => t::<_, unsafe extern "C" fn(i64, i64) -> i64>(p)(a[0], a[1]),
+        3 => t::<_, unsafe extern "C" fn(i64, i64, i64) -> i64>(p)(a[0], a[1], a[2]),
+        4 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3]),
+        5 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4]),
+        6 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5]),
+        7 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
+        8 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]),
+        9 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]),
+        10 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]),
+        11 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]),
+        12 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]),
+        13 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]),
+        14 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13]),
+        15 => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14]),
+        _ => t::<_, unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]),
     }
 }
 
@@ -259,7 +257,7 @@ impl<'a> Machine<'a> {
 
     #[inline]
     fn is_mut(&self, slot: usize) -> bool {
-        slot < 8 && self.cur.get() >> slot & 1 != 0
+        slot < 32 && self.cur.get() >> slot & 1 != 0
     }
 
     /// The value of a local: for a `mut` parameter, what its address holds.
@@ -303,6 +301,7 @@ impl<'a> Machine<'a> {
         match &e.kind {
             EK::Local(_, slot) if self.is_mut(*slot) => f[*slot] as *mut i64,
             EK::Local(_, slot) => unsafe { f.as_mut_ptr().add(*slot) },
+            EK::Context(_, id, _) => self.rt(self.ctx + 3, &[*id as i64]) as *mut i64,
             EK::Field(o, _, idx) => unsafe { (self.own(self.place(o, f, keys)) as *mut i64).add(*idx) },
             EK::Index(l, _) => {
                 let at = self.place(l, f, keys);
@@ -782,9 +781,9 @@ impl<'a> Machine<'a> {
                 let mut owned = [false; MAX_PARAMS];
                 // What it changes where it is: the first argument of some
                 // built-ins, and a function's `mut` parameters.
-                let changes: u8 = match callee {
+                let changes: u32 = match callee {
                     Callee::Fn(id) => self.muts.get(*id).copied().unwrap_or(0),
-                    Callee::Rt(i) => MUTATORS.contains(&RT[*i].0) as u8,
+                    Callee::Rt(i) => MUTATORS.contains(&RT[*i].0) as u32,
                     Callee::Local(slot) => self.muts.get(f[*slot] as usize).copied().unwrap_or(0),
                     _ => 0,
                 };

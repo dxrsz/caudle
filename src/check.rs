@@ -127,6 +127,8 @@ pub const RT: &[(&str, usize)] = &[
     ("bit_xor", 2),
     ("shift_left", 2),
     ("shift_right", 2),
+    ("eq", 2),
+    ("copy", 1),
     // For the interpreter and the Rust glue; no source spelling reaches them.
     ("retain", 1),
     ("drop", 1),
@@ -139,10 +141,11 @@ pub const RT: &[(&str, usize)] = &[
     ("ctx_push", 3),
     ("ctx_pop", 0),
     ("ctx_reset", 0),
+    ("ctx_slot", 1),
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 11;
+pub const HIDDEN: usize = 12;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -247,7 +250,7 @@ pub const MUTATORS: &[&str] =
 /// The variable a changeable expression starts from: `g` in `g.nodes[i].name`.
 pub fn root_of(x: &Expr) -> Option<String> {
     match &x.kind {
-        EK::Local(name, _) => Some(name.clone()),
+        EK::Local(name, _) | EK::Context(name, _, _) => Some(name.clone()),
         EK::Field(o, _, _) => root_of(o),
         EK::Index(l, _) => root_of(l),
         EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => root_of(&args[0]),
@@ -263,7 +266,7 @@ pub fn is_builtin(name: &str) -> bool {
     SUGAR.contains(&name) || RT[INTERNAL..RT.len() - HIDDEN].iter().any(|(n, _)| *n == name)
 }
 
-pub const MAX_PARAMS: usize = 8;
+pub const MAX_PARAMS: usize = 16;
 
 /// The interfaces of every definition: all a checker may look at.
 #[derive(Default)]
@@ -271,6 +274,8 @@ pub struct Env {
     pub fns: HashMap<String, (usize, Vec<Ty>, Ty)>,
     /// For a function with `mut` parameters: which they are.
     pub muts: HashMap<String, Vec<bool>>,
+    /// Contexts declared `context mut`.
+    pub mut_contexts: std::collections::HashSet<String>,
     pub structs: HashMap<String, (usize, Vec<(String, Ty)>)>,
     /// Rust types: present in `structs` with no fields, and only obtainable
     /// from a `rust fn`.
@@ -414,6 +419,8 @@ struct Ck<'a> {
     /// changed it where it is: a copy changed and then never used is nearly
     /// always meant to be a change to what it was copied from.
     taken: Vec<(usize, String, u32, String, bool)>,
+    /// Remarks made along the way, to go out with the notes.
+    remarks: Vec<String>,
     at: std::cell::Cell<u32>,
     last_use: std::cell::RefCell<HashMap<usize, u32>>,
     last_change: std::cell::RefCell<HashMap<usize, u32>>,
@@ -463,7 +470,10 @@ impl Env {
             }
             // Nothing can call a test, so it has no entry.
             ItemKind::Crate(_) | ItemKind::Test(_) => {}
-            ItemKind::Context { ty, default } => {
+            ItemKind::Context { ty, default, mutable } => {
+                if *mutable {
+                    self.mut_contexts.insert(name.clone());
+                }
                 self.contexts.insert(name, (id, ty.clone(), default.clone()));
             }
         }
@@ -503,6 +513,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         lets: Vec::new(),
         copies: std::collections::HashSet::new(),
         taken: Vec::new(),
+        remarks: Vec::new(),
         at: std::cell::Cell::new(0),
         last_use: Default::default(),
         last_change: Default::default(),
@@ -575,6 +586,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
                 }
             }
+            for r in &ck.remarks {
+                notes.push((item.name.clone(), r.clone()));
+            }
             let (uses, changes) = (ck.last_use.borrow(), ck.last_change.borrow());
             for (slot, name, at, from, named) in &ck.taken {
                 let Some(changed) = changes.get(slot) else { continue };
@@ -636,6 +650,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 if !used.contains(slot) {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
                 }
+            }
+            for r in &ck.remarks {
+                notes.push((item.name.clone(), r.clone()));
             }
             let (uses, changes) = (ck.last_use.borrow(), ck.last_change.borrow());
             for (slot, name, at, from, named) in &ck.taken {
@@ -725,7 +742,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             }
         }
         ItemKind::Crate(_) => {}
-        ItemKind::Context { ty, default } => {
+        ItemKind::Context { ty, default, mutable } => {
             if upper {
                 return e(line, format!("context names start with a lowercase letter: `{}`", item.name));
             }
@@ -733,10 +750,13 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             let literal = match &default.kind {
                 EK::Int(_) | EK::Bool(_) | EK::Float(_) | EK::Str(..) | EK::Char(_) => true,
                 EK::Neg(v) => matches!(v.kind, EK::Int(_) | EK::Float(_)),
+                // Something to add to, for a context that code changes.
+                EK::ListLit(items) => *mutable && items.is_empty(),
+                EK::MapLit(entries) => *mutable && entries.is_empty(),
                 _ => false,
             };
             if !literal {
-                return e(line, "a context's default must be a literal: a number, `true`, `false` or a text".into());
+                return e(line, "a context's default must be a literal: a number, `true`, `false` or a text (or, for a `context mut`, `[]` or `{}`)".into());
             }
             let ty = ty.clone();
             ck.expr(default, Some(&ty))?;
@@ -865,10 +885,45 @@ impl<'a> Ck<'a> {
                 };
                 e(x.line, msg + &why)
             }
+            EK::Context(name, _, _) => {
+                if self.env.mut_contexts.contains(name) {
+                    return Ok(());
+                }
+                e(x.line, format!("`{name}` is a context that code only reads. To let code change it (inside a `with` that sets it), declare it `context mut {name}: ...`"))
+            }
             EK::Field(o, _, _) => self.changeable(o, what),
             EK::Index(l, _) => self.changeable(l, what),
             EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => self.changeable(&args[0], what),
             _ => e(x.line, format!("{what} must be something that can be changed: a `var`, a `mut` parameter, or a field, item or map entry of one. This is a value, and a change to it would be lost. (What a function returns is a value of its own, not the thing the function read it from: to change that, change it by its own name, or have a function take it as a `mut` parameter.)")),
+        }
+    }
+
+    /// What, in a value of this type, has no equality: a float (compare
+    /// those with a tolerance), a function, or a Rust value.
+    fn incomparable(&self, t: &Ty, seen: &mut Vec<String>) -> Option<&'static str> {
+        match t {
+            Ty::Float => Some("a float, and floats that should be equal often differ in their last digits"),
+            Ty::Fn(..) | Ty::Mut(_) => Some("a function"),
+            Ty::List(t) | Ty::Result(t) => self.incomparable(t, seen),
+            Ty::Map(_, v) => self.incomparable(v, seen),
+            Ty::Tuple(ts) => ts.iter().find_map(|t| self.incomparable(t, seen)),
+            Ty::Struct(n) => {
+                if seen.contains(n) {
+                    return None;
+                }
+                seen.push(n.clone());
+                if self.env.opaque.contains(n) {
+                    return Some("a Rust value");
+                }
+                if let Some((_, fields)) = self.env.structs.get(n) {
+                    return fields.iter().find_map(|f| self.incomparable(&f.1, seen));
+                }
+                if let Some((_, variants)) = self.env.enums.get(n) {
+                    return variants.iter().flat_map(|v| &v.1).find_map(|f| self.incomparable(&f.1, seen));
+                }
+                None
+            }
+            _ => None,
         }
     }
 
@@ -1234,6 +1289,18 @@ impl<'a> Ck<'a> {
                 x.ty = if op == Op::Add { Ty::Text } else { Ty::Bool };
                 return Ok(());
             }
+            // Any two values of one type are equal when they hold the same
+            // things, however they were made.
+            if matches!(op, Op::Eq | Op::Ne) && lt == rt && !matches!(lt, Ty::Int | Ty::Bool) {
+                if let Some(why) = self.incomparable(&lt, &mut Vec::new()) {
+                    return e(line, format!("a {lt} cannot be compared with `{}`: it holds {why}; compare the parts that matter", crate::print::op_str(op, false)));
+                }
+                let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                let call = EK::Call("@eq".into(), vec![*l, *r], Callee::Rt(rt_id("eq")));
+                x.kind = if op == Op::Ne { EK::Not(Box::new(Expr { kind: call, ty: Ty::Bool, line })) } else { call };
+                x.ty = Ty::Bool;
+                return Ok(());
+            }
             let sym = crate::print::op_str(op, false);
             x.ty = match op {
                 Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod if both(Ty::Int) => Ty::Int,
@@ -1575,6 +1642,18 @@ impl<'a> Ck<'a> {
                 self.want(a, t, &format!("argument {} of `{name}`", i + 1)).map_err(|err| err + &hint)?;
             }
             if let Some(muts) = env.muts.get(name.as_str()) {
+                // A value given whole to the same call that changes a part
+                // of it is the value as it was, so the part is copied.
+                for (i, a) in args.iter().enumerate().filter(|(i, _)| muts[*i]) {
+                    let Some(root) = root_of(a) else { continue };
+                    if let Some(j) = args.iter().enumerate().position(|(j, b)| !muts[j] && j != i && root_of(b).as_deref() == Some(root.as_str()) && !matches!(b.ty, Ty::Int | Ty::Bool | Ty::Float | Ty::Text)) {
+                        self.remarks.push(format!(
+                            "line {line}: `{name}` is given `{root}` (argument {}) and also changes something inside `{root}` (argument {}). The first is `{root}` as it was before the call, so the part that changes is copied to keep the two apart. If `{name}` needs both, give it `{root}` as one `mut` parameter, or an id to find the part by",
+                            j + 1,
+                            i + 1
+                        ));
+                    }
+                }
                 let mut roots: Vec<String> = Vec::new();
                 for (i, a) in args.iter().enumerate() {
                     if !muts[i] {
@@ -1643,6 +1722,10 @@ impl<'a> Ck<'a> {
             ("pop", [List(t)]) => ("pop", (**t).clone()),
             ("text_concat", [Text, Text]) => ("text_concat", Text),
             ("text_eq", [Text, Text]) => ("text_eq", Bool),
+            ("eq", [a, b]) if a == b && self.incomparable(a, &mut Vec::new()).is_none() => ("eq", Bool),
+            // Says that a separate value is what is wanted (every value is
+            // one anyway; this is for whoever reads the code, and the checker).
+            ("copy", [t]) if is_ref(t, &|n| self.env.opaque.contains(n)) => ("copy", t.clone()),
             ("substr", [Text, Int, Int]) => ("substr", Text),
             ("ord", [Text, Int]) => ("ord", Int),
             ("chr", [Int]) => ("chr", Text),
