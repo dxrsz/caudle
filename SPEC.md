@@ -664,6 +664,7 @@ while cond { ... }
 for i in 0..n { ... }     // i = 0, 1, ..., n - 1; the bounds are evaluated once
 for x in xs { ... }       // each item of a list, in order
 for k in keys(m) { ... }  // a map is walked through its keys
+for (k, v) in entries(m) { ... }   // each item a tuple, its parts named
 return value
 break
 continue
@@ -853,7 +854,10 @@ place.
 | `lower_bound(xs, x)` | In a sorted `list[int]`, where `x` would go. |
 
 **Numbers and text.** `clamp(x, lo, hi)`, `gcd(a, b)`, `pow_int(base, n)`,
-and `lines(t)` (a text's lines, without their ends).
+`lines(t)` (a text's lines, without their ends), and for input that may be
+wrong, `try_int(t)` and `try_float(t)`: a `result` holding the number or an
+error that quotes the text, where `parse_int` and `parse_float` fault
+(`n += try_int(field)?`).
 
 **Built into the language** (these work on several types, which a Caudle
 function cannot):

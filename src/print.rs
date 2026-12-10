@@ -491,8 +491,16 @@ impl<'a> Pr<'a> {
                 out.push_str(&close);
             }
             SK::ForEach { var, list, body, .. } => {
-                out.push_str(&format!("{pad}for {var} in {}{open}\n", self.expr(list, 1)));
-                self.block(body, ind + 1, out);
+                // `for (a, b) in ...`, written back as it was.
+                let pair = match body.first().map(|s| &s.kind) {
+                    Some(SK::LetTuple { names, mutable: false, init: Expr { kind: EK::Local(from, _), .. } }) if from == var && *var == each_name(names) => {
+                        let names: Vec<&str> = names.iter().map(|n| n.0.as_str()).collect();
+                        Some(format!("({})", names.join(", ")))
+                    }
+                    _ => None,
+                };
+                out.push_str(&format!("{pad}for {} in {}{open}\n", pair.as_deref().unwrap_or(var), self.expr(list, 1)));
+                self.block(if pair.is_some() { &body[1..] } else { body }, ind + 1, out);
                 out.push_str(&close);
             }
             SK::Return(Some(v)) => out.push_str(&format!("{pad}return {}\n", self.rhs(v, &pad, 7))),

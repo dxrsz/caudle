@@ -179,6 +179,12 @@ pub enum SK {
 }
 
 /// One `Variant(a, b) { ... }` of a `match`. A name of `_` binds nothing.
+/// The hidden name of the item in `for (a, b) in ...`.
+pub fn each_name(names: &[(String, usize)]) -> String {
+    let parts: Vec<&str> = names.iter().map(|n| n.0.as_str()).collect();
+    format!("each_{}", parts.join("_"))
+}
+
 #[derive(Clone)]
 pub struct Arm {
     pub variant: String,
@@ -1043,6 +1049,29 @@ impl Parser {
                 self.p += 1;
                 let c = self.expr()?;
                 SK::While(c, self.block()?)
+            }
+            // `for (a, b) in pairs { ... }` is `for each_a_b in pairs` whose
+            // body starts `let (a, b) = each_a_b`.
+            "for" if matches!(self.toks.get(self.p + 1), Some((Tok::Sym("("), _))) => {
+                self.p += 2;
+                let mut names = Vec::new();
+                loop {
+                    names.push((self.ident("a name")?, 0));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect(")")?;
+                if !self.is_kw("in") {
+                    return self.err("`in`");
+                }
+                self.p += 1;
+                let list = self.expr()?;
+                let var = each_name(&names);
+                let mut body = self.block()?;
+                let init = ex(EK::Local(var.clone(), 0), line);
+                body.insert(0, Stmt { kind: SK::LetTuple { names, mutable: false, init }, line });
+                SK::ForEach { var, slot: 0, list, body }
             }
             "for" => {
                 self.p += 1;

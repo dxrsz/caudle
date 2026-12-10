@@ -249,6 +249,13 @@ printf 'enum E { A(xs: list[int]), B }\nfn f(e: E) {\n  match mut e {\n    A(xs)
 printf 'enum E { A(xs: list[int]), B }\ncontext mut ce: E = E.B\nfn f() {\n  match mut ce {\n    A(xs) { push(xs, 1) }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot open a context directly' "$W/o"; reg $? "match mut on a context says what to do instead"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 
+# Tuples named in a `for`, and numbers parsed without faulting.
+PD="$W/pair.db"; pt() { "$T" --db "$PD" "$@"; }
+printf 'fn total(ts: list[text]) -> result[int] {\n  var n = 0\n  for (i, t) in enumerate(ts) {\n    n += try_int(t)? * (i + 1)\n  }\n  return ok(n)\n}\nfn main() {\n  for (k, v) in entries({"a": 1, "b": 2}) { print(k + str(v)) }\n  for (_, v) in zip([1, 2], ["x", "y"]) { print(v) }\n  match total(["1", "2", "3"]) { ok(n) { print(n) } err(e) { print(e) } }\n  match total(["1", "2x"]) { ok(n) { print(n) } err(e) { print(e) } }\n  match try_float("2.5e1") { ok(x) { print(x) } err(e) { print(e) } }\n}\n' | pt put > /dev/null
+pt build -o "$W/pairp" > /dev/null 2>&1
+a=$(pt run --interp --no-warm 2>&1 | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/pairp" 2>&1 | tr '\n' ' ')
+[ "$a" = "$b" ] && [ "$a" = 'a1 b2 x y 14 not a whole number: "2x" 25.0 ' ] && pt show total | grep -q 'for (i, t) in enumerate(ts)' && pt show --all | "$T" --db "$W/pair2.db" put > /dev/null 2>&1; reg $? "for (a, b) in a list of tuples; try_int and try_float"
+
 # A context reached through a `mut` parameter cannot also be used by name in that call.
 LD="$W/lend.db"; lt() { "$T" --db "$LD" "$@"; }
 printf 'context mut ls: list[list[int]] = []\ncontext fl: float = -2.5\nfn g(mut v: list[int]) {\n  ls = []\n  push(v, 1)\n}\nfn add(mut v: list[int], n: int) {\n  push(v, n)\n}\nfn main() {\n  print(fl)\n  with ls = [[2]] {\n    add(ls[0], 7)\n    print(len(ls[0]))\n    g(ls[0])\n  }\n}\n' | lt put > /dev/null

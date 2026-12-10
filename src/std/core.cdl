@@ -247,6 +247,23 @@ fn lower_bound(xs: list[int], x: int) -> int {
   return lo
 }
 
+// The int written in `t`, or an error that says it is not one: for input
+// that may be wrong (`parse_int` faults instead).
+fn try_int(t: text) -> result[int] {
+  if is_int(t) {
+    return ok(parse_int(t))
+  }
+  return err("not a whole number: \"" + t + "\"")
+}
+
+// The float written in `t`, or an error that says it is not one.
+fn try_float(t: text) -> result[float] {
+  if is_float(t) {
+    return ok(parse_float(t))
+  }
+  return err("not a number: \"" + t + "\"")
+}
+
 // `x` kept within `lo` and `hi`.
 fn clamp(x: int, lo: int, hi: int) -> int {
   return max(lo, min(x, hi))
