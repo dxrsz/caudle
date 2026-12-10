@@ -719,4 +719,7 @@ both "3 "; reg $? "ok([]) as a generic argument reads back"
 r4 'const k::a: int = 1\nconst k::b: int = 2\nfn f(x: int) -> int {\n  match x {\n    k::a, k::b {\n      let y = x * 10\n      return y + 1\n    }\n    else { return 0 }\n  }\n}\nfn main() { print(f(1) + f(2) + f(3)) }\n' > /dev/null
 "$T" --db "$W/r4.db" show f | grep -q 'x == k::a || x == k::b' && both "32 "; reg $? "one arm naming several constants is stored as one test"
 
+r4 'struct inner::P { x: int, y: int, tag: text }\nfn inner::mk(n: int) -> inner::P { return inner::P { x: n, tag: "t", y: n * 2 } }\nfn main() {\n  let p = inner::mk(3)\n  print(p.x + p.y)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" rm-field inner::P y 2>&1 | grep -q 'has no field `y`' && "$T" --db "$W/r4.db" rm-field inner::P tag --dry-run | grep -q 'dry run' && "$T" --db "$W/r4.db" show inner::P | grep -q 'tag: text' && "$T" --db "$W/r4.db" rm-field inner::P tag > /dev/null && ! "$T" --db "$W/r4.db" show inner::P inner::mk | grep -q 'tag' && both "9 "; reg $? "rm-field takes a field and its values away, and is refused while the field is read"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

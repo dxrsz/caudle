@@ -32,6 +32,10 @@ write
   add-field STRUCT 'NAME: TYPE' [--default EXPR] [--dry-run]
                       give a struct a new last field, and set it to the
                       default everywhere one is made. One checked write.
+  rm-field STRUCT NAME [--dry-run]
+                      take a field away from a struct and its value away
+                      from every place one is made; refused while anything
+                      still reads the field
   replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]
                       replace the text OLD with NEW in every definition that
                       has it (as `show` prints them), as one checked write
@@ -1178,7 +1182,7 @@ fn real_main() -> R<()> {
     };
     let rest = &args[1..];
     const COMMANDS: &[&str] = &[
-        "put", "rm", "mv", "add-param", "rm-param", "add-field", "replace", "index", "find", "ls", "show", "view", "deps", "users", "check", "reindex", "test",
+        "put", "rm", "mv", "add-param", "rm-param", "add-field", "rm-field", "replace", "index", "find", "ls", "show", "view", "deps", "users", "check", "reindex", "test",
         "run", "warm", "build", "bundle", "status", "help", "--help", "-h",
     ];
     // Checked before the database is opened, which would create it.
@@ -1232,7 +1236,7 @@ fn real_main() -> R<()> {
             return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats and --mix 0|1, then `--` and the program's own arguments"));
         }
     }
-    let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "rm-param" | "replace" | "add-field");
+    let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "rm-param" | "replace" | "add-field" | "rm-field");
     // What `put` is given is read before the database is locked. In
     // `caudle show x | sed ... | caudle put`, the `show` needs the database too,
     // and would wait for ever for a `put` that was waiting for it.
@@ -1330,7 +1334,7 @@ fn bundle_command(db: &mut Db, rest: &[String]) -> R<()> {
 fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
     let has = |flag: &str| rest.iter().any(|a| a == flag);
     // The library is not the program's to change (its tests may be removed).
-    if matches!(cmd, "rm" | "mv" | "add-param" | "rm-param" | "add-field" | "replace") {
+    if matches!(cmd, "rm" | "mv" | "add-param" | "rm-param" | "add-field" | "rm-field" | "replace") {
         let lib = |a: &String| {
             let name = a.trim_start_matches("::").trim_end_matches("::");
             (name == "std" || name.starts_with("std::")) && !matches!(db.names.get(name).map(|id| &db.defs[id].item.kind), Some(ItemKind::Test(_)))
@@ -1491,6 +1495,19 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 println!("dry run: nothing was changed");
             } else {
                 let report = db.put(&text)?;
+                println!("{}", report.last().map_or("", |s| s.as_str()));
+            }
+        }
+        "rm-field" => {
+            let plain: Vec<&String> = rest.iter().filter(|a| !a.starts_with("--")).collect();
+            let [target, name] = plain.as_slice() else { return Err("usage: caudle rm-field STRUCT NAME [--dry-run]".into()) };
+            let (text, makers, literals) = refactor::rm_field(db, target, name)?;
+            println!("`{target}` loses `{name}`; {literals} place(s) that make one, in {makers} definition(s), no longer set it");
+            db.dry = has("--dry-run");
+            let report = db.put(&text).map_err(|e| format!("{e}\n(what still reads `{name}` must stop reading it first)"))?;
+            if db.dry {
+                println!("dry run: nothing was changed");
+            } else {
                 println!("{}", report.last().map_or("", |s| s.as_str()));
             }
         }

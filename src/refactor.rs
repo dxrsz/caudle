@@ -492,6 +492,68 @@ pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>
     Ok((text, makers, literals))
 }
 
+/// `caudle rm-field STRUCT NAME`: the struct without the field, and every
+/// place that makes one without its value. Returns the text to put, the
+/// definitions that make one, and the places changed. What still reads the
+/// field is found by the check of that write.
+pub fn rm_field(db: &mut Db, target: &str, name: &str) -> R<(String, usize, usize)> {
+    let id = db.get(target)?.id;
+    db.load(&[id])?;
+    let mut item = db.defs[&id].item.clone();
+    let ItemKind::Struct(fields) = &mut item.kind else { return Err(format!("`{target}` is not a struct")) };
+    if !fields.iter().any(|f| f.name == name) {
+        return Err(format!("struct `{target}` has no field `{name}`"));
+    }
+    if fields.len() == 1 {
+        return Err(format!("`{name}` is the only field of `{target}`, and a struct has at least one\nnothing was changed"));
+    }
+    fields.retain(|f| f.name != name);
+    let full = db.defs[&id].item.name.clone();
+    let all: HashSet<String> = db.names.keys().cloned().collect();
+    let users = db.dependents(&full);
+    db.load(&users)?;
+    let db = &*db;
+    let show = |item: &Item| {
+        let item = relative(&all, item);
+        let scope = scope_of(&item.name).to_string();
+        let user = |n: &str| db.lookup(&scope, n).is_some();
+        Pr { user: &user, ..short() }.item(&item)
+    };
+    let mut text = show(&item) + "\n";
+    let (mut makers, mut literals) = (0, 0);
+    for u in users {
+        let mut item = db.defs[&u].item.clone();
+        let (ItemKind::Fn(f) | ItemKind::Test(f)) = &mut item.kind else { continue };
+        let (mut here, mut lost) = (0, None);
+        each_expr(&mut f.body, &mut |e| {
+            if let EK::StructLit(n, fields) = &mut e.kind {
+                if *n == full {
+                    here += 1;
+                    // (A value that does something is not dropped silently.)
+                    if let Some(f) = fields.iter().find(|f| f.0 == name && crate::syntax::has_call(&f.1)) {
+                        lost.get_or_insert(short().expr(&f.1, 0));
+                    }
+                    fields.retain(|f| f.0 != name);
+                }
+            }
+        });
+        if let Some(v) = lost {
+            return Err(format!(
+                "`{}` sets `{name}` to `{v}`, which holds a call; removing the field would stop the call being made. Take the call out of the value first\nnothing was changed",
+                db.defs[&u].item.name
+            ));
+        }
+        if here > 0 {
+            makers += 1;
+            literals += here;
+        }
+        // (Every user is written again, so that one still reading the field is refused.)
+        text.push_str(&show(&item));
+        text.push('\n');
+    }
+    Ok((text, makers, literals))
+}
+
 /// How many times a definition writes `target { ... }`.
 pub fn makes(item: &Item, target: &str) -> usize {
     let mut item = item.clone();
