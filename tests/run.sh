@@ -137,6 +137,10 @@ load fixes3
 { cat tests/fixes3.out; echo "exit 0"; } > "$W/want"
 check fixes3 /dev/null "$W/want" "recursion from a function written in place, arm names over definitions, items in a match mut arm"
 
+load apply
+{ cat tests/apply.out; echo "exit 0"; } > "$W/want"
+check apply /dev/null "$W/want" "calling what a field, an item or a call gives"
+
 load leave
 { cat tests/leave.out; echo "exit 0"; } > "$W/want"
 check leave /dev/null "$W/want" "return and fault as arms and branches of a value"
@@ -574,4 +578,11 @@ wait
   && echo "ok   concurrent writers all land" || { echo "FAIL concurrent writers"; fail=1; }
 
 rm -rf "$W"
+# The two large programs written against the language still load, with
+# their own tests passing.
+for big in quiver depot; do
+  out=$("$T" --db "$W/big_$big.db" put "eval/$big/built/$big.cdl" 2>&1)
+  echo "$out" | grep -q '^checked ' && ! echo "$out" | grep -q 'FAIL\|^error\|^syntax'; reg $? "the $big program loads and passes its tests"
+done
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

@@ -257,6 +257,11 @@ impl<'a> Pr<'a> {
                 if self.sugar && args.len() == 2 && n == "@map_get" {
                     return format!("{}[{}]", self.expr(&args[0], 7), self.expr(&args[1], 1));
                 }
+                // Calling what an expression gives.
+                if n.starts_with("@apply") {
+                    let rest: Vec<String> = args[1..].iter().map(|a| self.expr(a, 1)).collect();
+                    return format!("{}({})", self.expr(&args[0], 7), rest.join(", "));
+                }
                 let name = match n.strip_prefix('@') {
                     // Called through a local variable: not a definition's name.
                     None if matches!(callee, Callee::Local(_)) => n.clone(),

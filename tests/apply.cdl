@@ -1,0 +1,42 @@
+struct Rule { label: text, test: fn(int) -> bool }
+struct Kit { ops: map[text, fn(int, int) -> int], log: list[text] }
+
+fn adder(n: int) -> fn(int) -> int {
+  return |x| x + n
+}
+
+fn curry() -> fn(int) -> fn(int) -> int {
+  return |x| |y| x * y
+}
+
+fn kit() -> Kit {
+  return Kit { ops: {"add": |a, b| a + b, "mul": |a, b| a * b}, log: [] }
+}
+
+fn shout(t: text) {
+  print(upper(t))
+}
+
+fn run(k: Kit, name: text, a: int, b: int) -> option[int] {
+  if !has(k.ops, name) { return none }
+  return some(k.ops[name](a, b))
+}
+
+fn main() {
+  let rules = [Rule { label: "even", test: |n| n % 2 == 0 }, Rule { label: "big", test: |n| n > 10 }]
+  for r in rules {
+    print(r.label + ": " + join(map(filter([3, 12, 8, 15], |n| r.test(n)), |n| str(n)), ","))
+  }
+  print(adder(2)(40))
+  print(curry()(6)(7))
+  let k = kit()
+  print(value_or(run(k, "mul", 6, 7), -1) + value_or(run(k, "pow", 1, 1), -1))
+  let steps = [adder(1), adder(10), adder(100)]
+  print(steps[2](steps[0](0)))
+  let says: list[fn(text)] = [shout]
+  says[0]("done")
+  var total = 0
+  for i in 0..200000 { total += steps[i % 3](i) % 5 }
+  print(total)
+  print(rules[1].test(11) && !rules[0].test(11))
+}

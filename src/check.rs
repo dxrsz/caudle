@@ -192,10 +192,17 @@ pub const RT: &[(&str, usize)] = &[
     ("ctx_unlend", 1),
     ("closure", 4),
     ("call_value", 3),
+    ("apply0", 1),
+    ("apply1", 2),
+    ("apply2", 3),
+    ("apply3", 4),
+    ("apply4", 5),
+    ("apply5", 6),
+    ("apply6", 7),
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 16;
+pub const HIDDEN: usize = 23;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -2626,6 +2633,26 @@ impl<'a> Ck<'a> {
         // is written `@name`. The stored form always marks built-ins with `@`,
         // so adding a definition later cannot change what stored code means.
         let env = self.env;
+        // Calling what an expression gives: `table[key](x)`, `rule.test(x)`.
+        if name.starts_with("@apply") {
+            let hint = if matches!(args[0].kind, EK::Field(..)) { "; values have no methods: `x.f(y)` is written `f(x, y)` (`xs.len()` is `len(xs)`)" } else { "" };
+            self.expr(&mut args[0], None).map_err(|err| err + hint)?;
+            let Ty::Fn(params, ret) = args[0].ty.clone() else {
+                return e(line, format!("only a function can be called, and this is {}{hint}", args[0].ty));
+            };
+            if params.len() != args.len() - 1 {
+                return e(line, format!("this function takes {} argument(s), {} given", params.len(), args.len() - 1));
+            }
+            if params.len() > 6 || params.iter().any(|p| matches!(p, Ty::Mut(_))) {
+                return e(line, "a function that changes its argument, or takes more than 6, is called through a name: `let f = ...` then `f(...)`".into());
+            }
+            for (i, (a, t)) in args[1..].iter_mut().zip(&params).enumerate() {
+                self.want(a, t, &format!("argument {}", i + 1))?;
+            }
+            *name = format!("@apply{}", params.len());
+            *callee = Callee::Rt(rt_id(&name[1..]));
+            return Ok(*ret);
+        }
         let forced = name.starts_with('@');
         // A local holding a function is called like a function.
         if let Some((_, slot, Ty::Fn(params, ret), _)) = self.lookup(name).cloned() {

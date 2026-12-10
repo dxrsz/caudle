@@ -2229,6 +2229,15 @@ API int64_t tr_call(int64_t fw, int64_t *a, int64_t n) {
 /* The same, for a caller that passes its arguments' address as a word. */
 API int64_t tr_call_value(int64_t fw, int64_t a, int64_t n) { return tr_call(fw, (int64_t *)a, n); }
 
+/* Calling a function value that an expression gave. */
+API int64_t tr_apply0(int64_t f) { int64_t a[] = { 0 }; return tr_call(f, a, 0); }
+API int64_t tr_apply1(int64_t f, int64_t a0) { int64_t a[] = { a0 }; return tr_call(f, a, 1); }
+API int64_t tr_apply2(int64_t f, int64_t a0, int64_t a1) { int64_t a[] = { a0, a1 }; return tr_call(f, a, 2); }
+API int64_t tr_apply3(int64_t f, int64_t a0, int64_t a1, int64_t a2) { int64_t a[] = { a0, a1, a2 }; return tr_call(f, a, 3); }
+API int64_t tr_apply4(int64_t f, int64_t a0, int64_t a1, int64_t a2, int64_t a3) { int64_t a[] = { a0, a1, a2, a3 }; return tr_call(f, a, 4); }
+API int64_t tr_apply5(int64_t f, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4) { int64_t a[] = { a0, a1, a2, a3, a4 }; return tr_call(f, a, 5); }
+API int64_t tr_apply6(int64_t f, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5) { int64_t a[] = { a0, a1, a2, a3, a4, a5 }; return tr_call(f, a, 6); }
+
 /* A function value made where a function is written inside another. */
 API int64_t tr_closure(int64_t kind, int64_t target, int64_t extra, int64_t mask) {
   int64_t *b = (int64_t *)tr_alloc(2 + extra, (int64_t)((uint64_t)mask << 2));

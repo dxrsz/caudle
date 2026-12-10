@@ -609,7 +609,7 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
   fault stops the page's WebAssembly call with no recovery.
 - Functions are values: named ones, and ones written in place (`|x| x + n`),
   which copy in the variables they use and cannot change them. A function
-  held in a struct field or list must be put in a variable to call it. It is not yet a systems language; it shows the tooling shape
+  held in a struct field or list is called where it is (`ops[name](x)`). It is not yet a systems language; it shows the tooling shape
   around a small one.
 - Comments inside a body are kept, but a comment at the end of a line of code
   moves to the line above it, and comments inside a struct, an enum or a

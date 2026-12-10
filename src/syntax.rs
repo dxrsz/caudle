@@ -673,7 +673,7 @@ impl Parser {
             Tok::Ident(w) if w == "then" || w == "do" => "; a block starts with `{`",
             Tok::Ident(w) if w == "in" && want.contains("end of the statement") => "; there is no `in` operator: for a map use `has(m, key)`, for a text `find(t, part) >= 0`, for a list a loop",
             Tok::Ident(w) if w == "if" && want.contains("end of the statement") => "; a value chosen by a condition is written `if c { a } else { b }`",
-            Tok::Sym("(") if want.contains("end of the statement") || want == "`)`" || want == "`]`" || want == "`}`" || want == "`{`" => "; values have no methods: `x.f(y)` is written `f(x, y)` (`xs.len()` is `len(xs)`), and a function held in a field is called through a name: `let f = x.f` then `f(y)`",
+            Tok::Sym("(") if want.contains("end of the statement") || want == "`)`" || want == "`]`" || want == "`}`" || want == "`{`" => "; values have no methods: `x.f(y)` is written `f(x, y)` (`xs.len()` is `len(xs)`)",
             Tok::Sym(":") if want == "`{`" => "; a block is written `{ ... }`, not with `:`",
             _ => "",
         };
@@ -1370,6 +1370,19 @@ impl Parser {
                 let i = self.expr()?;
                 self.expect("]")?;
                 e = ex(EK::Index(Box::new(e), Box::new(i)), line);
+            } else if self.is_sym("(") && matches!(e.kind, EK::Field(..) | EK::Index(..) | EK::Call(..)) {
+                // Calling what a field, an item or a call gives: a function
+                // value. (Stored as a call of `@apply` on it.)
+                self.p += 1;
+                let mut args = vec![e];
+                while !self.is_sym(")") {
+                    args.push(self.expr()?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect(")")?;
+                e = ex(EK::Call("@apply".into(), args, Callee::Unresolved), line);
             } else {
                 return Ok(e);
             }

@@ -679,8 +679,11 @@ let hello = || "hi"                       // no parameters
   when it is made: only variables are copied in.
 - Its parameters and the variables it copies in can be at most 16 together
   (inside a function with type parameters, each of those counts as one).
-- A function value, however made, is called through a name:
-  `let f = rule.test` then `f(x)`.
+- A function value is called by writing arguments after it, wherever it
+  comes from: a variable (`f(x)`), a field (`rule.test(x)`), an item
+  (`ops[name](a, b)`), or a call (`adder(2)(40)`). One that changes its
+  argument (a `mut` parameter), or takes more than 6, is called through a
+  variable.
 
 ## Enums
 
