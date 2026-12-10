@@ -785,4 +785,7 @@ r4 'struct User { name: text, boss: option[int] }\nfn who(users: list[User], id:
 CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --mix 1 2>&1 | grep -q ' 0 never freed'; reg $? "? on an option leaks nothing when it leaves"
 printf 'fn f(users: list[User]) -> int {\n  let u = who(users, 0)?\n  return 1\n}\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'must itself return an option'; reg $? "? on an option needs a function that returns an option"
 
+r4 'fn scale(mut out: list[int], a: list[int], from: int, to: int) {\n  for i in range(from, to) { out[i] = a[i] + out[i] }\n}\nfn main() {\n  var out = [0, 0, 0, 0]\n  let kept = out\n  scale(out, [1, 2, 3, 4], 5, 5)\n  scale(out, [1, 2, 3, 4], 0, 4)\n  print(out[3] + kept[3])\n  scale(out, [1, 2, 3, 4], 2, 6)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" build -o "$W/lift2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lift2" > "$W/lift2.out" 2>&1; grep -q '^4$' "$W/lift2.out" && grep -q 'list index 4 is out of range (length 4)' "$W/lift2.out" && grep -q ' 1 values were copied' "$W/lift2.out"; reg $? "a counted loop over lists: one copy, none for an empty range, the fault at the first index outside"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

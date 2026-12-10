@@ -1308,3 +1308,11 @@ Three bugs elsewhere, all fixed:
   program does not make.
 - `const m: int = -0x10` was refused.
 - `caudle view` printed `--9223372036854775808` for `-0x8000000000000000`.
+
+After round eleven: a counted loop whose body indexes lifted lists by the
+counter itself is written twice. One test before the loop tells whether
+the whole range is inside every such list; if it is, the loop runs with
+no index tested, and a list the body is certain to write is made this
+code's own before the loop rather than tested at every store. Measured
+here, `out[i] = a[i] + b[i] * 3` over a million items, 500 times:
+0.27 s to 0.12 s (the same loop in C at -O2: 0.19 s).

@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-37";
+pub const VERSION: &str = "cgen-38";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -187,6 +187,10 @@ struct Gen<'a> {
     /// The lists whose length and items an enclosing loop reads into C
     /// locals once (see `Lifted`).
     hoisted: Vec<Lifted>,
+    /// While the body of a counted loop is written for the case that its
+    /// counter stays inside some lifted lists: the counter's slot, and each
+    /// such list with whether it is already this code's own.
+    fast: Vec<(usize, Vec<(Path, bool)>)>,
 }
 
 fn params(n: usize, name: &str) -> String {
@@ -314,6 +318,64 @@ struct Lifted {
     len: String,
     items: String,
     own: String,
+    /// The list as the loop writes it.
+    whole: Expr,
+}
+
+/// Calls `f` on every expression in a block, however deep, and `g` on
+/// every statement.
+fn walk(body: &[Stmt], f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Stmt)) {
+    fn expr(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Stmt)) {
+        f(e);
+        if let EK::Match(s) = &e.kind {
+            walk(std::slice::from_ref(s), f, g);
+        }
+        for k in kids(e) {
+            expr(k, f, g);
+        }
+    }
+    for s in body {
+        g(s);
+        match &s.kind {
+            SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => expr(e, f, g),
+            SK::Assign(a, b) => {
+                expr(a, f, g);
+                expr(b, f, g);
+            }
+            SK::If(c, a, b) => {
+                expr(c, f, g);
+                walk(a, f, g);
+                walk(b, f, g);
+            }
+            SK::While(c, b) => {
+                expr(c, f, g);
+                walk(b, f, g);
+            }
+            SK::For { lo, hi, body, .. } => {
+                expr(lo, f, g);
+                expr(hi, f, g);
+                walk(body, f, g);
+            }
+            SK::ForEach { list, body, .. } => {
+                expr(list, f, g);
+                walk(body, f, g);
+            }
+            SK::Match { subject, arms, els, .. } => {
+                expr(subject, f, g);
+                for arm in arms {
+                    walk(&arm.body, f, g);
+                }
+                if let Some(b) = els {
+                    walk(b, f, g);
+                }
+            }
+            SK::With { value, body, .. } => {
+                expr(value, f, g);
+                walk(body, f, g);
+            }
+            SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
+        }
+    }
 }
 
 /// A local, or a field of one (of a field of one...): the local's slot and
@@ -1005,6 +1067,7 @@ impl<'a> Gen<'a> {
                     scopes: Vec::new(),
                     loop_scopes: Vec::new(),
                     hoisted: Vec::new(),
+                    fast: Vec::new(),
                     lam: Some(name.clone()),
                     lambdas: String::new(),
                 };
@@ -1310,7 +1373,12 @@ impl<'a> Gen<'a> {
             }
             EK::Index(l, i) if self.lifted(l).is_some() => {
                 let (_, len, items, _) = self.lifted(l).unwrap();
+                let within = self.inside(l, i).is_some();
                 let i = self.expr(i);
+                if within {
+                    let t = self.temp(&format!("{items}[{i}]"));
+                    return Val { c: t, r: self.wrepr(&e.ty), owned: false };
+                }
                 let i = self.temp(&i);
                 let t = self.temp(&format!("((uint64_t){i} >= (uint64_t){len} ? (tr_range({i}, {len}), 0) : {items}[{i}])"));
                 Val { c: t, r: self.wrepr(&e.ty), owned: false }
@@ -1547,11 +1615,124 @@ impl<'a> Gen<'a> {
             }
             self.tmp += 1;
             let k = self.tmp;
-            let h = Lifted { path, list: format!("hl{k}"), len: format!("hn{k}"), items: format!("hd{k}"), own: format!("ho{k}") };
+            let h = Lifted { path, list: format!("hl{k}"), len: format!("hn{k}"), items: format!("hd{k}"), own: format!("ho{k}"), whole: l.clone() };
             self.line(&format!("int64_t {} = {}; int64_t {} = ((tr_list *){})->len; int64_t *{} = ((tr_list *){})->d; int {} = 0;", h.list, now.c, h.len, h.list, h.items, h.list, h.own));
             self.line(&format!("(void){};", h.own));
             self.hoisted.push(h);
         }
+    }
+
+    /// For a counted loop whose body has no loop in it and never changes
+    /// the counter: the lifted lists the body indexes by the counter
+    /// itself. Where the whole range is inside all of them, which one test
+    /// before the loop tells, no index in the loop need be tested. With
+    /// each list: whether the body is certain to write to it the first time
+    /// round, so that it can be made this code's own before the loop.
+    fn quick(&self, slot: usize, body: &[Stmt]) -> Vec<(Path, bool)> {
+        if !self.release || self.hoisted.is_empty() || self.shaky[slot] {
+            return Vec::new();
+        }
+        let mut changed = vec![false; self.slots.len()];
+        assigned(body, &mut changed);
+        let (mut loops, early) = (false, std::cell::Cell::new(false));
+        let mut by: Vec<Path> = Vec::new();
+        let counter = |i: &Expr| matches!(&unheld(i).kind, EK::Local(_, at) if *at == slot);
+        walk(
+            body,
+            &mut |e| match &e.kind {
+                EK::Index(l, i) if counter(i) => by.extend(path_of(l)),
+                EK::Try(_) | EK::Leave(_) => early.set(true),
+                _ => {}
+            },
+            &mut |s| match &s.kind {
+                SK::While(..) | SK::For { .. } | SK::ForEach { .. } => loops = true,
+                SK::Break | SK::Continue | SK::Return(_) => early.set(true),
+                _ => {}
+            },
+        );
+        if changed[slot] || loops {
+            return Vec::new();
+        }
+        let mut out: Vec<(Path, bool)> = Vec::new();
+        for h in &self.hoisted {
+            if by.contains(&h.path) && !out.iter().any(|o| o.0 == h.path) {
+                let first = !early.get() && body.iter().any(|s| matches!(&s.kind, SK::Assign(Expr { kind: EK::Index(l, _), .. }, _) if path_of(l).as_ref() == Some(&h.path)));
+                out.push((h.path.clone(), first));
+            }
+        }
+        out
+    }
+
+    /// Writes a counted loop: once, or (see `quick`) once for a range
+    /// inside the lists it indexes and once for any other.
+    fn count(&mut self, s: &Stmt, slot: usize, lo: &str, hi: &str, step: i64, body: &[Stmt], own_counter: bool) {
+        let quick = if step == 1 { self.quick(slot, body) } else { Vec::new() };
+        if quick.is_empty() {
+            return self.count_once(s, slot, lo, hi, step, body, own_counter);
+        }
+        let mut inside = format!("{lo} >= 0");
+        for (p, _) in &quick {
+            let h = self.hoisted.iter().find(|h| h.path == *p).unwrap();
+            inside.push_str(&format!(" && {hi} <= {}", h.len));
+        }
+        self.line(&format!("if ({inside}) {{"));
+        self.ind += 1;
+        for (p, first) in &quick {
+            if *first {
+                let h = self.hoisted.iter().find(|h| h.path == *p).unwrap();
+                let (list, len, items, own, whole) = (h.list.clone(), h.len.clone(), h.items.clone(), h.own.clone(), h.whole.clone());
+                let at = self.place(&whole, &mut Vec::new().into_iter());
+                self.line(&format!("if ({lo} < {hi} && !{own}) {{ {list} = tr_own((int64_t){at}); {len} = ((tr_list *){list})->len; {items} = ((tr_list *){list})->d; {own} = 1; }}"));
+            }
+        }
+        self.fast.push((slot, quick));
+        self.count_once(s, slot, lo, hi, step, body, own_counter);
+        self.fast.pop();
+        self.ind -= 1;
+        self.line("} else {");
+        self.ind += 1;
+        self.count_once(s, slot, lo, hi, step, body, own_counter);
+        self.ind -= 1;
+        self.line("}");
+    }
+
+    fn count_once(&mut self, s: &Stmt, slot: usize, lo: &str, hi: &str, step: i64, body: &[Stmt], own_counter: bool) {
+        if own_counter {
+            // `for i in a..b`: the variable is the counter.
+            self.line(&format!("for (v{slot} = {lo}; v{slot} < {hi}; v{slot}++) {{"));
+            self.block(body);
+            self.line("}");
+            return;
+        }
+        if step == 1 {
+            self.line(&format!("for (; {lo} < {hi}; {lo}++) {{"));
+        } else {
+            self.line(&format!("for (; {lo} {} {hi}; {lo} = (int64_t)((uint64_t){lo} + (uint64_t)INT64_C({step}))) {{", if step > 0 { "<" } else { ">" }));
+        }
+        self.scopes.push(Vec::new());
+        self.ind += 1;
+        if !self.release {
+            self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
+        }
+        self.line(&format!("v{slot} = {lo};"));
+        for st in body {
+            self.stmt(st);
+        }
+        self.end_scope();
+        self.ind -= 1;
+        self.line("}");
+    }
+
+    /// Whether an index into a lifted list is the counter of the loop being
+    /// written for a range inside that list; and if so, whether the list is
+    /// already this code's own.
+    fn inside(&self, l: &Expr, i: &Expr) -> Option<bool> {
+        let (slot, lists) = self.fast.last()?;
+        if !matches!(&unheld(i).kind, EK::Local(_, at) if at == slot) {
+            return None;
+        }
+        let p = path_of(l)?;
+        lists.iter().find(|x| x.0 == p).map(|x| x.1)
     }
 
     /// The lifted list an expression names, if it is one.
@@ -1600,14 +1781,19 @@ impl<'a> Gen<'a> {
                 // it goes.
                 EK::Index(l, i) if self.lifted(l).is_some() => {
                     let (list, len, items, own) = self.lifted(l).unwrap();
+                    let within = self.inside(l, i);
                     let i = self.expr(i);
                     let i = self.temp(&i);
                     let v = self.word(value);
                     let at = self.place(l, &mut Vec::new().into_iter());
                     // (The first write makes the list this code's own, as
                     // every write otherwise would.)
-                    self.line(&format!("if (!{own}) {{ {list} = tr_own((int64_t){at}); {len} = ((tr_list *){list})->len; {items} = ((tr_list *){list})->d; {own} = 1; }}"));
-                    self.line(&format!("if ((uint64_t){i} >= (uint64_t){len}) tr_range({i}, {len});"));
+                    if within != Some(true) {
+                        self.line(&format!("if (!{own}) {{ {list} = tr_own((int64_t){at}); {len} = ((tr_list *){list})->len; {items} = ((tr_list *){list})->d; {own} = 1; }}"));
+                    }
+                    if within.is_none() {
+                        self.line(&format!("if ((uint64_t){i} >= (uint64_t){len}) tr_range({i}, {len});"));
+                    }
                     self.line(&format!("{items}[{i}] = {};", v.c));
                     self.done(&v);
                 }
@@ -1687,11 +1873,10 @@ impl<'a> Gen<'a> {
                 self.line("{");
                 self.ind += 1;
                 let lo = self.expr(lo);
+                let lo = self.temp(&lo);
                 let hi = self.expr(hi);
                 let hi = self.temp(&hi);
-                self.line(&format!("for (v{slot} = {lo}; v{slot} < {hi}; v{slot}++) {{"));
-                self.block(body);
-                self.line("}");
+                self.count(s, *slot, &lo, &hi, 1, body, true);
                 self.ind -= 1;
                 self.line("}");
             }
@@ -1718,23 +1903,7 @@ impl<'a> Gen<'a> {
                 let lo = self.temp(&lo);
                 let hi = self.expr(&args[1]);
                 let hi = self.temp(&hi);
-                if step == 1 {
-                    self.line(&format!("for (; {lo} < {hi}; {lo}++) {{"));
-                } else {
-                    self.line(&format!("for (; {lo} {} {hi}; {lo} = (int64_t)((uint64_t){lo} + (uint64_t)INT64_C({step}))) {{", if step > 0 { "<" } else { ">" }));
-                }
-                self.scopes.push(Vec::new());
-                self.ind += 1;
-                if !self.release {
-                    self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
-                }
-                self.line(&format!("v{slot} = {lo};"));
-                for st in body {
-                    self.stmt(st);
-                }
-                self.end_scope();
-                self.ind -= 1;
-                self.line("}");
+                self.count(s, *slot, &lo, &hi, step, body, false);
                 self.ind -= 1;
                 self.line("}");
             }
@@ -1935,7 +2104,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), lam: None, lambdas: String::new() };
+    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new() };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
@@ -2007,7 +2176,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), lam: None, lambdas: String::new() };
+        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new() };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}{}", db.defs[id].item.name, g.lambdas, g.out));

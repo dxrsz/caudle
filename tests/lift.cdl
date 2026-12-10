@@ -78,6 +78,7 @@ fn main() {
   }
   print(str(total(rows[0]) + total(rows[1])) + " " + str(total(rows2[0]) + total(rows2[1])))
   print(fields())
+  ranges()
 }
 
 struct Img { w: int, px: list[int], tag: text }
@@ -114,4 +115,35 @@ fn fields() -> int {
     d.px[i] = d.w
   }
   return t + d.px[2] * 7 + d2.px[2] + d2.w
+}
+
+fn scale(mut out: list[int], a: list[int], k: int, from: int, to: int) {
+  for i in range(from, to) { out[i] = a[i] * k + out[i] }
+}
+
+fn maybe(mut out: list[int], a: list[int], to: int) {
+  for i in 0..to {
+    if a[i] > 2 { out[i] = a[i] }
+  }
+}
+
+// Ranges inside the lists, empty ones, and lists shared before the loop.
+fn ranges() {
+  var a = [1, 2, 3, 4]
+  var out = [0, 0, 0, 0]
+  let kept = out
+  scale(out, a, 2, 0, 4)
+  scale(out, a, 3, 1, 3)
+  scale(out, a, 5, 3, 3)
+  print(str(out[0]) + " " + str(out[1]) + " " + str(out[2]) + " " + str(out[3]) + " " + str(kept[1]))
+  var z = [9, 9]
+  let z2 = z
+  scale(z, a, 1, 2, 2)
+  maybe(z, a, 2)
+  var y = [0, 0, 0, 0]
+  let y2 = y
+  maybe(y, a, 4)
+  var x = [1, 1]
+  scale(x, x, 7, 0, 2)
+  print(str(len(z2)) + " " + str(y[3]) + str(y2[3]) + " " + str(x[1]))
 }
