@@ -925,13 +925,14 @@ impl<'a> Machine<'a> {
                 }
                 // `for i in range(a, b)` with the library's `range` counts,
                 // as compiled code does.
-                SK::ForEach { slot, list: Expr { kind: EK::Call(name, args, _), .. }, body, .. } if name == "std::range" && args.len() == 2 => {
+                SK::ForEach { slot, list: Expr { kind: EK::Call(name, args, _), .. }, body, .. } if crate::check::counted(name, args).is_some() => {
+                    let step = crate::check::counted(name, args).unwrap();
                     let lo = self.eval(&args[0], f);
                     stop!(self);
                     let hi = self.eval(&args[1], f);
                     stop!(self);
                     let mut i = lo;
-                    while i < hi {
+                    while if step > 0 { i < hi } else { i > hi } {
                         unsafe { *self.at = tag + s.line as i64 };
                         f[*slot] = i;
                         match self.exec(body, f, tag) {
@@ -939,7 +940,7 @@ impl<'a> Machine<'a> {
                             Flow::Ret(v) => return Flow::Ret(v),
                             _ => {}
                         }
-                        i += 1;
+                        i = i.wrapping_add(step);
                     }
                 }
                 SK::ForEach { slot, list, body, .. } => {

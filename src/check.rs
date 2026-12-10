@@ -222,6 +222,25 @@ pub const SUGAR: &[&str] =
     &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order", "int", "float", "big", "to_int", "ok", "err", "contains", "index_of", "sum", "values", "sorted"];
 // `sort_by` is in RT so that `is_builtin` knows it; the checker handles it specially.
 
+/// `for i in range(a, b)` and `for i in range_step(a, b, 2)` with the
+/// library's functions count, and make no list: the step, where the loop
+/// is one of these. (A step that is not a number written there, or is 0,
+/// goes the ordinary way: the library makes the list, or faults.)
+pub fn counted(name: &str, args: &[Expr]) -> Option<i64> {
+    match (name, args) {
+        ("std::range", [_, _]) => Some(1),
+        ("std::range_step", [_, _, step]) => match &step.kind {
+            EK::Int(n) if *n != 0 => Some(*n),
+            EK::Neg(v) => match &v.kind {
+                EK::Int(n) if *n > 0 => Some(-*n),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The expressions directly inside an expression, in the order written.
 pub fn kids(e: &Expr) -> Vec<&Expr> {
     match &e.kind {

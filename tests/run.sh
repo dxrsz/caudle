@@ -774,4 +774,7 @@ printf 'const bad: list[int] = [1, 2 + 3]\n' | "$T" --db "$W/r4.db" put 2>&1 | g
 r4 '// ---- helpers ----\n\n// Doubles.\n// Really.\nfn dbl(x: int) -> int { return x * 2 }\n\nfn main() { print(dbl(2)) }\n' > "$W/apart.txt"
 grep -q 'the comment on line 1 is set apart' "$W/apart.txt" && [ "$("$T" --db "$W/r4.db" show dbl | head -3 | tr '\n' ' ')" = "// Doubles. // Really. fn dbl(x: int) -> int { " ] && both "4 "; reg $? "a comment set apart by a blank line is no definition's documentation"
 
+r4 'fn main() {\n  var t = 0\n  for i in range_step(0, 10, 3) { t = t * 10 + i }\n  for i in range_step(5, 0, -2) { t = t * 10 + i }\n  for i in range_step(0, 4, -1) { t = -1 }\n  let st = 4\n  for i in range_step(0, 9, st) { t = t * 10 + i }\n  var xs = [1, 2, 3]\n  let ys = xs\n  swap(xs, 0, 2)\n  print(str(t) + " " + str(sum(range_step(10, 0, -4))) + " " + str(xs[0] * 10 + ys[0]))\n}\n' > /dev/null
+both "369531048 18 31 "; reg $? "range_step counts up and down, with a written or a worked-out step; swap"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

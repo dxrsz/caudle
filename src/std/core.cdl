@@ -172,6 +172,27 @@ fn range(from: int, to: int) -> list[int] {
   return out
 }
 
+// From `from` towards `to` (not included) in steps of `step`, which may be
+// negative: `range_step(0, 10, 3)` is [0, 3, 6, 9]; `range_step(5, 0, -2)`
+// is [5, 3, 1].
+fn range_step(from: int, to: int, step: int) -> list[int] {
+  if step == 0 { fault("range_step: the step cannot be 0") }
+  var out: list[int] = []
+  var i = from
+  while (step > 0 && i < to) || (step < 0 && i > to) {
+    push(out, i)
+    i += step
+  }
+  return out
+}
+
+// Exchanges two items of a list, where it is.
+fn swap[T](mut xs: list[T], i: int, j: int) {
+  let t = xs[i]
+  xs[i] = xs[j]
+  xs[j] = t
+}
+
 // The items in the opposite order, as a new list.
 fn reversed[T](xs: list[T]) -> list[T] {
   var out = xs

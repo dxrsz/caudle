@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-36";
+pub const VERSION: &str = "cgen-37";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -463,7 +463,7 @@ impl Uses {
                 self.bind(*slot);
                 // (`for i in range(a, b)` is counted, and makes no list.)
                 match &list.kind {
-                    EK::Call(name, args, _) if name == "std::range" && args.len() == 2 => {
+                    EK::Call(name, args, _) if counted(name, args).is_some() => {
                         ex(self, &args[0]);
                         ex(self, &args[1]);
                     }
@@ -1710,14 +1710,19 @@ impl<'a> Gen<'a> {
             SK::Match { subject, arms, els, mutable } => self.matching(subject, arms, els.as_deref(), None, *mutable),
             // `for i in range(a, b)` with the library's `range`: the
             // numbers are counted, not made into a list first.
-            SK::ForEach { slot, list: Expr { kind: EK::Call(name, args, _), .. }, body, .. } if name == "std::range" && args.len() == 2 => {
+            SK::ForEach { slot, list: Expr { kind: EK::Call(name, args, _), .. }, body, .. } if counted(name, args).is_some() => {
+                let step = counted(name, args).unwrap();
                 self.line("{");
                 self.ind += 1;
                 let lo = self.expr(&args[0]);
                 let lo = self.temp(&lo);
                 let hi = self.expr(&args[1]);
                 let hi = self.temp(&hi);
-                self.line(&format!("for (; {lo} < {hi}; {lo}++) {{"));
+                if step == 1 {
+                    self.line(&format!("for (; {lo} < {hi}; {lo}++) {{"));
+                } else {
+                    self.line(&format!("for (; {lo} {} {hi}; {lo} = (int64_t)((uint64_t){lo} + (uint64_t)INT64_C({step}))) {{", if step > 0 { "<" } else { ">" }));
+                }
                 self.scopes.push(Vec::new());
                 self.ind += 1;
                 if !self.release {

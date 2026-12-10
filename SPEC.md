@@ -1084,6 +1084,8 @@ written in place (`|x| ...`).
 | `sorted_by(xs, before)` | A sorted copy, by your own rule (`before(a, b)`: a comes first). Stable. |
 | `zip(a, b)`, `enumerate(xs)` | Pairs `(a[i], b[i])`; pairs `(i, xs[i])`. |
 | `range(from, to)` | The ints from `from` up to, not including, `to`. |
+| `range_step(from, to, step)` | The same in steps of `step`, which may be negative: `range_step(0, 10, 3)` is `[0, 3, 6, 9]`, `range_step(5, 0, -2)` is `[5, 3, 1]`. Fault if `step` is 0. `for i in range_step(a, b, 2)` with the step written as a number counts, and makes no list. |
+| `swap(xs, i, j)` | Exchanges two items of a list, where it is. |
 | `group_by(xs, key)`, `count_by(xs, key)` | A map from `key(x)` (text) to the items, or to how many. |
 | `partition(xs, f)` | `(those f holds for, the rest)`. |
 | `entries(m)` | A text-keyed map as a list of `(key, value)`. |
