@@ -924,6 +924,9 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
             "--in" | "--name" => {
                 let v = rest.get(i + 1).ok_or(USAGE)?.clone();
                 if rest[i] == "--in" {
+                    if rest[..i].iter().any(|r| r == "--in") {
+                        return Err("`--in` is given twice; one scope at a time (run the command once for each)".into());
+                    }
                     scope = v.trim_end_matches("::").to_string()
                 } else {
                     name = Some(v)
@@ -1064,6 +1067,7 @@ fn find(db: &mut Db, rest: &[String]) -> R<()> {
     while i < rest.len() {
         let value = rest.get(i + 1).ok_or(USAGE)?.clone();
         match rest[i].as_str() {
+            "--in" if rest[..i].iter().any(|r| r == "--in") => return Err("`--in` is given twice; one scope at a time (run the command once for each)".into()),
             "--in" => scope = value.trim_end_matches("::").to_string(),
             "--name" => name = Some(value),
             "--sig" => sig = Some(value),

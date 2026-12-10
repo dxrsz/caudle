@@ -1251,3 +1251,37 @@ round-ten toolkit's base64 encoding 546 to 934 MB/s, decoding 641 to 742,
 compressing 67 to 75; its SHA-256 did not move (281 MB/s), so its distance
 from C is the 32-bit arithmetic done in 64-bit ints, not the bounds
 checks the agent suspected.
+
+## Round eleven (builder): image processing and numerics
+
+Filters, resize, rotation, labelling with union-find, matrix multiply, LU,
+and an FFT with a frequency-domain blur, with 47 tests. Every output was
+byte-identical between pure Python and Caudle, floats included, and every
+way of running agreed; nothing leaked; no wrong result or crash. As the
+agent measured on a 4000 by 3000 image (whole process, with file reading
+and writing):
+
+| task | pure Python | Caudle first | Caudle optimised | C -O2 |
+|---|---:|---:|---:|---:|
+| Gaussian, 13 taps | 130.6 s | 0.58 s | 0.42 s | 0.36 s |
+| median 3x3 (sorting network) | | | 0.22 s | 0.14 s |
+| matrix multiply, 1024 | 71.7 s | 1.56 s | 0.131 s | 0.124 s |
+| LU and solve, 1024 | 38.4 s | 0.057 s | 0.056 s | 0.055 s |
+| FFT, 2^20 points, both ways | 9.97 s | 0.074 s | about 0.1 s | 0.07 to 0.11 s |
+| FFT blur on 4096 square | 944 s | 6.96 s | 3.14 s | |
+
+So 150 to 600 times Python, and 1 to 1.6 times plain C. Where it loses:
+memory (a list of ints is 8 bytes a pixel channel: 345 to 1480 MB against
+C's 36 to 345), and, before this round's fix, writing to a list held in a
+struct field in a loop, which read the field and tested it for sharing on
+every store (5.4 times a local list, in the agent's measurement, and the
+whole of the first matrix multiply's distance from C). Lists in struct
+fields are now lifted out of loops as locals are: a loop of such writes
+measured here went from 0.12 s to 0.05 s.
+
+Its two bugs, both fixed: `--in` given twice used only the last; wrong
+arguments to `eprint`, `write_file` and `exit` gave no signature.
+
+Asked for and not there: a byte or 32-bit float buffer; a step in ranges;
+swap or tuple assignment; a float's bits as an int; `add-param` that stops
+at a function which should make the value; threads.

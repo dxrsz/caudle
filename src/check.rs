@@ -3305,6 +3305,13 @@ fn usage(name: &str) -> &'static str {
         "abs" => "abs(int | float | big)",
         "input" => "input() -> list[text]",
         "fault" => "fault(text)",
+        "eprint" => "eprint(text)",
+        "exit" => "exit(int)",
+        "write_file" | "append_file" => "(path text, contents text) -> result[int]",
+        "read_file" => "read_file(path text) -> result[text]",
+        "file_exists" => "file_exists(path text) -> bool",
+        "bytes" => "bytes(text) -> list[int]",
+        "from_bytes" => "from_bytes(list[int]) -> text",
         _ => "a stored-form built-in; see SPEC.md",
     }
 }
