@@ -13,8 +13,9 @@ fail=0
 modes() {
   name=$1; in=$2
   db="$W/$name.db"
-  for mode in interp native mix0 mix1 release; do
+  for mode in interp native mix0 mix1 release fast; do
     case $mode in
+      fast)    env -u CAUDLE_RC_CHECK "$db/fast" < "$in" > "$W/$name.$mode.out" 2>&1 ;;
       interp)  "$T" --db "$db" run --interp --no-warm < "$in" > "$W/$name.$mode.out" 2>&1 ;;
       native)  "$T" --db "$db" run --no-warm < "$in" > "$W/$name.$mode.out" 2>&1 ;;
       mix0)    "$T" --db "$db" run --mix 0 < "$in" > "$W/$name.$mode.out" 2>&1 ;;
@@ -31,7 +32,7 @@ modes() {
 # check NAME STDIN_FILE EXPECTED_FILE LABEL
 check() {
   modes "$1" "$2"
-  for mode in interp native mix0 mix1 release; do
+  for mode in interp native mix0 mix1 release fast; do
     if ! cmp -s "$W/$1.$mode.out" "$3"; then
       echo "FAIL $4 [$mode]"; diff "$W/$1.$mode.out" "$3" | head -5; fail=1
     fi
@@ -42,7 +43,10 @@ check() {
 load() {
   "$T" --db "$W/$1.db" put "tests/$1.cdl" > /dev/null || { echo "FAIL put $1"; exit 1; }
   "$T" --db "$W/$1.db" warm > /dev/null || exit 1
-  "$T" --db "$W/$1.db" build -o "$W/$1.db/prog" > /dev/null || exit 1
+  CAUDLE_RC_CHECK=1 "$T" --db "$W/$1.db" build -o "$W/$1.db/prog" > /dev/null || exit 1
+  # (And as it is built when nothing is asked for: without the checks of
+  # each use against a freed block.)
+  "$T" --db "$W/$1.db" build -o "$W/$1.db/fast" > /dev/null || exit 1
 }
 
 load semantics
@@ -355,21 +359,21 @@ t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 # A number read before a later operand changes its variable, in compiled code too.
 ND="$W/num.db"; nt() { "$T" --db "$ND" "$@"; }
 printf 'fn chg(mut n: int) -> int {\n  n = n + 100\n  return n\n}\nfn first(a: int, b: int) -> int {\n  return a\n}\nfn both(mut m: int) -> int {\n  return m + chg(m)\n}\nfn main() {\n  var n = 1\n  print(first(n, chg(n)))\n  print(n + chg(n))\n  let t = (n, chg(n))\n  print(t.0)\n  print(both(n))\n  let xs = [[], [1]]\n  print(len(xs + []))\n  print(0x8000000000000000 == -9223372036854775807 - 1)\n  print(min([parse_float("1.5"), 0.5]))\n}\n' | nt put > /dev/null
-nt build -o "$W/nump" > /dev/null 2>&1; nt warm > /dev/null 2>&1
+CAUDLE_RC_CHECK=1 nt build -o "$W/nump" > /dev/null 2>&1; nt warm > /dev/null 2>&1
 a=$(nt run --interp --no-warm 2>&1 | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/nump" 2>&1 | tr '\n' ' '); c=$(nt run 2>&1 | tr '\n' ' ')
 [ "$a" = "$b" ] && [ "$a" = "$c" ] && [ "$a" = '1 302 201 702 2 true 0.5 ' ] && nt show --all | "$T" --db "$W/num2.db" put > /dev/null 2>&1; reg $? "a number is read before a later operand changes it; [] among list items; the smallest int"
 
 # Tuples named in a `for`, and numbers parsed without faulting.
 PD="$W/pair.db"; pt() { "$T" --db "$PD" "$@"; }
 printf 'fn total(ts: list[text]) -> result[int] {\n  var n = 0\n  for (i, t) in enumerate(ts) {\n    n += try_int(t)? * (i + 1)\n  }\n  return ok(n)\n}\nfn main() {\n  for (k, v) in entries({"a": 1, "b": 2}) { print(k + str(v)) }\n  for (_, v) in zip([1, 2], ["x", "y"]) { print(v) }\n  match total(["1", "2", "3"]) { ok(n) { print(n) } err(e) { print(e) } }\n  match total(["1", "2x"]) { ok(n) { print(n) } err(e) { print(e) } }\n  match try_float("2.5e1") { ok(x) { print(x) } err(e) { print(e) } }\n}\n' | pt put > /dev/null
-pt build -o "$W/pairp" > /dev/null 2>&1
+CAUDLE_RC_CHECK=1 pt build -o "$W/pairp" > /dev/null 2>&1
 a=$(pt run --interp --no-warm 2>&1 | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/pairp" 2>&1 | tr '\n' ' ')
 [ "$a" = "$b" ] && [ "$a" = 'a1 b2 x y 14 not a whole number: "2x" 25.0 ' ] && pt show total | grep -q 'for (i, t) in enumerate(ts)' && pt show --all | "$T" --db "$W/pair2.db" put > /dev/null 2>&1; reg $? "for (a, b) in a list of tuples; try_int and try_float"
 
 # A context reached through a `mut` parameter cannot also be used by name in that call.
 LD="$W/lend.db"; lt() { "$T" --db "$LD" "$@"; }
 printf 'context mut ls: list[list[int]] = []\ncontext fl: float = -2.5\nfn g(mut v: list[int]) {\n  ls = []\n  push(v, 1)\n}\nfn add(mut v: list[int], n: int) {\n  push(v, n)\n}\nfn main() {\n  print(fl)\n  with ls = [[2]] {\n    add(ls[0], 7)\n    print(len(ls[0]))\n    g(ls[0])\n  }\n}\n' | lt put > /dev/null
-lt build -o "$W/lendp" > /dev/null 2>&1
+CAUDLE_RC_CHECK=1 lt build -o "$W/lendp" > /dev/null 2>&1
 a=$(lt run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/lendp" 2>&1 | tr '\n' ' ')
 [ "$a" = "$b" ] && echo "$a" | grep -q '^-2.5 2 fault: a context was used by its name while a call was changing it'; reg $? "a context lent to a mut parameter cannot be used by name meanwhile; a negative float default"
 
@@ -698,7 +702,7 @@ r4 'fn same[T](a: T, b: T) -> bool { return a == b }\nfn main() {\n  let xs = [s
 out=$(r4 'test a { expect [chr(200), chr(0), chr(127)] == [] }\ntest b { expect (1e300 * 10.0, -1e-7) == (0.0, 0.0) }\ntest c { exit(3) }\nfn main() { }\n')
 printf '%s\n' "$out" | grep -q 'x00", "\\x7f"' && printf '%s\n' "$out" | grep -q '(1e+301, -1e-07)' && printf '%s\n' "$out" | grep -q 'called `exit(3)`'; reg $? "a failed expect writes escapes and floats as a program does; exit(3) is named"
 r4 'fn main() {\n  let xs = [str(1), "b"]\n  print(join(xs, ","))\n  exit(0)\n}\n' > /dev/null
-"$T" --db "$W/r4.db" build -o "$W/r4.db/p" > /dev/null && ! CAUDLE_RC_STATS=1 "$W/r4.db/p" 2>&1 | grep -q 'never freed'; reg $? "exit does not count what is live as leaked"
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/r4.db/p" > /dev/null && ! CAUDLE_RC_STATS=1 "$W/r4.db/p" 2>&1 | grep -q 'never freed'; reg $? "exit does not count what is live as leaked"
 
 # Round six.
 both() { [ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | tr '\n' ' ')" = "$1" ] && rm -rf "$W/r6.db" "$W/r7.db" && "$T" --db "$W/r4.db" show --all | "$T" --db "$W/r6.db" put > /dev/null && [ "$("$T" --db "$W/r6.db" run --interp --no-warm 2>&1 | tr '\n' ' ')" = "$1" ] && "$T" --db "$W/r4.db" show --all --stored | "$T" --db "$W/r7.db" put > /dev/null && [ "$("$T" --db "$W/r7.db" run --interp --no-warm 2>&1 | tr '\n' ' ')" = "$1" ]; }
@@ -741,13 +745,13 @@ r4 'fn main() {\n  var xs: list[list[int]] = []\n  var row = [0]\n  for i in ran
 r4 'fn f() -> list[list[int]] {\n  var xs: list[list[int]] = []\n  var row = [1]\n  push(xs, row)\n  push(row, 1)\n  return xs\n}\n' | grep -q 'is stored here'; reg $? "the stored-then-changed note is still given in a straight line"
 r4 'const a: int = 1\nfn main() {\n  let n = 1\n  if true {\n    let a = 5\n    print(a)\n  }\n  match n {\n    a { print(1) }\n    else { print(3) }\n  }\n}\n' | grep -q 'which hides it'; reg $? "an arm that a variable keeps from being a constant: the message says so"
 r4 'struct B { x: float, y: float, n: int }\nfn main() {\n  var bs = [B { x: 1.0, y: 2.0, n: 0 }, B { x: 3.0, y: 4.0, n: 0 }]\n  let keep = bs\n  for j in 0..2 {\n    bs[j].x = bs[j].x + 1.5\n    bs[j].y = bs[j].y * bs[j].x\n    bs[j].n = j + 7\n  }\n  var b = bs[0]\n  b.x = 9.0\n  if b.x > 1.0 { b.y = 1.0 }\n  b.n = 3\n  print(str(bs[0].x) + " " + str(bs[1].y) + " " + str(bs[1].n) + " " + str(keep[1].y) + " " + str(b.y) + " " + str(b.n) + " " + str(bs[0].n))\n}\n' > /dev/null
-"$T" --db "$W/r4.db" build -o "$W/r4p" > /dev/null && [ "$(CAUDLE_RC_CHECK=1 "$W/r4p")" = "2.5 18.0 8 4.0 1.0 3 7" ] && both "2.5 18.0 8 4.0 1.0 3 7 "; reg $? "adjacent field writes sharing one ownership check"
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/r4p" > /dev/null && [ "$(CAUDLE_RC_CHECK=1 "$W/r4p")" = "2.5 18.0 8 4.0 1.0 3 7" ] && both "2.5 18.0 8 4.0 1.0 3 7 "; reg $? "adjacent field writes sharing one ownership check"
 
 r4 'fn main() {\n  let n = 0.0 / 0.0\n  var xs = [1, 2, 3]\n  let ys = xs\n  clear(xs)\n  print(str(min(n, 1.0)) + " " + str(min(1.0, n)) + " " + str(max(n, 1.0)) + " " + str(max(2.0, 1.0)) + " " + str(len(xs)) + str(len(ys)))\n}\n' > /dev/null
 both "nan nan nan 2.0 03 "; reg $? "min and max with nan give nan; clear empties a list where it is"
 
 r4 'struct P { a: int, b: int }\nfn bump(mut i: int) -> int {\n  i += 1\n  return 1\n}\nfn main() {\n  var xs = [P { a: 0, b: 0 }, P { a: 0, b: 0 }]\n  var i = 0\n  xs[i].a = bump(i)\n  xs[i].b = 7\n  print(str(xs[0].a) + str(xs[0].b) + str(xs[1].a) + str(xs[1].b))\n}\n' > /dev/null
-want="$("$T" --db "$W/r4.db" run --interp --no-warm)"; "$T" --db "$W/r4.db" build -o "$W/r4p" > /dev/null && [ "$("$W/r4p")" = "$want" ] && "$T" --db "$W/r4.db" warm > /dev/null 2>&1 && [ "$("$T" --db "$W/r4.db" run)" = "$want" ]; reg $? "a field write after one whose value changed the index goes to the new item"
+want="$("$T" --db "$W/r4.db" run --interp --no-warm)"; CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/r4p" > /dev/null && [ "$("$W/r4p")" = "$want" ] && "$T" --db "$W/r4.db" warm > /dev/null 2>&1 && [ "$("$T" --db "$W/r4.db" run)" = "$want" ]; reg $? "a field write after one whose value changed the index goes to the new item"
 
 # Round eight.
 r4 'fn g(ps: list[int]) -> result[list[int]] {\n  return reduce(ps, ok([]), |acc: result[list[int]], t: int| ok(acc? + [t]))\n}\nfn main() {\n  print(len(ok_or(g([1, 2, 3]), [])))\n}\n' > /dev/null
@@ -817,7 +821,7 @@ CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --mix 1 2>&1 | grep
 printf 'fn f(users: list[User]) -> int {\n  let u = who(users, 0)?\n  return 1\n}\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'must itself return an option'; reg $? "? on an option needs a function that returns an option"
 
 r4 'fn scale(mut out: list[int], a: list[int], from: int, to: int) {\n  for i in range(from, to) { out[i] = a[i] + out[i] }\n}\nfn main() {\n  var out = [0, 0, 0, 0]\n  let kept = out\n  scale(out, [1, 2, 3, 4], 5, 5)\n  scale(out, [1, 2, 3, 4], 0, 4)\n  print(out[3] + kept[3])\n  scale(out, [1, 2, 3, 4], 2, 6)\n}\n' > /dev/null
-"$T" --db "$W/r4.db" build -o "$W/lift2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lift2" > "$W/lift2.out" 2>&1; grep -q '^4$' "$W/lift2.out" && grep -q 'list index 4 is out of range (length 4)' "$W/lift2.out" && grep -q ' 1 values were copied' "$W/lift2.out"; reg $? "a counted loop over lists: one copy, none for an empty range, the fault at the first index outside"
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/lift2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lift2" > "$W/lift2.out" 2>&1; grep -q '^4$' "$W/lift2.out" && grep -q 'list index 4 is out of range (length 4)' "$W/lift2.out" && grep -q ' 1 values were copied' "$W/lift2.out"; reg $? "a counted loop over lists: one copy, none for an empty range, the fault at the first index outside"
 
 r4 'fn a::f(x: int) -> int {\n  match x & 3 {\n    0 { return 10 }\n    1 { return 11 }\n    else { return x << 1 >> 1 }\n  }\n}\nfn main() {\n  let big = 0x7fffffffffffffff\n  let small = -big - 1\n  var n = 0\n  for i in range_step(big - 3, big, 5) { n += 1 }\n  for i in range_step(big - 20, big, 7) { n += 10 }\n  for i in range_step(small + 3, small, -5) { n += 100 }\n  for i in range_step(small + 20, small, -7) { n += 1000 }\n  let st = 7\n  print(n + len(range_step(big - 20, big, st)) * 10000 + len(range_step(small + 20, small, -st)) * 100000)\n  var m = 3\n  m <<= 4\n  m >>= 1\n  print(m + a::f(4) + a::f(5) + a::f(7))\n  print(sum(range_step(0, 10, 3)) + sum(range_step(5, 0, -2)))\n}\n' > /dev/null
 both "333131 52 27 "; reg $? "range_step ends at the int limits; bit operators in a match subject; <<= and >>="
@@ -833,7 +837,7 @@ both "41 " && CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --mix 1 2>&1 | grep -q 
 r4 'fn oi(x: int) -> option[int] {\n  if x == 0 { return none }\n  return some(x)\n}\nfn g(c: bool, o: option[int]) -> option[int] {\n  let a = (if c { o } else { none })?\n  let e = (match oi(a) { some(v) { oi(v - 1) } none { none } })?\n  let none = 5\n  let z = oi(e - 1)?\n  return some(a + e + z + none)\n}\nfn main() {\n  print(value_or(g(true, some(9)), -1))\n  print(value_or(g(true, some(2)), -1))\n  print(value_or(g(false, some(9)), -1))\n}\n' > /dev/null
 both "29 -1 -1 "; reg $? "? on an option: a variable named none does not stand in for it; a match or if before it keeps its brackets"
 r4 'struct Box { items: list[int] }\nfn main() {\n  var a = [1, 2, 3, 4, 5]\n  let h = a\n  var bx = Box { items: [7, 4, 9] }\n  let hb = bx\n  for i in 2..0 { bx.items[i] = 1 }\n  var t = 0\n  for i in 0..3 {\n    let f = |q: int| q * 2\n    t += f(a[i])\n  }\n  print(t + hb.items[0] + bx.items[0])\n  for i in 0..4 {\n    if i == 0 { fault("early") }\n    a[i] = 9\n  }\n  print(h[0])\n}\n' > /dev/null
-"$T" --db "$W/r4.db" build -o "$W/lift3" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lift3" > "$W/lift3.out" 2>&1; grep -q '^26$' "$W/lift3.out" && grep -q 'fault: early' "$W/lift3.out" && grep -q ' 0 values were copied' "$W/lift3.out"; reg $? "a counted loop: a function written in place builds; no copy for an empty range or before a fault"
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/lift3" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lift3" > "$W/lift3.out" 2>&1; grep -q '^26$' "$W/lift3.out" && grep -q 'fault: early' "$W/lift3.out" && grep -q ' 0 values were copied' "$W/lift3.out"; reg $? "a counted loop: a function written in place builds; no copy for an empty range or before a fault"
 
 r4 'fn main() {\n  var xs = ["a", "b", "c", "d"]\n  let held = xs\n  truncate(xs, 2)\n  push(xs, "z")\n  var ns = [1, 2, 3]\n  clear(ns)\n  push(ns, 9)\n  print(join(xs, "") + join(held, "") + str(len(ns)) + str(ns[0]))\n}\n' > /dev/null
 both "abzabcd19 "; reg $? "truncate and clear keep a list's first items where it is, and leave what else holds it alone"
@@ -841,10 +845,10 @@ r4 'fn main() {\n  print(1)\n  exit(3)\n}\n' > /dev/null
 CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q 'not counted: the program ended by `exit`'; reg $? "a program ended by exit says its blocks were not counted"
 
 r4 'struct P { x: int, y: int }\nfn main() {\n  var ps = [P { x: 1, y: 2 }]\n  let held = ps\n  for i in 0..3 {\n    ps[i].y = 7\n    print(ps[i].y + held[0].y)\n  }\n}\n' > /dev/null
-"$T" --db "$W/r4.db" build -o "$W/wide2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/wide2" > "$W/wide2.out" 2>&1; grep -q '^9$' "$W/wide2.out" && grep -q 'list index 1 is out of range (length 1)' "$W/wide2.out" && grep -q ' 1 values were copied' "$W/wide2.out"; reg $? "a list of structs of numbers: one copy when shared, the fault at the first index outside"
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/wide2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/wide2" > "$W/wide2.out" 2>&1; grep -q '^9$' "$W/wide2.out" && grep -q 'list index 1 is out of range (length 1)' "$W/wide2.out" && grep -q ' 1 values were copied' "$W/wide2.out"; reg $? "a list of structs of numbers: one copy when shared, the fault at the first index outside"
 
 r4 'enum Bag { Items(xs: list[int]), Empty }\nfn add(mut b: Bag, x: int) {\n  match mut b {\n    Items(xs) { push(xs, x) }\n    Empty {}\n  }\n}\nfn main() {\n  var b = Bag.Items([])\n  for i in 0..50 { add(b, i) }\n  match b {\n    Items(xs) { print(len(xs)) }\n    Empty {}\n  }\n}\n' > /dev/null
-"$T" --db "$W/r4.db" build -o "$W/lent" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lent" > "$W/lent.out" 2>&1; grep -q '^50$' "$W/lent.out" && grep -q ' 0 values were copied' "$W/lent.out"; reg $? "an enum variable changed through a mut parameter is not copied in a built program"
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/lent" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lent" > "$W/lent.out" 2>&1; grep -q '^50$' "$W/lent.out" && grep -q ' 0 values were copied' "$W/lent.out"; reg $? "an enum variable changed through a mut parameter is not copied in a built program"
 r4 'fn main() {\n  let a = -9223372036854775808\n  print(str(a) + " " + str(5 - 9223372036854775808) + " " + str(a - 1))\n}\n' > /dev/null
 both "-9223372036854775808 -9223372036854775803 9223372036854775807 "; reg $? "the smallest int can be written"
 
@@ -865,7 +869,7 @@ both 'name,qty // kept   "pear",2 { \ }|one line here    two """ + "x"! '; reg $
 r4 'fn main() {\n  let t = """\n    one\n  two\n    """\n}\n' | grep -q 'line 4: a line of this text starts left of its closing'; reg $? "a line of a text block left of its closing line"
 
 r4 'fn inc(x: int) -> int { return x + 1 }\nfn dbl(x: int) -> int { return x * 2 }\nfn none0() -> int { return 7 }\nfn callit(mut f: fn(int) -> int, mut g: fn() -> int) {\n  print(f(5) + g())\n  f = dbl\n  print(f(5))\n}\nfn main() {\n  var fi = inc\n  var z = none0\n  callit(fi, z)\n  print(fi(1))\n}\n' > /dev/null
-"$T" --db "$W/r4.db" warm > /dev/null 2>&1; [ "$("$T" --db "$W/r4.db" run 2>&1 | tr '\n' ' ')" = "13 10 2 " ] && "$T" --db "$W/r4.db" build -o "$W/mutf" > /dev/null 2>&1 && [ "$("$W/mutf" | tr '\n' ' ')" = "13 10 2 " ] && both "13 10 2 "; reg $? "a function held in a mut parameter is called, and changed for the caller, in compiled code"
+"$T" --db "$W/r4.db" warm > /dev/null 2>&1; [ "$("$T" --db "$W/r4.db" run 2>&1 | tr '\n' ' ')" = "13 10 2 " ] && CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/mutf" > /dev/null 2>&1 && [ "$("$W/mutf" | tr '\n' ' ')" = "13 10 2 " ] && both "13 10 2 "; reg $? "a function held in a mut parameter is called, and changed for the caller, in compiled code"
 
 r4 'struct B { at: int, size: text }\nfn s::fill(n: int) -> list[B] {\n  var out: list[B] = []\n  for i in 0..n {\n    push(out, B { at: i, size: "2" })\n  }\n  return out\n}\nfn main() { print(len(s::fill(50000))) }\n' > /dev/null
 "$T" --db "$W/r4.db" run --no-warm --lines > "$W/lines.out" 2> "$W/lines.err"; grep -q '^50000$' "$W/lines.out" && grep -q 'blocks made (500[0-9][0-9] in all)' "$W/lines.err" && grep -q ' 500[0-9][0-9]  s::fill, line 4: push(out, B { at: i, size: "2" })' "$W/lines.err" && grep -q '^  time:' "$W/lines.err"; reg $? "run --lines: the line that makes the blocks, named as show prints it"
@@ -873,10 +877,10 @@ r4 'fn s::h(x: int) -> int { return x }\nfn s::g(xs: list[int]) -> int { return 
 "$T" --db "$W/r4.db" run --no-warm 2>&1 | grep -q 'at s::g, line 2 of `caudle show s::g`: return h(xs\[3\])'; reg $? "a fault's line is printed with the names show uses"
 
 r4 'struct P { x: int, y: int }\nfn main() {\n  var xs: list[int] = [1]\n  reserve(xs, 1000)\n  let held = xs\n  for i in 0..1000 { push(xs, i) }\n  var ps: list[P] = []\n  reserve(ps, 500)\n  for i in 0..600 { push(ps, P { x: i, y: 1 }) }\n  var ts: list[text] = []\n  reserve(ts, 0)\n  push(ts, "a")\n  print(str(len(xs)) + " " + str(len(held)) + " " + str(ps[599].x) + ts[0])\n}\n' > /dev/null
-"$T" --db "$W/r4.db" build -o "$W/resv" > /dev/null 2>&1; [ "$("$W/resv" 2>&1 | tr '\n' ' ')" = "1001 1 599a " ] && both "1001 1 599a "; reg $? "reserve makes room and changes nothing else, built and interpreted"
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/resv" > /dev/null 2>&1; [ "$("$W/resv" 2>&1 | tr '\n' ' ')" = "1001 1 599a " ] && both "1001 1 599a "; reg $? "reserve makes room and changes nothing else, built and interpreted"
 
 r4 'fn main() { print(1 + 2) }\n' > /dev/null
-"$T" --db "$W/r4.db" build -o "$W/noblk" > /dev/null 2>&1; CAUDLE_RC_STATS=1 "$W/noblk" 2>&1 | grep -q '^\[rc\] 0 blocks made, 0 never freed'; reg $? "a built program that makes no block says so"
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/noblk" > /dev/null 2>&1; CAUDLE_RC_STATS=1 "$W/noblk" 2>&1 | grep -q '^\[rc\] 0 blocks made, 0 never freed'; reg $? "a built program that makes no block says so"
 
 r4 'enum Tree[T] { Leaf, Node(left: Tree[T], value: T, right: Tree[T]) }\nfn main() {\n  let t: Tree[text] = Tree.Node(Tree.Leaf, "a", Tree.Leaf)\n  match t {\n    Leaf { print("leaf") }\n    Node(_, v, _) { print(v) }\n  }\n}\n' > /dev/null
 "$T" --db "$W/r4.db" show --all > "$W/ge.show"; "$T" --db "$W/r4.db" show --all --stored > "$W/ge.stored"; rm -rf "$W/ge2.db" "$W/ge3.db"; "$T" --db "$W/ge2.db" put "$W/ge.show" > /dev/null 2>&1 && "$T" --db "$W/ge3.db" put "$W/ge.stored" > /dev/null 2>&1 && "$T" --db "$W/ge2.db" show --all | cmp -s - "$W/ge.show" && "$T" --db "$W/ge3.db" show --all | cmp -s - "$W/ge.show" && grep -q '^enum Tree\[T\] {' "$W/ge.show" && both "a "; reg $? "an enum with a type parameter reads back from both forms"
@@ -907,11 +911,11 @@ r4 'enum L { End, Cons(v: int, rest: L) }\nfn build(n: int) -> L {\n  var l: L =
 r4 'enum Chain[T] { End, Link(first: T, rest: Chain[T]) }\nenum Pair[T] { Two(a: T, b: T), No }\nstruct Both[T] { a: option[T], b: option[T] }\nfn same[T](a: T, b: T) -> bool { return a == b }\nfn main() {\n  let l = [Chain.End, Chain.Link(1, Chain.End)]\n  let r = Pair.Two(some(Chain.End), some(Chain.Link(2.5, Chain.End)))\n  let s = Both { a: some(Chain.End), b: some(Chain.Link("x", Chain.End)) }\n  let i = if len(l) > 5 { Chain.End } else { Chain.Link(7, Chain.End) }\n  print(str(Chain.End == Chain.Link(2, Chain.End)) + " " + str(same(Chain.End, l[0])) + " " + str(r == Pair.No) + " " + str(s.a == s.b) + " " + str(i == l[0]))\n}\n' > /dev/null
 both "false true false false false "; reg $? "a variant with no fields takes its type from whichever neighbour says more, first or not"
 r4 'enum Nest[T] { Flat(v: T), Deep(inner: Nest[(T, T)]) }\nfn depth[T](n: Nest[T]) -> int {\n  match n {\n    Flat(v) { return 0 }\n    Deep(inner) { return 1 + depth(inner) }\n  }\n}\nfn main() {\n  let n: Nest[int] = Nest.Deep(Nest.Deep(Nest.Flat(((1, 2), (3, 4)))))\n  print(depth(n))\n}\n' > /dev/null
-both "2 " && "$T" --db "$W/r4.db" build -o "$W/nest" > /dev/null 2>&1 && [ "$("$W/nest")" = 2 ]; reg $? "a function whose types grow at each call of itself builds, and at once"
+both "2 " && CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/nest" > /dev/null 2>&1 && [ "$("$W/nest")" = 2 ]; reg $? "a function whose types grow at each call of itself builds, and at once"
 W2=$(mktemp -d); printf 'struct Slot[T] { label: text, held: option[T] }\nfn main() {\n  let s = Slot { label: "a", held: none }\n  print(s.label)\n}\n' | "$T" --db "$W2/d" put 2>&1 | grep -q 'let x: Slot\[int\] = Slot'; reg $? "a struct no field of which says its type parameter: the message shows the struct written with its type"
 
 r4 'struct P { x: int, y: float }\nenum Mv { Go(dx: int, dy: int), Turn(by: float), Stop }\nfn cnt[T](xs: list[T], v: T) -> int {\n  var n = 0\n  for x in xs { if x == v { n += 1 } }\n  return n\n}\nfn main() {\n  var ps: list[P] = []\n  var ms: list[Mv] = []\n  for i in 0..300 {\n    push(ps, P { x: i % 3, y: if i % 2 == 0 { 0.0 } else { -0.0 } })\n    push(ms, if i % 3 == 0 { Mv.Go(i % 2, 1) } else if i % 3 == 1 { Mv.Turn(0.5) } else { Mv.Stop })\n  }\n  print(str(cnt(ps, P { x: 1, y: 0.0 })) + " " + str(cnt(ms, Mv.Go(1, 1))) + " " + str(cnt(ms, Mv.Stop)) + " " + str(cnt([(1, 2), (1, 3), (1, 2)], (1, 2))) + " " + str(ps[0] == ps[6]) + " " + str(ps[0] == ps[3]))\n}\n' > /dev/null
-both "50 50 100 2 true false " && "$T" --db "$W/r4.db" build -o "$W/eqn" > /dev/null 2>&1 && [ "$("$W/eqn")" = "50 50 100 2 true false" ] && [ "$(CAUDLE_RC_STATS=1 "$W/eqn" 2>&1 >/dev/null | sed 's/\[rc\] \([0-9]*\) blocks.*/\1/')" -lt 60 ]; reg $? "== of values kept as numbers compares the numbers, in a function for any type too, and makes no blocks"
+both "50 50 100 2 true false " && CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/eqn" > /dev/null 2>&1 && [ "$("$W/eqn")" = "50 50 100 2 true false" ] && [ "$(CAUDLE_RC_STATS=1 "$W/eqn" 2>&1 >/dev/null | sed 's/\[rc\] \([0-9]*\) blocks.*/\1/')" -lt 60 ]; reg $? "== of values kept as numbers compares the numbers, in a function for any type too, and makes no blocks"
 
 r4 'enum Pr[A, B] { Both(a: A, b: B), Left(a: A), Neither }\nstruct Two[X, Y] { x: X, y: Y }\nfn id[T](x: T) -> T { return x }\nfn tw[X, Y](x: X, y: Y) -> Two[X, Y] { return Two { x: x, y: y } }\nfn first[T](xs: list[T], or: T) -> T { return if len(xs) > 0 { xs[0] } else { or } }\nfn give() -> list[text] { return id([]) }\nfn main() {\n  let a: list[int] = id([])\n  let o: option[float] = id(none)\n  var n: Two[Pr[int, int], Pr[int, text]] = tw(Pr.Both(1, 2), Pr.Left(5))\n  let k: Pr[int, text] = first([], Pr.Neither)\n  print(str(len(a)) + " " + str(o == none) + " " + str(n.y == Pr.Left(5)) + " " + str(k == Pr.Neither) + " " + str(len(give())))\n}\n' > /dev/null
 both "0 true true true 0 "; reg $? "what a call is wanted to give settles its type parameters where the arguments say nothing"
@@ -926,6 +930,6 @@ r4 'fn half(n: int) -> option[int] { return if n % 2 == 0 { some(n / 2) } else {
 "$T" --db "$W/r4.db" test 2>&1 | tr '\n' ' ' | grep -q '1 of them failing.*still failing odd: `?` on an option that is `none`' && "$T" --db "$W/r4.db" show odd | grep -q 'let x: int = half(3)?'; reg $? "in a test, ? on an option that is none fails the test, and is shown as ? again"
 
 r4 'fn pick(n: int) -> int {\n  if n > 0 {\n    return n * 2\n  }\n  print("bad")\n  exit(3)\n}\nfn name(n: int) -> text {\n  let t: text = if n == 1 { "one" } else { exit(4) }\n  return match n { 1 { t } else { exit(5) } }\n}\nfn main() {\n  print(name(1) + str(pick(2)))\n  print(pick(0))\n}\n' > /dev/null
-"$T" --db "$W/r4.db" run --interp --no-warm > "$W/o" 2>&1; a=$?; "$T" --db "$W/r4.db" build -o "$W/exi" > /dev/null 2>&1; "$W/exi" > "$W/o2" 2>&1; [ "$a $?" = "3 3" ] && [ "$(tr '\n' ' ' < "$W/o")" = "one4 bad " ] && cmp -s "$W/o" "$W/o2"; reg $? "exit ends a function that returns a value, and stands where a value is wanted"
+"$T" --db "$W/r4.db" run --interp --no-warm > "$W/o" 2>&1; a=$?; CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/exi" > /dev/null 2>&1; "$W/exi" > "$W/o2" 2>&1; [ "$a $?" = "3 3" ] && [ "$(tr '\n' ' ' < "$W/o")" = "one4 bad " ] && cmp -s "$W/o" "$W/o2"; reg $? "exit ends a function that returns a value, and stands where a value is wanted"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

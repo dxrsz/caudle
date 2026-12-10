@@ -1327,6 +1327,10 @@ need from it first.
 `CAUDLE_RC_STATS=1` prints, as the program ends, how many blocks of memory
 it made and how many were never freed (none, unless the tool has a bug);
 `CAUDLE_RC_CHECK=1` also faults at any use of a block after it was freed.
+A program made by `caudle build` has that check only if it was built with
+`CAUDLE_RC_CHECK=1` set as well (`CAUDLE_RC_CHECK=1 caudle build -o prog`,
+then `CAUDLE_RC_CHECK=1 ./prog`); built without, it runs some 10% faster
+and says so if it is asked to check.
 A program ended by `exit` or a fault frees nothing on its way out, so no
 count is given for it.
 

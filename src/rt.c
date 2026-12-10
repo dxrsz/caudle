@@ -208,7 +208,15 @@ typedef struct {
 #define TR_VALUES 2
 
 static size_t tr_made, tr_freed, tr_forevers;
-static int tr_mem_ready, tr_check;
+static int tr_mem_ready, tr_check_asked;
+/* The check of each use against a freed block: asked for by CAUDLE_RC_CHECK
+ * where the program runs; in a built program, only one that was built with
+ * it set, so that one built without pays nothing for the asking. */
+#if defined(TR_STATIC) && !defined(TR_CHECKED)
+#define tr_check 0
+#else
+#define tr_check tr_check_asked
+#endif
 
 static void tr_mem_report(void) {
   /* A program stopped by a fault frees nothing on its way out. */
@@ -227,7 +235,12 @@ static void tr_copy_report(void) {
 static void tr_mem_init(void) {
   tr_mem_ready = 1;
 #ifndef __wasm__
-  if (getenv("CAUDLE_RC_CHECK")) tr_check = 1;
+  if (getenv("CAUDLE_RC_CHECK")) {
+    tr_check_asked = 1;
+#if defined(TR_STATIC) && !defined(TR_CHECKED)
+    fprintf(stderr, "[rc] CAUDLE_RC_CHECK: this program was built without the checks; build it with CAUDLE_RC_CHECK=1 set to have them\n");
+#endif
+  }
   if (getenv("CAUDLE_RC_STATS")) atexit(tr_mem_report);
   if (getenv("CAUDLE_COPY_STATS")) atexit(tr_copy_report);
 #endif
@@ -813,6 +826,15 @@ HOT int64_t tr_push_own(int64_t lw, int64_t v) {
   TR_USE(lw);
   if (l->len == l->cap) tr_list_more(l);
   l->d[l->len++] = v;
+  return 0;
+}
+
+/* An item of a list of numbers written: nothing to count. */
+HOT int64_t tr_list_put(int64_t lw, int64_t i, int64_t v) {
+  tr_list *l = (tr_list *)lw;
+  TR_USE(lw);
+  if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
+  l->d[i] = v;
   return 0;
 }
 

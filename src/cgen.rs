@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-59";
+pub const VERSION: &str = "cgen-60";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2440,7 +2440,9 @@ impl<'a> Gen<'a> {
                     let v = self.word(value);
                     let v = self.hold(v, &value.ty);
                     let at = self.place(l, &mut keys.into_iter());
-                    self.line(&format!("tr_list_set(tr_own((int64_t){at}), {i}, {});", v.c));
+                    // (A list of numbers, in a built program: nothing to count.)
+                    let plain = self.release && matches!(&l.ty, Ty::List(t) if matches!(**t, Ty::Int | Ty::Float | Ty::Bool));
+                    self.line(&format!("{}(tr_own((int64_t){at}), {i}, {});", if plain { "tr_list_put" } else { "tr_list_set" }, v.c));
                     self.done(&v);
                 }
                 EK::Context(..) => {
@@ -2858,6 +2860,9 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
 
 fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize], only: Option<&BTreeSet<usize>>, visible: bool) -> String {
     let profile = if MARKS.load(std::sync::atomic::Ordering::Relaxed) { "#define TR_PROFILE\n" } else { "" };
+    // (A program built with CAUDLE_RC_CHECK set checks each use of a block
+    // against its having been freed, when run with it set.)
+    let profile = if std::env::var("CAUDLE_RC_CHECK").is_ok() { format!("#define TR_CHECKED\n{profile}") } else { profile.to_string() };
     let mut c = format!("#define TR_STATIC\n{profile}{}{runtime}\n", if rust.is_empty() && !visible { "" } else { "#define TR_EXTERN\n" });
     // A struct of N numbers held as the numbers, and one taken out of a
     // block this code owned.

@@ -1772,3 +1772,20 @@ measurable change on the regex tool, the order book, the simulator or the
 spreadsheet. With allocation counts, compiler flags and nested structs
 already ruled out, the remaining factor of two is the way to the data:
 several loads and a check for each `a.b[i].c`, where C keeps a pointer.
+
+The check of each use against a freed block was a test of a flag at every
+list access, retain and drop of a built program, whether or not anyone
+asked for it. It is now compiled in only when the program is built with
+`CAUDLE_RC_CHECK=1` set; and a write of an item of a list of numbers no
+longer asks the list whether its items are counted. Together (user time,
+before -> after): regex tool as first written 1.18 -> 1.00 s, tuned
+0.32 -> 0.27 s (C with the same algorithm changes: 0.18 s); spreadsheet
+0.97 -> 0.86 s; order book 0.25 -> 0.24 s; simulator unchanged. The test
+suite now compares a checked and an unchecked build of every program
+against the interpreter.
+
+A small case that shows what is left: a function with a `mut` struct
+parameter that reads and writes two of its lists and a counter, called 205
+million times, takes 0.44 s (0.57 s before the above) against 0.07 s for
+the same in C. Keeping the struct's address after the first write, by
+hand in the generated C, gives 14% more.
