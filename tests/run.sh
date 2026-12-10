@@ -897,4 +897,7 @@ r4 'struct W[T] { v: T }\nfn nest[T](x: T, n: int) -> int {\n  if n == 0 { retur
 both "40 "; reg $? "a function that calls itself with ever deeper types builds at once"
 printf 'fn main() {\n  let s = """abc\n}\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'starts a text of several lines and must end its line'; reg $? "a text block opened mid-line says how one is written"
 
+r4 'enum L { End, Cons(v: int, rest: L) }\nfn build(n: int) -> L {\n  var l: L = L.End\n  for i in 0..n { l = L.Cons(i, l) }\n  return l\n}\nfn find(l: L, x: int) -> bool {\n  match l {\n    End { return false }\n    Cons(v, rest) {\n      if v == x { return true }\n      return find(rest, x)\n    }\n  }\n}\nfn main() {\n  let l = build(200)\n  var m: map[int, int] = {}\n  var hits = 0\n  for i in 0..150000 {\n    m[i] = i\n    if find(l, -1) { hits += 1 }\n  }\n  print(hits + len(m))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" warm > /dev/null 2>&1; "$T" --db "$W/r4.db" run --lines 2>&1 | grep -A1 '^  time:' | tail -1 | grep -q ' find, line '; reg $? "run --lines puts the time on the lines that take it, not on one that touches new memory"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

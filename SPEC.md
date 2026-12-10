@@ -1288,8 +1288,8 @@ lines that made the most blocks of memory, each as `show` prints it:
 
 It runs the code as `run` does, compiled for development and slower than
 a built program, so read the shares, not the times. A line is charged for
-the built-ins it calls; time after a call on it returns is charged to the
-last line run in the function called, until the statement ends. A block
+the built-ins it calls, and a function's own lines for the time in it,
+not the line that called it. A block
 is made for each struct, enum value with fields, tuple, list, map and text
 built, and a line that makes one per item of a long loop is where to look
 first. (A built program makes fewer: none for a struct, a tuple or an

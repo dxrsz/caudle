@@ -1675,3 +1675,21 @@ bugs elsewhere, all fixed except as noted:
 Not changed: a type parameter is still not worked out from the result
 wanted (`let a: list[int] = id([])`); a comment on a `scope` line becomes
 the next definition's.
+
+Round nineteen (builder: a spreadsheet engine with a generic AVL tree,
+145 definitions). Generic enums and structs "checked and passed their
+tests on the first put"; all ways of running agreed; nothing leaked.
+Bench against C: first-written 4.00 s, tuned 1.27 s, C 0.42 s (3.0x).
+One bug, and a bad one for a new tool: the time half of `run --lines` was
+wrong. It used a profiling timer, whose signal macOS delivers only when
+the program next enters the kernel, so the samples piled up on whichever
+line touched new memory (a cheap map insert got 97% of a program that
+spends its time in a recursive search), and most samples of a program that
+touches none were lost. The builder found it by checking against `sample`.
+A thread now looks at the position every millisecond instead, and the
+position is written so that the C compiler cannot move the writes out of a
+loop. The same program now shows 97% in the search; the simulator's profile
+changed too (the heap's sift-down, not its `push`). The blocks half was
+right throughout and is what the builder tuned by. Wishes not acted on yet:
+`ok(...)`/`some(...)` of a float makes a block; `else name` in a `match`;
+`clear` for maps; names of generic instances in a profiler (`tn_f246i0`).

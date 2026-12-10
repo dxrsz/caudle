@@ -92,25 +92,29 @@ static void tr_die(const char *msg) {
 #include <signal.h>
 #include <unistd.h>
 #ifdef TR_LINES
-#include <sys/time.h>
-static void tr_line_tick(int sig) {
-  (void)sig;
-  tr_line_hit(tr_line_ticks, tr_at);
+#include <pthread.h>
+/* A thread of its own looks, every millisecond, at where the program is.
+ * (A timer's signal would do, but it arrives only when the program next
+ * enters the kernel, which charges the lines that touch new memory.) */
+static pthread_t tr_line_thread;
+static volatile int tr_line_stop;
+static void *tr_line_watch(void *arg) {
+  (void)arg;
+  while (!tr_line_stop) {
+    usleep(1000);
+    tr_line_hit(tr_line_ticks, *(volatile int64_t *)&tr_at);
+  }
+  return 0;
 }
 API void tr_lines_start(void) {
-  struct sigaction sa;
-  memset(&sa, 0, sizeof sa);
-  sa.sa_handler = tr_line_tick;
-  sa.sa_flags = SA_RESTART;
-  sigaction(SIGPROF, &sa, 0);
-  struct itimerval every = { { 0, 1000 }, { 0, 1000 } };
   tr_lines = 1;
-  setitimer(ITIMER_PROF, &every, 0);
+  tr_line_stop = 0;
+  pthread_create(&tr_line_thread, 0, tr_line_watch, 0);
 }
-/* Stops the timer and hands over each line's counts. */
+/* Stops looking and hands over each line's counts. */
 API void tr_lines_dump(void (*f)(int64_t at, int64_t blocks, int64_t ticks)) {
-  struct itimerval none = { { 0, 0 }, { 0, 0 } };
-  setitimer(ITIMER_PROF, &none, 0);
+  tr_line_stop = 1;
+  pthread_join(tr_line_thread, 0);
   tr_lines = 0;
   for (int i = 0; i < TR_LINE_SLOTS; i++) {
     if (!tr_line_blocks[i].at) continue;

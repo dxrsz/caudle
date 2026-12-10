@@ -289,7 +289,7 @@ fn report_lines(dir: &std::path::Path, names: &[String]) {
             }
         }
     };
-    eprintln!("[lines] where the program was, {ticks} times looked at 1 ms apart (a line is charged for the built-ins it calls, and for what runs after a call on it returns to the caller's line until that statement ends):");
+    eprintln!("[lines] where the program was, {ticks} times looked at 1 ms apart (a line is charged for the built-ins it calls):");
     show("  time:".into(), &|c| c.2, ticks);
     show(format!("  blocks made ({blocks} in all):"), &|c| c.1, blocks);
 }
