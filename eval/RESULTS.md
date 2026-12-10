@@ -1507,9 +1507,10 @@ times over for different types). `struct Entry[K, V] { key: K, value: V }`;
 a type names it with its types (`Entry[text, int]`), and a value is
 written as before, its types worked out from the fields or from the type
 wanted there. The same in the interpreter, both kinds of build and the
-read-backs; `add-field`, `rm-field` and `mv` work on them unchanged. Not
-yet: enums with type parameters, and holding an all-number one
-(`Pair[int, int]`) without a block.
+read-backs; `add-field`, `rm-field` and `mv` work on them unchanged. One
+whose fields are all numbers for the types given (`Span[int]`) is held
+as the numbers, like any struct of numbers. Not yet: enums with type
+parameters.
 
 Comments in the middle of things are kept. A comment among a call's
 arguments or a list's items over several lines, after an operator that

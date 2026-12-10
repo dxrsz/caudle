@@ -74,5 +74,43 @@ fn main() {
   push(m["a"].second, "w")
   m["a"].first += 10
   let t = (Pair { first: true, second: 'c' }, 3)
-  print(str(m["a"].first) + join(m["a"].second, "") + str(t.0.first) + str(t.0.second))
+  print(str(m["a"].first) + join(m["a"].second, "") + str(t.0.first) + str(t.0.second) + str(spans()))
+}
+
+struct Span[T] { lo: T, hi: T }
+struct Cell[T] { value: T, live: bool }
+
+fn wider[T](a: Span[T], b: Span[T], first: bool) -> Span[T] {
+  if first { return a }
+  return b
+}
+
+fn flip[T](mut s: Span[T]) { s = Span { lo: s.hi, hi: s.lo } }
+
+fn lows[T](xs: list[Span[T]]) -> list[T] {
+  var out: list[T] = []
+  for x in xs { push(out, x.lo) }
+  return out
+}
+
+fn spans() -> bool {
+  var a = Span { lo: 1, hi: 9 }
+  let b = a
+  a.hi = 4
+  flip(a)
+  var xs = [a, b, Span { lo: 2, hi: 3 }]
+  xs[1].lo = 7
+  flip(xs[2])
+  push(xs, wider(a, b, false))
+  let f = Span { lo: 0.5, hi: 1.5 }
+  var cells: list[Cell[float]] = []
+  for i in 0..3 { push(cells, Cell { value: float(i) * f.hi, live: i != 1 }) }
+  cells[0].live = false
+  var t = 0.0
+  for c in cells {
+    if c.live { t = t + c.value }
+  }
+  let ts = [Span { lo: "a", hi: "b" }]
+  let boxed = Cell { value: a, live: true }
+  return (lows(xs) == [4, 7, 3, 1]) && (a == Span { lo: 4, hi: 1 }) && (b.hi == 9 && xs[3] == b && xs[1].hi == 9) && (t == 3.0 && len(cells) == 3) && (lows(ts) == ["a"] && boxed.value.lo == 4)
 }

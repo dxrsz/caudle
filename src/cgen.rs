@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-48";
+pub const VERSION: &str = "cgen-49";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -326,9 +326,18 @@ fn nums(db: &Db, t: &Ty) -> Option<usize> {
     if !WIDE.with(|w| w.get()) {
         return None;
     }
-    let Ty::Struct(n) = t else { return None };
+    // (One with type parameters: by what its fields are for these types.)
+    let (n, of): (&String, &[Ty]) = match t {
+        Ty::Struct(n) => (n, &[]),
+        Ty::Of(n, of) => (n, of),
+        _ => return None,
+    };
     let ItemKind::Struct(fields) = &db.get(n).ok()?.item.kind else { return None };
-    (!fields.is_empty() && fields.len() <= 16 && fields.iter().all(|f| matches!(f.ty, Ty::Int | Ty::Float | Ty::Bool))).then_some(fields.len())
+    let number = |t: &Ty| match t {
+        Ty::Var(_, i) => matches!(of.get(*i), Some(Ty::Int | Ty::Float | Ty::Bool)),
+        t => matches!(t, Ty::Int | Ty::Float | Ty::Bool),
+    };
+    (!fields.is_empty() && fields.len() <= 16 && fields.iter().all(|f| number(&f.ty))).then_some(fields.len())
 }
 
 /// For a list of such structs, which holds their fields: how many fields.
