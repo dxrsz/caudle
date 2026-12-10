@@ -731,4 +731,7 @@ r4 'struct S { a: int, b: int }\nfn mk() -> S {\n  return S { a: 1, b: 2 }\n}\n/
 r4 'fn main() {\n  for v in [0.1, 100.0, 1e15, 1e16, 1e-5, 1e-6, 123456.789, 0.30000000000000004, 5e-324, 1234567890123456.0, 1e22, -2.5] { print(v) }\n}\n' > /dev/null
 both "0.1 100.0 1000000000000000.0 1e+16 0.00001 1e-06 123456.789 0.30000000000000004 5e-324 1234567890123456.0 1e+22 -2.5 "; reg $? "floats print as the shortest text that reads back"
 
+r4 'fn main() {\n  let xs = [5.0, 1.0, 9.0, 3.0, 7.0, 2.0]\n  let ps = percentiles(xs, [0.0, 50.0, 95.0, 100.0])\n  print(ps[0] == percentile(xs, 0.0) && ps[1] == percentile(xs, 50.0) && ps[2] == percentile(xs, 95.0) && ps[3] == percentile(xs, 100.0))\n}\n' > /dev/null
+both "true "; reg $? "percentiles gives what percentile gives for each"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

@@ -1097,6 +1097,7 @@ function cannot):
 | `int_entries(m)` | Like `entries`, for a map with int keys. |
 | `sum_by_float(xs, f)` | Like `sum_by`, where `f` gives a float. |
 | `mean(xs)`, `median(xs)`, `percentile(xs, p)` | Of a `list[float]`; `p` from 0 to 100. Fault on an empty list. |
+| `percentiles(xs, ps)` | `percentile(xs, p)` for each `p` in `ps`, sorting once: use it for several of the same list. |
 | `values(m)` | A map's values, in the order its keys were added. |
 | `sin cos tan exp ln log10 ceil` (one float), `atan2(y, x)` | As named. |
 

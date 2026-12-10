@@ -332,6 +332,24 @@ fn percentile(xs: list[float], p: float) -> float {
   return s[low] + (s[low + 1] - s[low]) * part
 }
 
+// `percentile(xs, p)` for each `p` of `ps`, sorting the numbers once; faults on an empty list.
+fn percentiles(xs: list[float], ps: list[float]) -> list[float] {
+  if len(xs) == 0 { fault("percentiles: the list is empty") }
+  let s = sorted(xs)
+  var out: list[float] = []
+  for p in ps {
+    if p < 0.0 || p > 100.0 { fault("percentiles: each p must be from 0 to 100") }
+    let at = p / 100.0 * float(len(s) - 1)
+    let low = int(floor(at))
+    if low + 1 >= len(s) {
+      push(out, s[len(s) - 1])
+    } else {
+      push(out, s[low] + (s[low + 1] - s[low]) * (at - float(low)))
+    }
+  }
+  return out
+}
+
 // The middle number (the average of the two middle ones when there are an even number); faults on an empty list.
 fn median(xs: list[float]) -> float {
   if len(xs) == 0 { fault("median: the list is empty") }
