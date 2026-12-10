@@ -1721,3 +1721,10 @@ a release build of a recursion that never ends loops for ever where the
 interpreter faults (the C compiler makes a loop of it; the spec now says
 so); a type parameter is not worked out through a generic call from a
 written type; `struct S { me: S }` is accepted.
+
+After round twenty: `==` of two values kept as numbers compares the numbers
+(the generic `cnt[T]` of the hunter's example made 207 blocks, now 7). The
+other half of that finding, a block for each number struct handed to a
+function value, was measured and left: 90 million such calls over a list of
+a million structs take 0.22 s in both representations, and the new one
+peaks at 35 MB against 59 MB. More blocks counted, none of it time.

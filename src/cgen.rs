@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-57";
+pub const VERSION: &str = "cgen-58";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1508,6 +1508,16 @@ impl<'a> Gen<'a> {
                 self.done(&k);
                 self.done(&m);
                 v
+            }
+            // `==` of two values kept as their numbers: the numbers compared,
+            // as the runtime compares the blocks they would be.
+            EK::Call(_, args, Callee::Rt(i)) if matches!(RT[*i].0, "eq" | "eq_any") && matches!(self.repr(&args[0].ty), Repr::St(_)) && self.repr(&args[0].ty) == self.repr(&args[1].ty) => {
+                let a = self.numbered(&args[0]);
+                let a = self.temp_as(self.repr(&args[0].ty), &a);
+                let b = self.numbered(&args[1]);
+                let b = self.temp_as(self.repr(&args[1].ty), &b);
+                let t = self.temp(&format!("memcmp({a}.f, {b}.f, sizeof {a}.f) == 0"));
+                plain(t)
             }
             // A struct written out and pushed onto a list that holds its
             // items' fields: each field goes straight to its place.
