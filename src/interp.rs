@@ -290,7 +290,7 @@ impl<'a> Machine<'a> {
     /// What a function value is: its kind and its target (see `tr_call`).
     #[inline]
     fn target(&self, v: i64) -> (i64, i64) {
-        unsafe { (*(v as *const i64), *(v as *const i64).add(1)) }
+        unsafe { (*(v as *const i64) & 255, *(v as *const i64).add(1)) }
     }
 
     /// Calls a function value.

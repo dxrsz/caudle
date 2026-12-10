@@ -2195,7 +2195,9 @@ static int64_t tr_call_ptr(void *f, int64_t *a, int64_t n) {
  *   kind 2: a function written inside one that is being interpreted; the
  *           host knows it by `target`. */
 API int64_t tr_call(int64_t fw, int64_t *a, int64_t n) {
-  int64_t *b = (int64_t *)fw, kind = b[0], id = b[1], extra = (int64_t)TR_H(b)->words - 2;
+  /* (The first word is the kind, and above its low byte how many values
+   * were copied in: code that calls reads both at once.) */
+  int64_t *b = (int64_t *)fw, kind = b[0] & 255, id = b[1], extra = b[0] >> 8;
   int64_t all[32];
   if (kind != 0) {
     if (n + extra > 16) tr_die("a function value was called with more than 16 values in all");
@@ -2224,7 +2226,7 @@ API int64_t tr_call_value(int64_t fw, int64_t a, int64_t n) { return tr_call(fw,
 /* A function value made where a function is written inside another. */
 API int64_t tr_closure(int64_t kind, int64_t target, int64_t extra, int64_t mask) {
   int64_t *b = (int64_t *)tr_alloc(2 + extra, (int64_t)((uint64_t)mask << 2));
-  b[0] = kind;
+  b[0] = kind | (extra << 8);
   b[1] = target;
   return (int64_t)b;
 }

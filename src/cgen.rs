@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-21";
+pub const VERSION: &str = "cgen-22";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -940,6 +940,8 @@ impl<'a> Gen<'a> {
                 }
                 let codes: Vec<&str> = a.iter().map(|v| v.c.as_str()).collect();
                 let call = match callee {
+                    // (Few arguments: the usual shapes are called in line.)
+                    Callee::Local(slot) if (1..=3).contains(&a.len()) => format!("tr_call{}(v{slot}, {})", a.len(), codes.join(", ")),
                     Callee::Local(slot) => {
                         let list = if a.is_empty() { "0".to_string() } else { codes.join(", ") };
                         format!("tr_call(v{slot}, (int64_t[]){{ {list} }}, {})", a.len())
@@ -1439,6 +1441,27 @@ fn arity(db: &Db, id: usize) -> usize {
     }
 }
 
+/// Calling a function value of one to three arguments: one written in
+/// place that copied in nothing, or one or two values, is called straight
+/// away; anything else goes through the runtime.
+fn call_helpers(release: bool) -> String {
+    let mut s = String::new();
+    for n in 1..=3usize {
+        let args: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        let (ps, list) = (params(n, "a"), args.join(", "));
+        let ty = |k: usize| vec!["int64_t"; k].join(", ");
+        s.push_str(&format!("static inline int64_t tr_call{n}(int64_t fw, {ps}) {{\n  int64_t *b = (int64_t *)fw;\n"));
+        s.push_str(&format!("  if (b[0] == 1) return ((int64_t (*)({}))b[1])({list});\n", ty(n)));
+        s.push_str(&format!("  if (b[0] == 257) return ((int64_t (*)({}))b[1])({list}, b[2]);\n", ty(n + 1)));
+        s.push_str(&format!("  if (b[0] == 513) return ((int64_t (*)({}))b[1])({list}, b[2], b[3]);\n", ty(n + 2)));
+        if release {
+            s.push_str(&format!("  if (b[0] == 0) return ((int64_t (*)({}))tr_fn_table[b[1]])({list});\n", ty(n)));
+        }
+        s.push_str(&format!("  return tr_call(fw, (int64_t[]){{ {list} }}, {n});\n}}\n"));
+    }
+    s
+}
+
 fn rt_protos() -> String {
     let mut s = String::new();
     for (name, n) in RT {
@@ -1458,6 +1481,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
     c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_closure(int64_t, int64_t, int64_t, int64_t);\nextern int64_t tr_list_at(int64_t, int64_t);\nextern int64_t tr_map_at(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
     c.push_str(&rt_protos());
+    c.push_str(&call_helpers(false));
     c.push_str(&g.statics);
     for callee in &g.callees {
         let n = arity(g.db, *callee);
@@ -1484,6 +1508,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     for id in rust {
         c.push_str(&format!("extern int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
     }
+    c.push_str(&call_helpers(true));
     let ids: Vec<usize> = db.fn_ids().into_iter().filter(|id| only.map_or(true, |o| o.contains(id))).collect();
     // What a page calls is called with words, so a browser build keeps them.
     let unbox = !visible;
