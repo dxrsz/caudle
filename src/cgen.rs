@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-46";
+pub const VERSION: &str = "cgen-47";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1530,7 +1530,10 @@ impl<'a> Gen<'a> {
                         }
                         Some(slot) => {
                             let r = self.slots[slot];
-                            let w = self.temp(&r.boxed(&r.keep(&format!("v{slot}"))));
+                            // (Moved into the block, not shared with it: a
+                            // change through the parameter then copies nothing.)
+                            let w = self.temp(&r.boxed(&format!("v{slot}")));
+                            self.line(&format!("v{slot} = ({}){{ 0 }};", r.c()));
                             back.push((slot, w.clone()));
                             format!("&{w}")
                         }

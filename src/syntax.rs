@@ -454,9 +454,13 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                 i = j;
                 continue;
             }
-            let n = src[s..i]
-                .parse::<i64>()
-                .map_err(|_| format!("line {line}: integer `{}` does not fit in 64 bits", &src[s..i]))?;
+            // (The smallest int has no positive: it is read whole, sign and all.)
+            let least = &src[s..i] == "9223372036854775808" && matches!(out.last(), Some((Tok::Sym("-"), _)));
+            let n = if least {
+                i64::MIN
+            } else {
+                src[s..i].parse::<i64>().map_err(|_| format!("line {line}: integer `{}` does not fit in 64 bits", &src[s..i]))?
+            };
             out.push((Tok::Int(n), line));
         } else if c == b'\'' {
             let (v, len) = match (b.get(i + 1), b.get(i + 2), b.get(i + 3)) {
@@ -1079,7 +1083,7 @@ impl Parser {
                 }
                 let neg = self.eat("-");
                 let mut v = self.primary()?;
-                if neg {
+                if neg && !matches!(v.kind, EK::Int(i64::MIN)) {
                     v = ex(EK::Neg(Box::new(v)), line);
                 }
                 let same = ex(EK::Bin(Op::Eq, Box::new(subject.clone()), Box::new(v)), line);
@@ -1427,7 +1431,11 @@ impl Parser {
     fn unary(&mut self) -> R<Expr> {
         let line = self.line();
         if self.eat("-") {
-            return Ok(ex(EK::Neg(Box::new(self.unary()?)), line));
+            let v = self.unary()?;
+            if matches!(v.kind, EK::Int(i64::MIN)) {
+                return Ok(v);
+            }
+            return Ok(ex(EK::Neg(Box::new(v)), line));
         }
         if self.eat("!") {
             return Ok(ex(EK::Not(Box::new(self.unary()?)), line));

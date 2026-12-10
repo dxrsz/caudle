@@ -1477,3 +1477,26 @@ type-parameter function by name is now called in its own typed form.
 - Output of the simulator (three argument sets), the scripting machine
   (34 scripts) and the toolkit unchanged; nothing left unfreed.
   `CAUDLE_NARROW=1` builds the old way, for comparing.
+
+## Round fifteen: a hunt through small enum values, `truncate` and `clear`
+
+One agent, about 3,700 generated programs and 40 written by hand, each
+run seven ways (interpreter, both mixes, warm, built, and both
+read-backs). Output, exit status and first fault agreed everywhere, and
+nothing leaked. It found two faults of cost, not of result:
+
+- A variable holding an enum value kept out of the heap, passed to a
+  `mut` parameter and changed there by `match mut`, was copied on every
+  call in a built program (2,000 pushes copied two million items; the
+  interpreter copied none). The variable was shared with the block lent
+  to the call; it is now moved into it and back. Fixed, with a test.
+- `build` of a 362-line `main` took 83 s on the build it tested. On the
+  current build the same program takes 1.9 s, and 40 and 120 repeats
+  take 0.6 and 1.9 s; the typed copies of type-parameter functions,
+  made after that build, are the likely reason. Not otherwise changed.
+
+From its notes on the reference: `truncate`, `clear`, `swap` and
+`extend` are now in the list of what changes a value, and
+`-9223372036854775808` can be written (it was refused as not fitting).
+Left as they are: a `context mut` of an enum type has no literal to
+start from, and `match mut` on a context goes through a parameter.

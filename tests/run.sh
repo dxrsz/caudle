@@ -824,4 +824,9 @@ CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q 'no
 r4 'struct P { x: int, y: int }\nfn main() {\n  var ps = [P { x: 1, y: 2 }]\n  let held = ps\n  for i in 0..3 {\n    ps[i].y = 7\n    print(ps[i].y + held[0].y)\n  }\n}\n' > /dev/null
 "$T" --db "$W/r4.db" build -o "$W/wide2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/wide2" > "$W/wide2.out" 2>&1; grep -q '^9$' "$W/wide2.out" && grep -q 'list index 1 is out of range (length 1)' "$W/wide2.out" && grep -q ' 1 values were copied' "$W/wide2.out"; reg $? "a list of structs of numbers: one copy when shared, the fault at the first index outside"
 
+r4 'enum Bag { Items(xs: list[int]), Empty }\nfn add(mut b: Bag, x: int) {\n  match mut b {\n    Items(xs) { push(xs, x) }\n    Empty {}\n  }\n}\nfn main() {\n  var b = Bag.Items([])\n  for i in 0..50 { add(b, i) }\n  match b {\n    Items(xs) { print(len(xs)) }\n    Empty {}\n  }\n}\n' > /dev/null
+"$T" --db "$W/r4.db" build -o "$W/lent" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lent" > "$W/lent.out" 2>&1; grep -q '^50$' "$W/lent.out" && grep -q ' 0 values were copied' "$W/lent.out"; reg $? "an enum variable changed through a mut parameter is not copied in a built program"
+r4 'fn main() {\n  let a = -9223372036854775808\n  print(str(a) + " " + str(5 - 9223372036854775808) + " " + str(a - 1))\n}\n' > /dev/null
+both "-9223372036854775808 -9223372036854775803 9223372036854775807 "; reg $? "the smallest int can be written"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

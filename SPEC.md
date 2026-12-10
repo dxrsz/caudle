@@ -377,7 +377,7 @@ same memory, and only a change to a value that is still shared copies it
 
 **What can be changed.** A change (`x.f = v`, `xs[i] = v`, `m[k] = v`, `push`,
 `pop`, `insert`, `remove_at`, `remove`, `reverse`, `sort`, `sort_by`,
-`heap_push`, `heap_pop`) is made to a `var`, to a `mut` parameter, or to a
+`truncate`, `clear`, `swap`, `extend`, `heap_push`, `heap_pop`) is made to a `var`, to a `mut` parameter, or to a
 field, item or map entry of one, as deep as you like:
 `album.songs[i].tags["mood"] = 2`. Everything else never changes, and the
 checker says so with the fix:
@@ -921,7 +921,7 @@ continue
 
 ## Expressions
 
-- Literals: `42`, `0xff`, `0b1010` (hex and binary give the 64 bits written, so `0xffffffffffffffff` is `-1`; `show` prints them in hex or binary again), `true`, `false`, `"text"` with escapes `\n \r \t \" \\ \0` and `\x1f` (two hex digits below 80; for any other byte use `chr(n)`), and
+- Literals: `42`, `-9223372036854775808` (the smallest int), `0xff`, `0b1010` (hex and binary give the 64 bits written, so `0xffffffffffffffff` is `-1`; `show` prints them in hex or binary again), `true`, `false`, `"text"` with escapes `\n \r \t \" \\ \0` and `\x1f` (two hex digits below 80; for any other byte use `chr(n)`), and
   characters `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\''`, `'\\'`, `'\0'`. A character is an `int`:
   the byte value. `ord(line, i) == '#'`.
 - Arithmetic on ints: `+ - * / %`. Division truncates toward zero and the
