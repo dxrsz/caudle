@@ -317,6 +317,25 @@ impl<'a> Pr<'a> {
                 }
             }
             EK::FnRef(n, _) => (self.namer)(n),
+            EK::Match(s) => {
+                let SK::Match { subject, arms, els } = &s.kind else { unreachable!() };
+                let value = |body: &[Stmt]| match body.first().map(|s| &s.kind) {
+                    Some(SK::Expr(v)) => self.expr(v, 1),
+                    _ => String::new(),
+                };
+                let mut parts: Vec<String> = arms
+                    .iter()
+                    .map(|arm| {
+                        let names: Vec<&str> = arm.binds.iter().map(|b| b.0.as_str()).collect();
+                        let binds = if names.is_empty() { String::new() } else { format!("({})", names.join(", ")) };
+                        format!("{}{binds} {{ {} }}", arm.variant, value(&arm.body))
+                    })
+                    .collect();
+                if let Some(body) = els {
+                    parts.push(format!("else {{ {} }}", value(body)));
+                }
+                format!("match {} {{ {} }}", self.expr(subject, 1), parts.join(" "))
+            }
         }
     }
 

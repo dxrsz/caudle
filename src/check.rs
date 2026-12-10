@@ -160,6 +160,19 @@ pub const SUGAR: &[&str] =
     &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order", "int", "float", "big", "to_int", "ok", "err"];
 // `sort_by` is in RT so that `is_builtin` knows it; the checker handles it specially.
 
+/// The expressions directly inside an expression, in the order written.
+pub fn kids(e: &Expr) -> Vec<&Expr> {
+    match &e.kind {
+        EK::Call(_, args, _) | EK::ListLit(args) | EK::Tuple(args) | EK::Variant(_, _, args, _) => args.iter().collect(),
+        EK::StructLit(_, fields) => fields.iter().map(|f| &f.1).collect(),
+        EK::MapLit(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+        EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Context(_, _, o) => vec![&**o],
+        EK::Index(a, b) | EK::Bin(_, a, b) => vec![&**a, &**b],
+        EK::IfElse(a, b, c) => vec![&**a, &**b, &**c],
+        _ => Vec::new(),
+    }
+}
+
 /// For each local, the last line on which it is put, whole, into something
 /// else: a field, an item, a map, a struct, list, map, tuple or enum value.
 fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
@@ -326,8 +339,27 @@ pub fn holds(t: &Ty, handle: &dyn Fn(&str) -> bool) -> i64 {
 
 /// The type of every local that has one worth knowing here.
 pub fn local_types<'b>(f: &'b FnDef) -> Vec<Option<&'b Ty>> {
+    // A `match` used as a value declares names too, wherever it is.
+    fn deep<'b>(e: &'b Expr, types: &mut Vec<Option<&'b Ty>>) {
+        if let EK::Match(st) = &e.kind {
+            walk(std::slice::from_ref(&**st), types);
+            return;
+        }
+        for k in kids(e) {
+            deep(k, types);
+        }
+    }
     fn walk<'b>(body: &'b [Stmt], types: &mut Vec<Option<&'b Ty>>) {
         for s in body {
+            match &s.kind {
+                SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::If(e, _, _) | SK::While(e, _) | SK::ForEach { list: e, .. } => deep(e, types),
+                SK::Match { subject: e, .. } | SK::With { value: e, .. } | SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => deep(e, types),
+                SK::Assign(a, b) | SK::For { lo: a, hi: b, .. } => {
+                    deep(a, types);
+                    deep(b, types);
+                }
+                _ => {}
+            }
             match &s.kind {
                 SK::Let { ty, init, slot, .. } => types[*slot] = Some(ty.as_ref().unwrap_or(&init.ty)),
                 SK::LetTuple { names, init, .. } => {
@@ -1571,6 +1603,24 @@ impl<'a> Ck<'a> {
                 }
                 self.want(b, &t, "the `else` branch")?;
                 t
+            }
+            // Checked as the statement it is, then every arm must have
+            // produced a value of one type.
+            EK::Match(s) => {
+                self.stmt(s)?;
+                let SK::Match { arms, els, .. } = &s.kind else { unreachable!() };
+                let mut ty: Option<Ty> = None;
+                for body in arms.iter().map(|a| &a.body).chain(els.iter()) {
+                    let Some(SK::Expr(v)) = body.first().map(|s| &s.kind) else { unreachable!() };
+                    if v.ty == Ty::Unit {
+                        return e(v.line, "each arm of a `match` used as a value must produce a value".into());
+                    }
+                    match &ty {
+                        Some(t) if *t != v.ty => return e(v.line, format!("the arms of this `match` must all be {t}; this one is {}", v.ty)),
+                        _ => ty = Some(v.ty.clone()),
+                    }
+                }
+                ty.unwrap()
             }
             EK::FnRef(n, _) => return e(line, format!("unknown function `{n}`")),
             EK::Float(_) => Ty::Float,

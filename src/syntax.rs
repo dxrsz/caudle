@@ -131,6 +131,9 @@ pub enum EK {
     /// The current value of a `context`: its name, id, and its default,
     /// which is what it reads as outside every `with`.
     Context(String, usize, Box<Expr>),
+    /// `match x { A(n) { n + 1 } else { 0 } }` used as a value: a `match`
+    /// statement each of whose bodies is one expression.
+    Match(Box<Stmt>),
 }
 
 #[derive(Clone)]
@@ -1177,6 +1180,49 @@ impl Parser {
                 let b = if self.is_kw("if") { self.primary()? } else { branch(self)? };
                 Ok(ex(EK::IfElse(Box::new(c), Box::new(a), Box::new(b)), line))
             }
+            Tok::Ident(s) if s == "match" => {
+                self.p += 1;
+                let subject = self.expr()?;
+                self.expect("{")?;
+                let one = |p: &mut Parser| -> R<Vec<Stmt>> {
+                    p.expect("{")?;
+                    p.skip_nl();
+                    let line = p.line();
+                    let v = p.expr()?;
+                    p.skip_nl();
+                    if !p.is_sym("}") {
+                        return Err(format!("line {}: as a value, each arm of `match` is one expression: `match x {{ A(n) {{ n + 1 }} else {{ 0 }} }}`", p.line()));
+                    }
+                    p.p += 1;
+                    Ok(vec![Stmt { kind: SK::Expr(v), line }])
+                };
+                let (mut arms, mut els) = (Vec::new(), None);
+                loop {
+                    self.skip();
+                    if self.eat("}") {
+                        break;
+                    }
+                    let aline = self.line();
+                    if self.is_kw("else") {
+                        self.p += 1;
+                        els = Some(one(self)?);
+                        continue;
+                    }
+                    let variant = self.ident("a variant name or `else`")?;
+                    let mut binds = Vec::new();
+                    if self.eat("(") {
+                        while !self.is_sym(")") {
+                            binds.push((self.ident("a name for the field")?, 0));
+                            if !self.eat(",") {
+                                break;
+                            }
+                        }
+                        self.expect(")")?;
+                    }
+                    arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: one(self)?, line: aline });
+                }
+                Ok(ex(EK::Match(Box::new(Stmt { kind: SK::Match { subject, arms, els }, line })), line))
+            }
             Tok::Str(s) => {
                 self.p += 1;
                 Ok(ex(EK::Str(s, Cell::new(0)), line))
@@ -1357,6 +1403,7 @@ fn has_call(e: &Expr) -> bool {
         EK::Bin(_, l, r) => has_call(l) || has_call(r),
         EK::Neg(v) | EK::Not(v) => has_call(v),
         EK::IfElse(c, a, b) => has_call(c) || has_call(a) || has_call(b),
+        EK::Match(_) => true,
         EK::Tuple(parts) | EK::ListLit(parts) => parts.iter().any(has_call),
         EK::Variant(_, _, args, _) => args.iter().any(has_call),
         EK::StructLit(_, fields) => fields.iter().any(|f| has_call(&f.1)),

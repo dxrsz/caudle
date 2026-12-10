@@ -915,6 +915,7 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
             rename_expr(a, map, values);
             rename_expr(b, map, values);
         }
+        EK::Match(s) => rename_block(std::slice::from_mut(&mut **s), map, values),
         EK::FnRef(n, _) => {
             if let (true, Some(to)) = (values, map(n)) {
                 *n = to;

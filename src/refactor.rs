@@ -69,6 +69,7 @@ fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 walk(b, f);
                 walk(c, f);
             }
+            EK::Match(s) => each_expr(std::slice::from_mut(&mut **s), f),
             EK::StructLit(_, fields) => fields.iter_mut().for_each(|x| walk(&mut x.1, f)),
             EK::MapLit(entries) => entries.iter_mut().for_each(|(k, v)| {
                 walk(k, f);

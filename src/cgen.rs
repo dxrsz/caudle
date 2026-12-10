@@ -834,6 +834,14 @@ impl<'a> Gen<'a> {
                 };
                 plain(self.temp(&v))
             }
+            EK::Match(st) => {
+                let SK::Match { subject, arms, els } = &st.kind else { unreachable!() };
+                let r = self.repr(&e.ty);
+                let t = self.temp_as(r, r.zero());
+                self.matching(subject, arms, els.as_deref(), Some((&t, r)));
+                let owned = self.tracked(r, &e.ty);
+                self.fresh(t, r, owned)
+            }
             EK::Neg(v) => {
                 let v = self.expr(v);
                 plain(self.temp(&format!("(int64_t)(0 - (uint64_t){v})")))
@@ -861,6 +869,80 @@ impl<'a> Gen<'a> {
         for _ in keep..self.withs {
             self.line("tr_ctx_pop();");
         }
+    }
+
+    /// What an arm of a `match` does: its statements, or, for a `match`
+    /// used as a value, its one expression, stored in `into`.
+    fn arm(&mut self, body: &[Stmt], into: Option<(&str, Repr)>) {
+        let Some((t, r)) = into else {
+            for st in body {
+                self.stmt(st);
+            }
+            return;
+        };
+        let Some(SK::Expr(v)) = body.first().map(|s| &s.kind) else { unreachable!() };
+        let x = self.val(v);
+        let x = self.own(x, &v.ty, r);
+        self.line(&format!("{t} = {x};"));
+    }
+
+    fn matching(&mut self, subject: &Expr, arms: &[Arm], els: Option<&[Stmt]>, into: Option<(&str, Repr)>) {
+        self.line("{");
+        self.ind += 1;
+        let s = self.val(subject);
+        // Each way on drops the subject once it has what it needs.
+        self.moved(&s.c);
+        let tag = self.temp(&if s.r == Repr::W { format!("((int64_t *){})[0]", s.c) } else { format!("{}.e", s.c) });
+        let mut first = true;
+        for arm in arms {
+            self.line(&format!("{}if ({tag} == {}) {{", if first { "" } else { "} else " }, arm.tag));
+            first = false;
+            self.scopes.push(Vec::new());
+            self.ind += 1;
+            for (i, (name, slot)) in arm.binds.iter().enumerate() {
+                if name == "_" {
+                    continue;
+                }
+                match s.r {
+                    // A result of an enum holds that enum as it is.
+                    Repr::ResEn { unit, refs } if arm.tag == 0 => {
+                        let part = Val { c: format!("{}.v", s.c), r: Repr::En { unit, refs }, owned: false };
+                        let part = self.own(part, &arm.tys[i], self.slots[*slot]);
+                        self.init(*slot, &part);
+                    }
+                    r => {
+                        let part = match r {
+                            Repr::W => format!("((int64_t *){})[{}]", s.c, i + 1),
+                            Repr::ResEn { .. } => format!("{}.v.v", s.c),
+                            _ => format!("{}.v", s.c),
+                        };
+                        let part = if self.is_ref(&arm.tys[i]) { format!("tr_retain({part})") } else { part };
+                        let part = self.temp(&part);
+                        self.init_word(*slot, part, &arm.tys[i]);
+                    }
+                }
+            }
+            if s.owned {
+                self.line(&format!("{};", s.r.free(&s.c)));
+            }
+            self.arm(&arm.body, into);
+            self.end_scope();
+            self.ind -= 1;
+        }
+        self.line(if first { "{" } else { "} else {" });
+        if s.owned {
+            self.line(&format!("  {};", s.r.free(&s.c)));
+        }
+        if let Some(body) = els {
+            self.scopes.push(Vec::new());
+            self.ind += 1;
+            self.arm(body, into);
+            self.end_scope();
+            self.ind -= 1;
+        }
+        self.line("}");
+        self.ind -= 1;
+        self.line("}");
     }
 
     fn stmt(&mut self, s: &Stmt) {
@@ -977,62 +1059,7 @@ impl<'a> Gen<'a> {
                 }
                 self.done(&v);
             }
-            SK::Match { subject, arms, els } => {
-                self.line("{");
-                self.ind += 1;
-                let s = self.val(subject);
-                // Each way on drops the subject once it has what it needs.
-                self.moved(&s.c);
-                let tag = self.temp(&if s.r == Repr::W { format!("((int64_t *){})[0]", s.c) } else { format!("{}.e", s.c) });
-                let mut first = true;
-                for arm in arms {
-                    self.line(&format!("{}if ({tag} == {}) {{", if first { "" } else { "} else " }, arm.tag));
-                    first = false;
-                    self.scopes.push(Vec::new());
-                    self.ind += 1;
-                    for (i, (name, slot)) in arm.binds.iter().enumerate() {
-                        if name == "_" {
-                            continue;
-                        }
-                        match s.r {
-                            // A result of an enum holds that enum as it is.
-                            Repr::ResEn { unit, refs } if arm.tag == 0 => {
-                                let part = Val { c: format!("{}.v", s.c), r: Repr::En { unit, refs }, owned: false };
-                                let part = self.own(part, &arm.tys[i], self.slots[*slot]);
-                                self.init(*slot, &part);
-                            }
-                            r => {
-                                let part = match r {
-                                    Repr::W => format!("((int64_t *){})[{}]", s.c, i + 1),
-                                    Repr::ResEn { .. } => format!("{}.v.v", s.c),
-                                    _ => format!("{}.v", s.c),
-                                };
-                                let part = if self.is_ref(&arm.tys[i]) { format!("tr_retain({part})") } else { part };
-                                let part = self.temp(&part);
-                                self.init_word(*slot, part, &arm.tys[i]);
-                            }
-                        }
-                    }
-                    if s.owned {
-                        self.line(&format!("{};", s.r.free(&s.c)));
-                    }
-                    for st in &arm.body {
-                        self.stmt(st);
-                    }
-                    self.end_scope();
-                    self.ind -= 1;
-                }
-                self.line(if first { "{" } else { "} else {" });
-                if s.owned {
-                    self.line(&format!("  {};", s.r.free(&s.c)));
-                }
-                if let Some(body) = els {
-                    self.block(body);
-                }
-                self.line("}");
-                self.ind -= 1;
-                self.line("}");
-            }
+            SK::Match { subject, arms, els } => self.matching(subject, arms, els.as_deref(), None),
             SK::ForEach { slot, list, body, .. } => {
                 self.line("{");
                 self.ind += 1;

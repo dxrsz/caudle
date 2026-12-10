@@ -743,6 +743,37 @@ impl<'a> Machine<'a> {
                     self.eval(b, f)
                 }
             }
+            EK::Match(st) => {
+                let SK::Match { subject, arms, els } = &st.kind else { unreachable!() };
+                let held = self.peek(subject, f);
+                if self.bail.get() {
+                    self.unpeek(held);
+                    return 0;
+                }
+                let p = held.0 as *const i64;
+                let which = unsafe { *p } as usize;
+                let body = match arms.iter().find(|a| a.tag == which) {
+                    Some(arm) => {
+                        for (i, (name, slot)) in arm.binds.iter().enumerate() {
+                            if name != "_" {
+                                let part = unsafe { *p.add(1 + i) };
+                                let counted = self.counted(&arm.tys[i]);
+                                if counted {
+                                    self.keep(part);
+                                }
+                                self.put(f, *slot, part, counted);
+                            }
+                        }
+                        Some(&arm.body)
+                    }
+                    None => els.as_ref(),
+                };
+                self.unpeek(held);
+                match body.and_then(|b| b.first()).map(|s| &s.kind) {
+                    Some(SK::Expr(v)) => self.eval(v, f),
+                    _ => 0,
+                }
+            }
             EK::FnRef(_, id) => *id as i64,
             EK::Float(x) => x.to_bits() as i64,
             EK::Tuple(parts) => {
