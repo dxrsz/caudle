@@ -712,4 +712,11 @@ both "nan nan nan 2.0 03 "; reg $? "min and max with nan give nan; clear empties
 r4 'struct P { a: int, b: int }\nfn bump(mut i: int) -> int {\n  i += 1\n  return 1\n}\nfn main() {\n  var xs = [P { a: 0, b: 0 }, P { a: 0, b: 0 }]\n  var i = 0\n  xs[i].a = bump(i)\n  xs[i].b = 7\n  print(str(xs[0].a) + str(xs[0].b) + str(xs[1].a) + str(xs[1].b))\n}\n' > /dev/null
 want="$("$T" --db "$W/r4.db" run --interp --no-warm)"; "$T" --db "$W/r4.db" build -o "$W/r4p" > /dev/null && [ "$("$W/r4p")" = "$want" ] && "$T" --db "$W/r4.db" warm > /dev/null 2>&1 && [ "$("$T" --db "$W/r4.db" run)" = "$want" ]; reg $? "a field write after one whose value changed the index goes to the new item"
 
+# Round eight.
+r4 'fn g(ps: list[int]) -> result[list[int]] {\n  return reduce(ps, ok([]), |acc: result[list[int]], t: int| ok(acc? + [t]))\n}\nfn main() {\n  print(len(ok_or(g([1, 2, 3]), [])))\n}\n' > /dev/null
+both "3 "; reg $? "ok([]) as a generic argument reads back"
+"$T" --db "$W/r4.db" replace 'acc? + [t]' 'acc? + + (t' 2>&1 | grep -q 'does not parse'; reg $? "replace that leaves text that does not parse says so"
+r4 'const k::a: int = 1\nconst k::b: int = 2\nfn f(x: int) -> int {\n  match x {\n    k::a, k::b {\n      let y = x * 10\n      return y + 1\n    }\n    else { return 0 }\n  }\n}\nfn main() { print(f(1) + f(2) + f(3)) }\n' > /dev/null
+"$T" --db "$W/r4.db" show f | grep -q 'x == k::a || x == k::b' && both "32 "; reg $? "one arm naming several constants is stored as one test"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

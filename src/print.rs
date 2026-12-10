@@ -426,6 +426,13 @@ impl<'a> Pr<'a> {
         out
     }
 
+    /// A block's statements as text, for telling whether two are the same.
+    pub fn body_text(&self, body: &[Stmt]) -> String {
+        let mut out = String::new();
+        self.block(body, 0, &mut out);
+        out
+    }
+
     fn block(&self, body: &[Stmt], ind: usize, out: &mut String) {
         let pad = if self.py { "    " } else { "  " }.repeat(ind);
         if self.py && body.is_empty() {

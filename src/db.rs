@@ -1120,10 +1120,23 @@ fn const_arms_only(body: &mut [Stmt], named: &dyn Fn(&str) -> bool) -> R<()> {
                         return Err(format!("line {}: a `match` on constants compares its subject with each arm, so the subject cannot hold a call. Put it in a variable first: `let v = ...` then `match v {{ ... }}`", subject.line));
                     }
                     let mut rest = els.take().unwrap_or_default();
-                    for arm in arms.drain(..).rev() {
+                    // (Arms next to each other with the same body, as `a, b { }`
+                    // gives, are one test: `x == a || x == b`.)
+                    let mut groups: Vec<(Expr, Vec<Stmt>, String, u32)> = Vec::new();
+                    for arm in arms.drain(..) {
                         let name = Expr { kind: EK::Local(arm.variant.clone(), 0), ty: Ty::Unit, line: arm.line };
                         let cond = Expr { kind: EK::Bin(Op::Eq, Box::new(subject.clone()), Box::new(name)), ty: Ty::Unit, line: arm.line };
-                        rest = vec![Stmt { kind: SK::If(cond, arm.body, rest), line: arm.line }];
+                        let text = crate::print::short().body_text(&arm.body);
+                        match groups.last_mut() {
+                            Some(g) if g.2 == text => {
+                                let was = std::mem::replace(&mut g.0, Expr { kind: EK::Int(0), ty: Ty::Unit, line: arm.line });
+                                g.0 = Expr { kind: EK::Bin(Op::Or, Box::new(was), Box::new(cond)), ty: Ty::Unit, line: g.3 };
+                            }
+                            _ => groups.push((cond, arm.body, text, arm.line)),
+                        }
+                    }
+                    for (cond, body, _, line) in groups.into_iter().rev() {
+                        rest = vec![Stmt { kind: SK::If(cond, body, rest), line }];
                     }
                     let first = rest.pop().unwrap();
                     s.kind = first.kind;

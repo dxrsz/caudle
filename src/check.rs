@@ -425,7 +425,7 @@ fn untyped(a: &Expr) -> bool {
         EK::Local(n, _) => n == "none",
         EK::Variant(en, v, _, _) => en == "option" && v == "None",
         // (`ok([])` and `some(none)` say no more than what they hold.)
-        EK::Call(n, args, _) if matches!(n.as_str(), "ok" | "some") && args.len() == 1 => untyped(&args[0]),
+        EK::Call(n, args, _) if matches!(n.as_str(), "ok" | "some" | "@ok" | "@some") && args.len() == 1 => untyped(&args[0]),
         EK::Call(n, _, _) => matches!(n.as_str(), "err" | "@err") || LATE.with(|l| l.borrow().contains(n.trim_start_matches("::"))),
         _ => false,
     }

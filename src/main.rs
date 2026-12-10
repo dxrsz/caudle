@@ -986,6 +986,9 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         }
         // The edited text must still be that one definition. A changed
         // header, or a brace that ends it early, would act on others.
+        if let Err(err) = parse_items(&after) {
+            return Err(format!("in `{}` the replacement leaves text that does not parse: {err}\nnothing was changed", item.name));
+        }
         let same = parse_items(&after).ok().is_some_and(|v| v.len() == 1 && v[0].name == item.name && v[0].kind_word() == item.kind_word());
         if !same {
             return Err(format!(

@@ -1082,3 +1082,51 @@ What round seven found, and what was done:
 - Asked for and not there: small structs held without a heap block; a
   body of several lines for a function written in place; `clear` for
   lists; `--from` reading a field of a struct held in a variable.
+
+## Round eight: a spreadsheet engine, and a hunt through the new optimisations
+
+The hunter attacked the two compiled-code optimisations from round seven
+with about 3,500 generated programs and 30 written by hand, each run five
+ways. It found one wrong result: with `xs[i].a = bump(i)` followed by
+`xs[i].b = 7`, where `bump` changes `i` through a `mut` parameter, compiled
+code wrote the second field to the item at the old `i`. The shared
+ownership check is now used only when the first statement's value is plain
+arithmetic too. Lending arguments without a count held up against every
+case tried (callees changing a context that holds the argument, storing
+it, recursion, `x = f(x)`, a later argument changing the variable), with
+no leak or use after free.
+
+The builder wrote a spreadsheet engine: a formula parser and printer, 18
+functions, a dependency graph with incremental recalculation and cycle
+errors, row insertion and deletion with references rewritten, CSV, a
+script driver, and 17 tests. Output matched its Python version byte for
+byte in every way of running. On 50,000 rows and 200,024 formula cells, as
+the agent measured (seconds; Caudle best of 5 on a loaded machine, Python
+once):
+
+| phase | Python | Python, same optimisations | Caudle first | Caudle optimised |
+|---|---:|---:|---:|---:|
+| generate and parse | 4.98 | 4.60 | 0.171 | 0.167 |
+| full recalculation | 0.99 | 0.80 | 0.169 | 0.142 |
+| 1000 single-cell edits | 99.9 | 53.5 | 4.08 | 0.554 |
+| load CSV and recalculate | 6.72 | 6.72 | 0.345 | 0.308 |
+| insert 5 rows | 6.36 | 6.16 | 0.437 | 0.387 |
+
+That is 5 to 100 times faster than the same algorithms in CPython (the CSV
+rows use a hand-written Python parser, not the `csv` module, so they
+compare the algorithm and not the library). The interpreter is about level
+with CPython, and `caudle run` is 2 to 3 times slower than a built
+program. The large gain on edits was algorithmic (counting along edges
+leaving the changed cells; a grid in place of a map). The copy report
+found one real copy, 4 MB per row insertion.
+
+Bugs from the builder, all but one fixed: `reduce(ps, ok([]), ...)` was
+accepted and then failed to read back; a `replace` leaving text that does
+not parse was refused with a message about renaming; one arm naming
+several constants was stored with its body repeated for each (it is now
+one `x == a || x == b` test). Left: `ls` does not mark a function in a
+scope that takes a built-in's place there.
+
+Asked for and not there: `rm-field` (again), `replace` with captures,
+reading an enum's field without a `match`, matching on tuples, generic
+structs, a set type.
