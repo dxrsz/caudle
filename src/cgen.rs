@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-32";
+pub const VERSION: &str = "cgen-33";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1348,7 +1348,9 @@ impl<'a> Gen<'a> {
                     let v = self.held_word(value);
                     let at = self.place(o, &mut keys.into_iter());
                     let b = self.temp(&format!("tr_own((int64_t){at})"));
-                    if still(o) {
+                    // (Only where working the value out could not have changed
+                    // what names the place: an index variable, say.)
+                    if still(o) && quiet(value) {
                         OWNED.with(|w| *w.borrow_mut() = Some((SEQ.with(|q| q.get()), crate::print::short().expr(o, 0), b.clone(), self.out.len())));
                     }
                     if self.counted(&value.ty) {

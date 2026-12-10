@@ -709,4 +709,7 @@ r4 'struct B { x: float, y: float, n: int }\nfn main() {\n  var bs = [B { x: 1.0
 r4 'fn main() {\n  let n = 0.0 / 0.0\n  var xs = [1, 2, 3]\n  let ys = xs\n  clear(xs)\n  print(str(min(n, 1.0)) + " " + str(min(1.0, n)) + " " + str(max(n, 1.0)) + " " + str(max(2.0, 1.0)) + " " + str(len(xs)) + str(len(ys)))\n}\n' > /dev/null
 both "nan nan nan 2.0 03 "; reg $? "min and max with nan give nan; clear empties a list where it is"
 
+r4 'struct P { a: int, b: int }\nfn bump(mut i: int) -> int {\n  i += 1\n  return 1\n}\nfn main() {\n  var xs = [P { a: 0, b: 0 }, P { a: 0, b: 0 }]\n  var i = 0\n  xs[i].a = bump(i)\n  xs[i].b = 7\n  print(str(xs[0].a) + str(xs[0].b) + str(xs[1].a) + str(xs[1].b))\n}\n' > /dev/null
+want="$("$T" --db "$W/r4.db" run --interp --no-warm)"; "$T" --db "$W/r4.db" build -o "$W/r4p" > /dev/null && [ "$("$W/r4p")" = "$want" ] && "$T" --db "$W/r4.db" warm > /dev/null 2>&1 && [ "$("$T" --db "$W/r4.db" run)" = "$want" ]; reg $? "a field write after one whose value changed the index goes to the new item"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

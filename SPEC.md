@@ -854,6 +854,9 @@ fn step(code: int, acc: int) -> int {
 
 One statement per line (or separate with `;`). A line may continue after a
 binary operator, or anywhere inside `( )` or `[ ]`.
+In an assignment, the indexes and keys on the left are worked out first,
+then the value on the right, and then the value is stored (an index out of
+range faults at that point).
 
 ```
 let x = 5                 // never changes; the type is inferred
