@@ -1,0 +1,41 @@
+struct Tok { at: int, word: text }
+
+fn fail[T](t: Tok, msg: text) -> result[T] {
+  return err("at " + str(t.at) + ": " + msg)
+}
+
+fn empty[T]() -> list[T] {
+  return []
+}
+
+fn nothing[T]() -> option[T] {
+  return none
+}
+
+fn number(t: Tok) -> result[int] {
+  if !is_int(t.word) { return fail(t, "not a number") }
+  return ok(parse_int(t.word))
+}
+
+fn names(t: Tok) -> result[list[text]] {
+  if t.word == "" { return fail(t, "no name") }
+  return ok([t.word])
+}
+
+fn count(xs: list[text]) -> int {
+  return len(xs)
+}
+
+fn main() {
+  print(match number(Tok { at: 3, word: "x" }) { ok(n) { str(n) } err(m) { m } })
+  print(match number(Tok { at: 3, word: "12" }) { ok(n) { str(n) } err(m) { m } })
+  print(match names(Tok { at: 9, word: "" }) { ok(n) { join(n, ",") } err(m) { m } })
+  var xs: list[float] = empty()
+  push(xs, 1.5)
+  print(xs[0])
+  print(count(empty()))
+  let o: option[text] = nothing()
+  print(is_none(o))
+  let r: result[Tok] = fail(Tok { at: 1, word: "w" }, "whole")
+  print(is_ok(r))
+}

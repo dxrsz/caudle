@@ -147,6 +147,9 @@ load armstmt
 { cat tests/armstmt.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check armstmt /dev/null "$W/want" "lets and calls before the value of a match arm"
 "$T" --db "$W/armstmt.db" show --all | "$T" --db "$W/armstmt2.db" put | grep -q '^checked' && echo "ok   arms with lets read back" || { echo "FAIL arms with lets read back"; fail=1; }
+load retparam
+{ cat tests/retparam.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check retparam /dev/null "$W/want" "a type parameter settled by the wanted result"
 load infer
 { cat tests/infer.out; echo "exit 0"; } > "$W/want"
 check infer /dev/null "$W/want" "none, [] and err typed by what comes after; character arms"
@@ -277,11 +280,11 @@ printf 'struct Ix { size: int }\nstruct H { m: map[text, Ix] }\nfn h(mut h: H) {
 printf 'fn make() -> list[int] {\n  return [1]\n}\nfn k() {\n  push(make(), 2)\n}\n' | t put > "$W/o" 2>&1; grep -q 'What a function returns is a value of its own' "$W/o"; reg $? "and the refusal for a call says what a call returns"
 printf 'struct P { f: fn(int) -> int }\nfn same(a: P, b: P) -> bool {\n  return a == b\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot be compared with `==`: it holds a function' "$W/o"; reg $? "equality is refused on a type that holds a function"
 printf 'context limit: int = 3\nfn raise() {\n  limit = 4\n}\n' | t put > "$W/o" 2>&1; grep -q 'declare it `context mut limit' "$W/o"; reg $? "a plain context cannot be changed, and the refusal says how to declare one that can"
-printf 'fn pick[T](a: int) -> T {\n  return pick(a)\n}\n' | t put > "$W/o" 2>&1; grep -q 'says what `T` is' "$W/o"; reg $? "a type parameter no argument settles is refused"
+printf 'fn pick[T](a: int) -> list[T] {\n  return []\n}\nfn user() -> int {\n  let x = pick(1)\n  return len(x)\n}\n' | t put > "$W/o" 2>&1; grep -q 'says what `T` is' "$W/o"; reg $? "a type parameter no argument settles is refused"
 printf 'fn first[T](xs: list[T]) -> T {\n  return xs[0]\n}\nfn use() -> int {\n  let f = first\n  return 1\n}\n' | t put > "$W/o" 2>&1; grep -q 'has type parameters, and a function used as a value cannot' "$W/o"; reg $? "a function with type parameters is not a value"
 printf 'fn first[T](xs: list[T]) -> T {\n  return xs[0]\n}\nfn use() -> int {\n  return first(["a"])\n}\n' | t put > "$W/o" 2>&1; grep -q 'must be int, found text' "$W/o"; reg $? "the type chosen for a type parameter is checked where the result is used"
 printf 'enum E { A, B(n: int) }\nfn f(e: E) -> int {\n  return match e { A { 0 } B(n) { "x" } }\n}\n' | t put > "$W/o" 2>&1; grep -q 'must all be int' "$W/o"; reg $? "the arms of a match used as a value must agree"
-printf 'fn f[T](a: int) -> list[T] {\n  return []\n}\n' | t put > "$W/o" 2>&1; grep -q 'must appear in the type of a parameter' "$W/o"; reg $? "a type parameter no parameter mentions is refused where it is defined"
+printf 'fn f[T](a: int) -> int {\n  return a\n}\n' | t put > "$W/o" 2>&1; grep -q 'must appear in the type of a parameter' "$W/o"; reg $? "a type parameter no parameter mentions is refused where it is defined"
 printf 'fn lp() {\n  for i in 0..3 { i = 2 }\n}\n' | t put > "$W/o" 2>&1; grep -q "is the loop's counter" "$W/o"; reg $? "assigning to a loop's counter is refused as what it is"
 printf 'struct B { xs: list[int] }\nfn cp(b: B) -> int {\n  var xs = b.xs\n  push(xs, 1)\n  return 0\n}\n' | t put > "$W/o" 2>&1; ! grep -q 'is a copy of' "$W/o"; reg $? "a changed copy of something that cannot change gets no note"
 printf 'enum E { A(xs: list[int]), B }\nfn f(mut e: E) {\n  match mut e {\n    A(xs) {\n      e = E.B\n      push(xs, 1)\n    }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'is open in a `match mut`' "$W/o"; reg $? "what a match mut has open cannot be changed by its own name in the arm"

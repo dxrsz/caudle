@@ -871,6 +871,9 @@ struct Ck<'a> {
     arm_want: Option<Ty>,
     /// Whether what is being checked is an arm of a `match` used as a value.
     arm_value: bool,
+    /// What the call being checked is wanted to give, if that is known:
+    /// it can settle a type parameter that no argument does.
+    call_want: Option<Ty>,
     /// Remarks made along the way, to go out with the notes.
     remarks: Vec<String>,
     at: std::cell::Cell<u32>,
@@ -991,6 +994,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         lambda_count: 0,
         arm_want: None,
         arm_value: false,
+        call_want: None,
         remarks: Vec::new(),
         at: std::cell::Cell::new(0),
         last_use: Default::default(),
@@ -1036,8 +1040,8 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 if f.tparams[..i].contains(t) {
                     return e(line, format!("the type parameter `{t}` is listed twice"));
                 }
-                if !f.declared().any(|p| mentions(&p.ty, i)) {
-                    return e(line, format!("nothing a caller passes says what `{t}` is: a type parameter must appear in the type of a parameter"));
+                if !f.declared().any(|p| mentions(&p.ty, i)) && !mentions(&f.ret, i) {
+                    return e(line, format!("nothing says what `{t}` is: a type parameter must appear in the type of a parameter or in the result"));
                 }
             }
             ck.tparams = f.tparams.clone();
@@ -2410,7 +2414,12 @@ impl<'a> Ck<'a> {
                 }
                 None => return e(line, format!("unknown context `{name}`")),
             },
-            EK::Call(name, args, callee) => self.call(name, args, callee, line)?,
+            EK::Call(name, args, callee) => {
+                self.call_want = want.cloned();
+                let ty = self.call(name, args, callee, line);
+                self.call_want = None;
+                ty?
+            }
             // Made by the checker, for itself.
             EK::Flag(inner) => {
                 if let EK::Local(n, slot) = &mut inner.kind {
@@ -2741,6 +2750,7 @@ impl<'a> Ck<'a> {
             // out from the arguments as they are met.
             let names = env.generic.get(name.as_str());
             let mut chosen: Vec<Option<Ty>> = vec![None; names.map_or(0, |n| n.len())];
+            let call_want = self.call_want.take();
             // An empty `[]` or `{}` says nothing about its type, so it waits
             // until the other arguments have had their say.
             let empty = |a: &Expr| untyped(a);
@@ -2778,8 +2788,18 @@ impl<'a> Ck<'a> {
                     }
                 }
             }
+            // A type parameter that only the result mentions is settled by
+            // what the call is wanted to give.
+            if chosen.iter().any(|c| c.is_none()) {
+                if let Some(w) = &call_want {
+                    let mut tried = chosen.clone();
+                    if fit(ret, w, &mut tried) {
+                        chosen = tried;
+                    }
+                }
+            }
             if let Some(i) = chosen.iter().position(|c| c.is_none()) {
-                return e(line, format!("nothing given to `{name}` says what `{}` is; it must appear in a parameter's type", names.unwrap()[i]));
+                return e(line, format!("nothing here says what `{}` is for `{name}`: no argument does, so use the call where its type is known (a `return`, an argument, `let x: TYPE = {}(...)`)", names.unwrap()[i], leaf(name)));
             }
             if let Some(i) = chosen.iter().position(|c| matches!(c, Some(Ty::Unit))) {
                 return e(line, format!("`{name}` needs a value for `{}`, and what it is given here gives nothing (a function that returns no value)", names.unwrap()[i]));
@@ -3025,7 +3045,13 @@ impl<'a> Ck<'a> {
                 // (The stored form names the built-in by what it was given;
                 // the message uses the name as written.)
                 let name = crate::print::short_name(name).unwrap_or(name);
-                return e(line, format!("`{name}` does not accept ({}); it is {}", got.join(", "), usage(name)));
+                // (The commonest slip: a number written in a text.)
+                let hint = match (name, tys.as_slice()) {
+                    ("int" | "to_int", [Text]) => ". For the int written in a text, use `parse_int(t)`, or `try_int(t)` for a result",
+                    ("float", [Text]) => ". For the float written in a text, use `parse_float(t)`, or `try_float(t)` for a result",
+                    _ => "",
+                };
+                return e(line, format!("`{name}` does not accept ({}); it is {}{hint}", got.join(", "), usage(name)));
             }
         };
         if MUTATORS.contains(&stored) {
