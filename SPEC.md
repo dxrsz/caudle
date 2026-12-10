@@ -613,8 +613,8 @@ print(g(21))
 - A `mut` parameter is part of the type: `fn on_key(mut game: Game, key: int)`
   is a `fn(mut Game, int)`, and is called with something that can be changed.
   It is a different type from `fn(Game, int)`.
-- A function value is called through a variable or parameter: `f(x)`. To call
-  one held in a struct field or a list, put it in a `let` first.
+- A function value is called through a variable or parameter, `f(x)`, or
+  where it is held: `rule.test(x)`, `table[key](x)`, `fs[1](x)`.
 - `rust fn`s are values too, and function values cannot be compared.
 
 ## Functions for any type

@@ -269,9 +269,12 @@ API int64_t tr_drop_if(int64_t w, int64_t counted) { return counted ? tr_drop(w)
 
 /* Keeps a block for the life of the program: the text of a literal, which
  * the interpreter makes once and its syntax tree holds. */
+static int tr_list_apart(int64_t w);
+
 API int64_t tr_forever(int64_t w) {
   TR_H(w)->rc = TR_FOREVER;
-  tr_forevers++;
+  /* (A long list's items are a block of their own.) */
+  tr_forevers += 1 + tr_list_apart(w);
   return w;
 }
 
@@ -602,6 +605,10 @@ API int64_t tr_mod(int64_t a, int64_t b) {
  * them there, and move to a block of their own when it grows past that. */
 #define TR_LIST_ROOM 16
 static int64_t *tr_list_own(tr_list *l) { return (int64_t *)(l + 1); }
+
+static int tr_list_apart(int64_t w) {
+  return TR_H(w)->kind == TR_LIST && ((tr_list *)w)->d != tr_list_own((tr_list *)w);
+}
 
 API int64_t tr_list_new(int64_t cap) {
   if (cap < 4) cap = 4;

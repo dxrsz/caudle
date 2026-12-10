@@ -1337,3 +1337,41 @@ arguments over several lines, after an operator that continues a line,
 or between `}` and `else` is dropped without a note; a bad constant is
 reported a second time against the function that uses it; with several
 files, the note about a detached comment gives a line in neither.
+
+## Round twelve (builder): a scripting-language toolchain
+
+A lexer, Pratt parser, resolver, constant folder, bytecode compiler,
+peephole pass, stack VM with closures and its own mark-and-sweep heap,
+and a disassembler: 330 definitions, 98 tests. The same toolchain written
+in Python gave byte-identical output and listings on 34 scripts; every
+way of running agreed; the round trip was exact. As the agent measured
+(best of 3 to 5, running scripts in its language):
+
+| benchmark | Caudle first | Caudle optimised | same toolchain in Python | Python 3 running the program itself | Lua 5.5 |
+|---|---:|---:|---:|---:|---:|
+| fib(30) | 0.230 s | 0.127 s | 7.98 s | 0.134 s | 0.028 s |
+| loop to 20 million | 1.347 s | 0.382 s | 38.2 s | 0.413 s | 0.044 s |
+| quicksort, 200,000 | 0.645 s | 0.374 s | 20.5 s | 0.289 s | 0.058 s |
+| closures | 0.227 s | 0.207 s | 10.5 s | 0.169 s | 0.084 s |
+| word count, 500,000 | 0.349 s | 0.260 s | 9.96 s | 0.192 s | 0.073 s |
+
+So a VM written in Caudle is 30 to 100 times the same VM in Python and
+about level with CPython itself, which is a VM in C: 3 to 9 times behind
+Lua, and 3 to 5 times behind the agent's C core loop. The reason it gives,
+from profiles: every `Value.Int(n)` is a heap block (30% of the first
+version's time was making and freeing them), and after it kept ints in a
+separate list, dispatch and list pushes and pops on the two stacks. A
+`match` on constants is an `if` chain, so arm order mattered (10%).
+
+Its bugs: a constant list of more than 16 items was reported as never
+freed, and was made once for each function using it rather than once
+(fixed); the SPEC said a function held in a field must be put in a `let`
+to be called, which the tool does not require (fixed). Not fixed:
+`replace` that inserts a line in two places lists unchanged lines as
+removed; `ls` does not mark a scoped function that takes a built-in's
+place.
+
+Asked for and not there: nested and tuple patterns; struct update;
+generic structs; enum values without a heap block; truncating a list;
+`map_err`; a jump table for `match` on constants; statistics when a
+program ends by `exit`.

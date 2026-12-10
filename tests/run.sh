@@ -796,4 +796,7 @@ r4 '// heads the scope\nscope a\n// kept\nfn f() -> int { return 1 }\nscope\nfn 
 r4 '// doc\nfn c() -> int { return 3 } // why\nconst k: int = 4 // four\nfn main() { print(c() + k) }\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" show c k | grep -c '^// ')" = 3 ] && both "7 "; reg $? "a comment at the end of a one-line definition is kept, above it"
 
+r4 'const big: list[int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]\nfn a() -> int { return big[19] }\nfn b() -> int { return big[0] + len(big) }\nfn main() { print(a() + b()) }\n' > /dev/null
+both "41 " && CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --mix 1 2>&1 | grep -q ' 0 never freed' && CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q ' 0 never freed'; reg $? "a long constant list used by two functions is not reported as never freed"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
