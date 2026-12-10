@@ -136,6 +136,7 @@ pub const RT: &[(&str, usize)] = &[
     ("rotate_left", 2),
     ("is_float", 1),
     ("starts_with", 2),
+    ("find_from", 3),
     ("ends_with", 2),
     ("text_contains", 2),
     ("replace", 3),
@@ -1927,6 +1928,9 @@ impl<'a> Ck<'a> {
                         x.ty = ty;
                         return Ok(());
                     }
+                    None if RT.iter().skip(HIDDEN).any(|r| r.0 == name.as_str()) || SUGAR.contains(&name.as_str()) => {
+                        return e(line, format!("`{name}` is built in, and a built-in can be called but is not a value to pass: wrap it in a function of your own, `fn my_{name}(...) {{ return {name}(...) }}`, and pass that"))
+                    }
                     None => return e(line, format!("unknown variable `{name}`")),
                 },
             },
@@ -2425,6 +2429,7 @@ impl<'a> Ck<'a> {
             ("trim_right", [Text]) => ("trim_right", Text),
             ("join", [List(t), Text]) if **t == Text => ("join", Text),
             ("find", [Text, Text]) => ("find", Int),
+            ("find" | "find_from" | "index_of", [Text, Text, Int]) => ("find_from", Int),
             ("lower", [Text]) => ("lower", Text),
             ("upper", [Text]) => ("upper", Text),
             ("is_int", [Text]) => ("is_int", Bool),
@@ -2499,7 +2504,7 @@ fn usage(name: &str) -> &'static str {
         "words" => "words(text) -> list[text]",
         "is_digit" | "is_alpha" | "is_space" => "(int) -> bool, for one byte such as ord(t, i)",
         "join" => "join(list[text], separator text) -> text",
-        "find" => "find(text, text) -> int",
+        "find" => "find(text, text) -> int, or find(text, text, from) to look at or after a byte position",
         "trim" | "lower" | "upper" => "(text) -> text",
         "min" | "max" => "(int, int) or (float, float)",
         "abs" => "abs(int | float | big)",

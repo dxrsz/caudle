@@ -32,6 +32,11 @@ fn text() -> String {
 }
 
 /// Writes the library into a database that does not have this version of it.
+/// Whether the database in this folder holds this build's library.
+pub fn current(dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(dir.join("std")).ok().as_deref() == Some(crate::db::hash(&text()).as_str())
+}
+
 pub fn ensure(db: &mut Db) -> Result<(), String> {
     let source = text();
     let version = crate::db::hash(&source);

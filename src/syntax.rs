@@ -630,7 +630,7 @@ impl Parser {
             Tok::Ident(w) if w == "then" || w == "do" => "; a block starts with `{`",
             Tok::Ident(w) if w == "in" && want.contains("end of the statement") => "; there is no `in` operator: for a map use `has(m, key)`, for a text `find(t, part) >= 0`, for a list a loop",
             Tok::Ident(w) if w == "if" && want.contains("end of the statement") => "; a value chosen by a condition is written `if c { a } else { b }`",
-            Tok::Sym("(") if want.contains("end of the statement") => "; values have no methods: `x.f(y)` is written `f(x, y)`",
+            Tok::Sym("(") if want.contains("end of the statement") || want == "`)`" || want == "`]`" || want == "`}`" || want == "`{`" => "; values have no methods: `x.f(y)` is written `f(x, y)` (`xs.len()` is `len(xs)`), and a function held in a field is called through a name: `let f = x.f` then `f(y)`",
             Tok::Sym(":") if want == "`{`" => "; a block is written `{ ... }`, not with `:`",
             _ => "",
         };

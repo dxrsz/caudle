@@ -240,15 +240,29 @@ fn format_datetime(dt: DateTime, pattern: text) -> text {
   return _format(_fdiv(dt.seconds, 86400), _fmod(dt.seconds, 86400), pattern)
 }
 
-// The DateTime in ISO 8601 text: "2026-03-09T14:05:00", also with a space for the T, without seconds, date only, or with a final Z.
+// The DateTime in ISO 8601 text: "2026-03-09T14:05:00", also with a space for the T, without seconds, or date only. A fraction of a second (".123") is dropped. A final "Z" changes nothing; a final offset ("+02:00", "-0500") is taken off, so the result is the same moment in UTC.
 fn parse_datetime(t: text) -> result[DateTime] {
   var s = t
+  var offset = 0
   if len(s) > 0 && ord(s, len(s) - 1) == 'Z' { s = substr(s, 0, len(s) - 1) }
   if len(s) > 10 && ord(s, 10) == ' ' { s = substr(s, 0, 10) + "T" + substr(s, 11, len(s)) }
+  // An offset is a sign after the time, then hh:mm or hhmm.
+  var k = len(s) - 1
+  while k > 10 && (is_digit(ord(s, k)) || ord(s, k) == ':') { k -= 1 }
+  if k > 10 && (ord(s, k) == '+' || ord(s, k) == '-') {
+    let digits = replace(substr(s, k + 1, len(s)), ":", "")
+    if len(digits) != 4 || !is_digits(digits) { return err("date: the offset \"" + substr(s, k, len(s)) + "\" in \"" + t + "\" is not +hh:mm or +hhmm") }
+    offset = (parse_int(substr(digits, 0, 2)) * 60 + parse_int(substr(digits, 2, 4))) * 60
+    if ord(s, k) == '-' { offset = -offset }
+    s = substr(s, 0, k)
+  }
+  let dot = find(s, ".", 11)
+  if dot > 0 && dot + 1 < len(s) && is_digits(substr(s, dot + 1, len(s))) { s = substr(s, 0, dot) }
   let colons = len(split(s, ":")) - 1
-  if colons == 0 { return _parse(s, "YYYY-MM-DD") }
-  if colons == 1 { return _parse(s, "YYYY-MM-DD[T]hh:mm") }
-  return _parse(s, "YYYY-MM-DD[T]hh:mm:ss")
+  var dt = _parse(s, "YYYY-MM-DD")
+  if colons == 1 { dt = _parse(s, "YYYY-MM-DD[T]hh:mm") }
+  if colons >= 2 { dt = _parse(s, "YYYY-MM-DD[T]hh:mm:ss") }
+  return ok(add_seconds(dt?, -offset))
 }
 
 // The DateTime written in t by the pattern, which must have YYYY, a month and a day; missing time fields are 0.

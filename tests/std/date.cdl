@@ -348,7 +348,11 @@ test datetime_text {
   expect iso_datetime(parse_datetime("1969-12-31T23:59:59")?) == "1969-12-31T23:59:59"
   expect !is_ok(parse_datetime("2026-03-09T24:00:00"))
   expect !is_ok(parse_datetime("2026-03-09T14:5:00"))
-  expect !is_ok(parse_datetime("2026-03-09T14:05:00.5"))
+  expect iso_datetime(parse_datetime("2026-03-09T14:05:00.5")?) == "2026-03-09T14:05:00"
+  expect iso_datetime(parse_datetime("2026-03-09T14:05:00.123+02:00")?) == "2026-03-09T12:05:00"
+  expect iso_datetime(parse_datetime("2026-03-09 14:05-0530")?) == "2026-03-09T19:35:00"
+  expect !is_ok(parse_datetime("2026-03-09T14:05:00+2"))
+  expect !is_ok(parse_datetime("2026-03-09T14:05:00.x"))
   expect !is_ok(parse_datetime("2026-03-09T"))
   expect !is_ok(parse_datetime(""))
   expect !is_ok(parse_datetime("2026-02-30T00:00:00"))

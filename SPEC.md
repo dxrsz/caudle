@@ -25,7 +25,7 @@ directory is `$CAUDLE_DB`, or `./caudle.db`.
 | `caudle replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. |
 | `caudle test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test; `--list` says where each stands; `--uncovered [SCOPE]` lists the functions no passing test called when it last ran. |
 | `caudle deps NAME` / `caudle users NAME` | What NAME relies on / what relies on NAME. |
-| `caudle run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
+| `caudle run [-- ARG...]` | Run `fn main()`. Standard input and output are the program's; what follows `--` is its `args()`. Code runs compiled where it can; anything just edited is interpreted for that run. |
 
 `caudle COMMAND --help` prints that command's options. Other commands exist (`view`, `check`, `status`, `warm`, `build -o FILE`,
 `reindex`; see `caudle help`) but are not needed to write programs.
@@ -743,7 +743,7 @@ Text (positions count bytes, from 0):
 | `substr(t, from, to)` | Bytes `from` up to but not including `to`. Fault unless `0 <= from <= to <= len(t)`. |
 | `ord(t, i)` | The byte at position `i` as an int. Fault if out of range. |
 | `chr(n)` | A one-byte text, `n` from 0 to 255. |
-| `find(t, part)` | Position of the first occurrence of `part`, or `-1`. |
+| `find(t, part)`, `find(t, part, from)` | Position of the first occurrence of `part`, or `-1`; with `from`, the first at or after that byte, so a loop can walk every occurrence. |
 | `split(t, sep)` | The pieces of `t` between occurrences of `sep`. `split("a,,b", ",")` is `["a", "", "b"]`; `split("", ",")` is `[""]`. `sep` must not be empty. |
 | `fields(t)` | The pieces of `t` separated by runs of spaces, tabs and line ends (`\r`, `\n`), with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
 | `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. A text of only separators gives an empty list. |
@@ -890,7 +890,7 @@ lists a module with a line about each function.
 
 | Call | Gives |
 |---|---|
-| `args()` | The program's arguments (`list[text]`); empty under `caudle run`. |
+| `args()` | The program's arguments (`list[text]`). Under `caudle run`, those after `--`: `caudle run -- config.json in.log`. |
 | `env(name)` | An environment variable, or `""`. |
 | `read_file(path)` | `result[text]`: the whole file. |
 | `write_file(path, t)`, `append_file(path, t)` | `result[int]`: the bytes written. |

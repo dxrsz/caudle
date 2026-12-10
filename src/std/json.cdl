@@ -194,9 +194,7 @@ fn at(v: Value, path: text) -> result[Value] {
 
 // The position of `part` in `t` at or after `from`, or -1.
 fn find_from(t: text, part: text, from: int) -> int {
-  let k = find(substr(t, from, len(t)), part)
-  if k < 0 { return -1 }
-  return from + k
+  return find(t, part, from)
 }
 
 // The whole number in `v`, or an error naming what was found instead.
@@ -749,7 +747,10 @@ fn parse_number(t: text, mut pos: int) -> result[Value] {
   }
   let s = substr(t, start, pos)
   if whole && fits_int(s) { return ok(Value.Int(parse_int(s))) }
-  return ok(Value.Float(parse_float(s)))
+  let x = parse_float(s)
+  // (Only an infinity is not equal to itself less itself.)
+  if x - x != 0.0 { return err(expected(t, start, "a number small enough to be a float")) }
+  return ok(Value.Float(x))
 }
 
 // Whether the digits `s` (with an optional '-', no leading zeros) fit in an int.

@@ -787,18 +787,29 @@ API int64_t tr_text_cmp(int64_t aw, int64_t bw) {
   return a->len < b->len ? -1 : a->len > b->len;
 }
 
+/* Where `s` next occurs in `t` at or after `from`, or -1. The first byte is
+ * looked for a stretch at a time, so a long text is searched quickly. */
+static int64_t tr_seek(const tr_text *t, const tr_text *s, int64_t from) {
+  if (from < 0) from = 0;
+  if (s->len == 0) return from <= t->len ? from : -1;
+  int64_t last = t->len - s->len;
+  while (from <= last) {
+    const char *p = memchr(t->d + from, s->d[0], (size_t)(last + 1 - from));
+    if (!p) return -1;
+    from = p - t->d;
+    if (memcmp(p, s->d, (size_t)s->len) == 0) return from;
+    from++;
+  }
+  return -1;
+}
+
 API int64_t tr_split(int64_t tw, int64_t sw) {
   tr_text *t = (tr_text *)tw, *s = (tr_text *)sw;
   if (s->len == 0) tr_die("split: the separator is empty");
-  int64_t out = tr_ref_list(8), start = 0, i = 0;
-  while (i + s->len <= t->len) {
-    if (memcmp(t->d + i, s->d, (size_t)s->len) == 0) {
-      tr_push_own(out, tr_text_new((int64_t)(t->d + start), i - start));
-      i += s->len;
-      start = i;
-    } else {
-      i++;
-    }
+  int64_t out = tr_ref_list(8), start = 0, i;
+  while ((i = tr_seek(t, s, start)) >= 0) {
+    tr_push_own(out, tr_text_new((int64_t)(t->d + start), i - start));
+    start = i + s->len;
   }
   tr_push_own(out, tr_text_new((int64_t)(t->d + start), t->len - start));
   return out;
@@ -858,10 +869,13 @@ API int64_t tr_join(int64_t lw, int64_t sw) {
 }
 
 API int64_t tr_find(int64_t tw, int64_t sw) {
-  tr_text *t = (tr_text *)tw, *s = (tr_text *)sw;
-  for (int64_t i = 0; i + s->len <= t->len; i++)
-    if (memcmp(t->d + i, s->d, (size_t)s->len) == 0) return i;
-  return -1;
+  tr_text *s = (tr_text *)sw;
+  return s->len == 0 ? 0 : tr_seek((tr_text *)tw, s, 0);
+}
+
+/* The same, looking only at or after byte `from` (below 0 counts as 0). */
+API int64_t tr_find_from(int64_t tw, int64_t sw, int64_t from) {
+  return tr_seek((tr_text *)tw, (tr_text *)sw, from);
 }
 
 static int64_t tr_recase(int64_t tw, int upper) {
@@ -1476,6 +1490,17 @@ API void tr_set_args(int argc, char **argv) {
 API int64_t tr_args(void) {
   int64_t out = tr_ref_list(4);
   for (int i = 1; i < tr_argc; i++) tr_push_own(out, tr_text_new((int64_t)tr_argv[i], (int64_t)strlen(tr_argv[i])));
+#ifndef __wasm__
+  /* Under `caudle run -- a b`, the tool leaves them here, each ended by
+   * the byte 31. */
+  const char *given = tr_argv ? NULL : getenv("CAUDLE_RUN_ARGS");
+  while (given && *given) {
+    const char *end = strchr(given, 31);
+    if (!end) break;
+    tr_push_own(out, tr_text_new((int64_t)given, (int64_t)(end - given)));
+    given = end + 1;
+  }
+#endif
   return out;
 }
 
@@ -1946,23 +1971,20 @@ API int64_t tr_text_contains(int64_t tw, int64_t sw) { return tr_find(tw, sw) >=
 API int64_t tr_replace(int64_t tw, int64_t fw, int64_t ow) {
   tr_text *t = (tr_text *)tw, *f = (tr_text *)fw, *o = (tr_text *)ow;
   if (f->len == 0) return tr_retain(tw); /* nothing to look for: nothing changes */
-  int64_t n = 0;
-  for (int64_t i = 0; i + f->len <= t->len;) {
-    if (memcmp(t->d + i, f->d, (size_t)f->len) == 0) { n++; i += f->len; } else i++;
-  }
+  int64_t n = 0, i, at = 0;
+  for (i = 0; (i = tr_seek(t, f, i)) >= 0; i += f->len) n++;
   if (n == 0) return tr_retain(tw);
   tr_text *r = tr_mem_bytes(sizeof(tr_text) + (size_t)(t->len + n * (o->len - f->len)));
   r->len = t->len + n * (o->len - f->len);
   char *p = r->d;
-  for (int64_t i = 0; i < t->len;) {
-    if (i + f->len <= t->len && memcmp(t->d + i, f->d, (size_t)f->len) == 0) {
-      memcpy(p, o->d, (size_t)o->len);
-      p += o->len;
-      i += f->len;
-    } else {
-      *p++ = t->d[i++];
-    }
+  while ((i = tr_seek(t, f, at)) >= 0) {
+    memcpy(p, t->d + at, (size_t)(i - at));
+    p += i - at;
+    memcpy(p, o->d, (size_t)o->len);
+    p += o->len;
+    at = i + f->len;
   }
+  memcpy(p, t->d + at, (size_t)(t->len - at));
   return (int64_t)r;
 }
 

@@ -222,7 +222,9 @@ impl<'a> Pr<'a> {
                 let args = &shown;
                 // Equality on a type parameter is always written `==`: the
                 // hidden argument it carries is not for writing.
-                if n == "@eq_any" && args.len() == 2 {
+                // So is equality on whole values: beside it an empty `[]`
+                // takes its type from the other side.
+                if (n == "@eq_any" || n == "@eq") && args.len() == 2 {
                     return self.infix(Op::Eq, &args[0], &args[1], min);
                 }
                 if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@list_concat" || n == "@text_eq" || n == "@eq") {
@@ -279,7 +281,7 @@ impl<'a> Pr<'a> {
             EK::Not(v) => {
                 if let EK::Call(n, args, _) = &v.kind {
                     let shown: Vec<&Expr> = args.iter().filter(|a| !matches!(a.kind, EK::Flag(_))).collect();
-                    if (n == "@eq_any" || (self.sugar && (n == "@text_eq" || n == "@eq"))) && shown.len() == 2 {
+                    if (n == "@eq_any" || n == "@eq" || (self.sugar && n == "@text_eq")) && shown.len() == 2 {
                         return self.infix(Op::Ne, shown[0], shown[1], min);
                     }
                 }

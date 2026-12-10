@@ -1212,8 +1212,8 @@ fn real_main() -> R<()> {
         let _ = std::fs::remove_file(dir.join("index"));
     }
     if cmd == "run" {
-        if let Some(bad) = rest.iter().find(|a| !["--interp", "--no-warm", "--stats", "--mix", "0", "1"].contains(&a.as_str())) {
-            return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats and --mix 0|1"));
+        if let Some(bad) = rest.iter().take_while(|a| *a != "--").find(|a| !["--interp", "--no-warm", "--stats", "--mix", "0", "1"].contains(&a.as_str())) {
+            return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats and --mix 0|1, then `--` and the program's own arguments"));
         }
     }
     let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "rm-param" | "replace" | "add-field");
@@ -1223,7 +1223,12 @@ fn real_main() -> R<()> {
     if cmd == "put" {
         let _ = PUT_TEXT.set(read_inputs(rest)?);
     }
-    let mut db = Db::open(&dir, writes || matches!(cmd.as_str(), "reindex" | "bundle"))?;
+    // The library is in every database from its first use, whatever that is.
+    let fresh = !caudle::stdlib::current(&dir);
+    let mut db = Db::open(&dir, writes || fresh || matches!(cmd.as_str(), "reindex" | "bundle"))?;
+    if fresh {
+        caudle::stdlib::ensure(&mut db)?;
+    }
     let mut result = command(&mut db, &cmd, rest);
     if result.is_ok() && writes && !rest.iter().any(|a| a == "--dry-run") {
         result = refresh_bundles(&mut db, false);
@@ -1629,6 +1634,15 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         "warm" => warm(db, has("--quiet"))?,
         "run" => {
             // --mix 0|1 (for testing): interpret every function with that id parity.
+            // What follows `--` is for the program: its `args()`.
+            let (rest, given) = match rest.iter().position(|a| a == "--") {
+                Some(i) => (&rest[..i], &rest[i + 1..]),
+                None => (rest, &rest[rest.len()..]),
+            };
+            let has = |flag: &str| rest.iter().any(|a| a == flag);
+            if !given.is_empty() {
+                std::env::set_var("CAUDLE_RUN_ARGS", given.iter().map(|a| format!("{a}\x1f")).collect::<String>());
+            }
             let mix = rest.iter().position(|a| a == "--mix").and_then(|i| rest.get(i + 1)).and_then(|v| v.parse().ok());
             run(db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix)?
         }

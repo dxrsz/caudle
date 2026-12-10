@@ -125,6 +125,8 @@ fn parse_rows(t: text, sep: int) -> result[(list[list[text]], list[int])] {
   var line = 1
   var row_line = 1
   var pos = 0
+  // A byte-order mark, which spreadsheets write first, is not data.
+  if n >= 3 && ord(t, 0) == 239 && ord(t, 1) == 187 && ord(t, 2) == 191 { pos = 3 }
   var last_quoted = false
   while true {
     if pos < n && ord(t, pos) == '"' {

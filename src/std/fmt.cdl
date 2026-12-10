@@ -104,11 +104,7 @@ fn text_width(t: text) -> int {
 
 // The byte position of the first `part` in t at or after byte `from`, or -1 (from is clamped into 0..len(t)).
 fn index_of(t: text, part: text, from: int) -> int {
-  let start = max(0, min(from, len(t)))
-  if start == 0 { return find(t, part) }
-  let at = find(substr(t, start, len(t)), part)
-  if at < 0 { return -1 }
-  return at + start
+  return find(t, part, max(0, min(from, len(t))))
 }
 
 // How many times part occurs in t without overlapping, counted from the left; 0 for an empty part.
