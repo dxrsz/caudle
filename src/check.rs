@@ -2138,7 +2138,7 @@ impl<'a> Ck<'a> {
             if self.lambdas > 0 {
                 return e(line, "`?` on an option cannot be used inside `|...|`: use `match`, or `value_or(x, default)`".into());
             }
-            if !matches!(self.ret, Ty::Opt(_)) {
+            if !matches!(self.ret, Ty::Opt(_)) && !self.in_test {
                 return e(line, "`?` on an option returns `none` from this function, so the function must itself return an option[...]; otherwise say what `none` means here with `match` or `value_or(x, default)`".into());
             }
             let at = |kind: EK| Expr { kind, ty: Ty::Unit, line };
@@ -2146,7 +2146,12 @@ impl<'a> Ck<'a> {
             let arm = |variant: &str, binds: Vec<(String, usize)>, value: Expr| Arm { variant: variant.into(), binds, tys: Vec::new(), tag: 0, body: vec![Stmt { kind: SK::Expr(value), line }], line };
             let arms = vec![
                 arm("some", vec![("?".to_string(), 0)], at(EK::Local("?".into(), 0))),
-                arm("none", Vec::new(), at(EK::Leave(Some(Box::new(at(EK::Variant("option".into(), "None".into(), Vec::new(), 1))))))),
+                // (In a test there is nothing to return to: the test fails.)
+                if self.in_test {
+                    arm("none", Vec::new(), at(EK::Call("fault".into(), vec![at(EK::Str("`?` on an option that is `none`".into(), std::cell::Cell::new(0)))], Callee::Unresolved)))
+                } else {
+                    arm("none", Vec::new(), at(EK::Leave(Some(Box::new(at(EK::Variant("option".into(), "None".into(), Vec::new(), 1)))))))
+                },
             ];
             *x = at(EK::Match(Box::new(Stmt { kind: SK::Match { subject, arms, els: None, mutable: false }, line })));
             self.subject_checked = true;

@@ -922,4 +922,7 @@ r4 'enum Lp[T] { Only(me: Lp[T], v: T) }\n' | grep -q 'Add a variant that holds 
 r4 'struct N { next: option[N], kids: list[N] }\nenum L { End, Cons(v: int, rest: L) }\nstruct A { b: (int, B) }\nstruct B { a: list[A] }\nenum E { X(a: A), Y(e: E) }\nfn main() { print(len(N { next: none, kids: [] }.kids)) }\n' > /dev/null
 both "0 "; reg $? "types that hold themselves through an option, a list or another variant are fine"
 
+r4 'fn half(n: int) -> option[int] { return if n % 2 == 0 { some(n / 2) } else { none } }\ntest evens {\n  let x = half(4)?\n  expect x == 2\n  expect half(8)? == 4\n}\ntest odd {\n  let x = half(3)?\n  expect x == 2\n}\n' > /dev/null
+"$T" --db "$W/r4.db" test 2>&1 | tr '\n' ' ' | grep -q '1 of them failing.*still failing odd: `?` on an option that is `none`' && "$T" --db "$W/r4.db" show odd | grep -q 'let x: int = half(3)?'; reg $? "in a test, ? on an option that is none fails the test, and is shown as ? again"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

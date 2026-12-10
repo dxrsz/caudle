@@ -151,7 +151,8 @@ test money::percent_rounds_down {
   the tests that cover a definition.
 - `expect` is only for tests. In a function, use `if` and `fault`.
 - In a test, `?` on a result that is an error fails the test with that
-  error: `expect parse("B12")?.row == 12`.
+  error: `expect parse("B12")?.row == 12`. `?` on an option that is
+  `none` fails it likewise.
 - A test is named like any definition: under a `scope cell` line,
   `test parses { ... }` is `cell::parses`.
 
