@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-40";
+pub const VERSION: &str = "cgen-41";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1637,7 +1637,7 @@ impl<'a> Gen<'a> {
         }
         let mut changed = vec![false; self.slots.len()];
         assigned(body, &mut changed);
-        let (mut loops, early) = (false, std::cell::Cell::new(false));
+        let (mut loops, early, apart) = (false, std::cell::Cell::new(false), std::cell::Cell::new(false));
         let mut by: Vec<Path> = Vec::new();
         let counter = |i: &Expr| matches!(&unheld(i).kind, EK::Local(_, at) if *at == slot);
         walk(
@@ -1645,6 +1645,8 @@ impl<'a> Gen<'a> {
             &mut |e| match &e.kind {
                 EK::Index(l, i) if counter(i) => by.extend(path_of(l)),
                 EK::Try(_) | EK::Leave(_) => early.set(true),
+                // (A function written in place is written once in C.)
+                EK::Lambda(_) => apart.set(true),
                 _ => {}
             },
             &mut |s| match &s.kind {
@@ -1653,13 +1655,42 @@ impl<'a> Gen<'a> {
                 _ => {}
             },
         );
-        if changed[slot] || loops {
+        if changed[slot] || loops || apart.get() {
             return Vec::new();
         }
+        // Nothing that can stop the loop comes before the first write: only
+        // sums of numbers, variables, and items at the counter of the
+        // lists the range is inside.
+        fn calm(e: &Expr, at: &dyn Fn(&Expr) -> bool) -> bool {
+            match &e.kind {
+                EK::Int(_) | EK::Float(_) | EK::Bool(_) | EK::Hex(..) | EK::Local(..) => true,
+                EK::Bin(op, l, r) => !(matches!(op, Op::Div | Op::Mod) && l.ty == Ty::Int) && calm(l, at) && calm(r, at),
+                EK::Neg(v) | EK::Not(v) => calm(v, at),
+                EK::Index(..) => at(e),
+                _ => false,
+            }
+        }
+        let at = |e: &Expr| matches!(&e.kind, EK::Index(l, i) if counter(i) && path_of(l).is_some_and(|p| by.contains(&p)));
+        let certain = |path: &Path| {
+            for s in body {
+                match &s.kind {
+                    SK::Assign(to, v) if at(to) && calm(v, &at) => {
+                        let EK::Index(l, _) = &to.kind else { unreachable!() };
+                        if path_of(l).as_ref() == Some(path) {
+                            return true;
+                        }
+                    }
+                    SK::Let { init, .. } if calm(init, &at) => {}
+                    SK::Assign(Expr { kind: EK::Local(..), .. }, v) if calm(v, &at) => {}
+                    _ => return false,
+                }
+            }
+            false
+        };
         let mut out: Vec<(Path, bool)> = Vec::new();
         for h in &self.hoisted {
             if by.contains(&h.path) && !out.iter().any(|o| o.0 == h.path) {
-                let first = !early.get() && body.iter().any(|s| matches!(&s.kind, SK::Assign(Expr { kind: EK::Index(l, _), .. }, _) if path_of(l).as_ref() == Some(&h.path)));
+                let first = !early.get() && certain(&h.path);
                 out.push((h.path.clone(), first));
             }
         }
@@ -1684,8 +1715,10 @@ impl<'a> Gen<'a> {
             if *first {
                 let h = self.hoisted.iter().find(|h| h.path == *p).unwrap();
                 let (list, len, items, own, whole) = (h.list.clone(), h.len.clone(), h.items.clone(), h.own.clone(), h.whole.clone());
+                // (What holds the list is made this code's own only then too.)
+                self.line(&format!("if ({lo} < {hi} && !{own}) {{"));
                 let at = self.place(&whole, &mut Vec::new().into_iter());
-                self.line(&format!("if ({lo} < {hi} && !{own}) {{ {list} = tr_own((int64_t){at}); {len} = ((tr_list *){list})->len; {items} = ((tr_list *){list})->d; {own} = 1; }}"));
+                self.line(&format!("{list} = tr_own((int64_t){at}); {len} = ((tr_list *){list})->len; {items} = ((tr_list *){list})->d; {own} = 1; }}"));
             }
         }
         self.fast.push((slot, quick));

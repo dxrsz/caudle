@@ -912,6 +912,23 @@ pub fn assigned(body: &[Stmt], to: &mut Vec<bool>) {
     }
 }
 
+/// Whether a `match` or `if` used as a value gives, in some arm, what only
+/// an option can be: `none` (unless a variable has that name) or `some(...)`.
+fn optional(e: &Expr, hidden: bool) -> bool {
+    let last = |body: &[Stmt]| matches!(body.last(), Some(Stmt { kind: SK::Expr(v), .. }) if optional(v, hidden));
+    match &e.kind {
+        EK::Local(n, _) => n == "none" && !hidden,
+        EK::Variant(en, _, _, _) => en == "option",
+        EK::Call(n, _, _) => n == "some" || n == "@some",
+        EK::IfElse(_, a, b) => optional(a, hidden) || optional(b, hidden),
+        EK::Match(s) => match &s.kind {
+            SK::Match { arms, els, .. } => arms.iter().any(|a| last(&a.body)) || els.as_ref().is_some_and(|b| last(b)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 struct Ck<'a> {
     env: &'a Env,
     scopes: Vec<Vec<(String, usize, Ty, bool)>>,
@@ -1770,6 +1787,13 @@ impl<'a> Ck<'a> {
         let line = x.line;
         let EK::Try(inner) = &mut x.kind else { return self.expr(x, want) };
         let wanted = want.map(|t| Ty::Result(Box::new(t.clone())));
+        // (Where the wanted type decides what a part is, and a part is a
+        // `none` or a `some(...)`, it is an option that is wanted.)
+        let hidden = self.scopes.iter().flatten().any(|v| v.0 == "none");
+        let wanted = match want {
+            Some(t) if optional(inner, hidden) => Some(Ty::Opt(Box::new(t.clone()))),
+            _ => wanted,
+        };
         self.expr(inner, wanted.as_ref())?;
         // On an option: its value, or `none` returned from this function.
         // It is the `match` that says so, and is shown as `?` again.
@@ -1785,7 +1809,7 @@ impl<'a> Ck<'a> {
             let arm = |variant: &str, binds: Vec<(String, usize)>, value: Expr| Arm { variant: variant.into(), binds, tys: Vec::new(), tag: 0, body: vec![Stmt { kind: SK::Expr(value), line }], line };
             let arms = vec![
                 arm("some", vec![("?".to_string(), 0)], at(EK::Local("?".into(), 0))),
-                arm("none", Vec::new(), at(EK::Leave(Some(Box::new(at(EK::Local("none".into(), 0))))))),
+                arm("none", Vec::new(), at(EK::Leave(Some(Box::new(at(EK::Variant("option".into(), "None".into(), Vec::new(), 1))))))),
             ];
             *x = at(EK::Match(Box::new(Stmt { kind: SK::Match { subject, arms, els: None, mutable: false }, line })));
             self.subject_checked = true;

@@ -1375,3 +1375,21 @@ Asked for and not there: nested and tuple patterns; struct update;
 generic structs; enum values without a heap block; truncating a list;
 `map_err`; a jump table for `match` on constants; statistics when a
 program ends by `exit`.
+
+## Round thirteen (hunter): unchecked counted loops and `?` on options
+
+About 5,400 generated programs, each run seven ways and through both
+read-backs, plus about 70 written by hand. The loop change gave the
+interpreter's output, fault, fault index and earlier writes in every
+case (ranges negative, reversed, empty, at the int limits; bounds with
+effects; lists shrunk, reassigned or stored elsewhere in the body), and
+no leak or use after free turned up. Five bugs, all fixed:
+
+- `o?` returned the user's own variable when one was named `none`.
+- A function written in place inside such a loop was written twice in
+  C, so `build` failed (53 of the first 400 generated programs).
+- `(match ... { none { none } })?` was refused: the stored form lost its
+  brackets, and the `none` could not be typed where a type was given.
+- A shared list was copied before the loop even when the loop stopped
+  (a fault, `exit`) before its first write; the interpreter copies none.
+- An empty loop over a list in a shared struct's field copied the struct.

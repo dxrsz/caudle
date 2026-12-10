@@ -343,7 +343,7 @@ impl<'a> Pr<'a> {
                 let a: Vec<String> = parts.iter().map(|a| self.expr(a, 1)).collect();
                 format!("({})", a.join(", "))
             }
-            EK::Try(v) => format!("{}?", self.expr(v, 11)),
+            EK::Try(v) => self.asked(v),
             EK::Leave(Some(v)) => format!("return {}", self.expr(v, 1)),
             EK::Leave(None) => "return".to_string(),
             EK::Lambda(l) => {
@@ -396,7 +396,7 @@ impl<'a> Pr<'a> {
                 let SK::Match { subject, arms, els, .. } = &s.kind else { unreachable!() };
                 // (`x?` on an option is the `match` that it means.)
                 if arms.len() == 2 && arms[0].binds.first().is_some_and(|b| b.0 == "?") {
-                    return format!("{}?", self.expr(subject, 11));
+                    return self.asked(subject);
                 }
                 // (What comes before an arm's value: `let`s and calls.)
                 let value = |body: &[Stmt]| {
@@ -427,6 +427,13 @@ impl<'a> Pr<'a> {
                 format!("match {} {{ {} }}", self.expr(subject, 1), parts.join(" "))
             }
         }
+    }
+
+    /// `x?`. A `match` or `if` before the `?` keeps its brackets.
+    fn asked(&self, v: &Expr) -> String {
+        let inner = self.expr(v, 11);
+        let whole = (inner.starts_with("match ") || inner.starts_with("if ")) && !inner.ends_with('?');
+        if whole { format!("({inner})?") } else { format!("{inner}?") }
     }
 
     /// The right-hand side of a statement. A list too long for one line is
