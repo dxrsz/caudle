@@ -160,6 +160,7 @@ impl<'a> Pr<'a> {
             Ty::List(t) => format!("list[{}]", self.ty(t)),
             Ty::Map(k, v) => format!("{}[{}, {}]", if self.py { "dict" } else { "map" }, self.ty(k), self.ty(v)),
             Ty::Struct(n) => (self.namer)(n),
+            Ty::Of(n, args) => format!("{}[{}]", (self.namer)(n), args.iter().map(|t| self.ty(t)).collect::<Vec<_>>().join(", ")),
             Ty::Result(t) if **t == Ty::Unit => "result".to_string(),
             Ty::Result(t) => format!("result[{}]", self.ty(t)),
             Ty::Opt(t) => format!("option[{}]", self.ty(t)),
@@ -644,7 +645,9 @@ impl<'a> Pr<'a> {
             }
             ItemKind::Struct(fields) => {
                 let p: Vec<String> = fields.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
-                format!("struct {name} {{ {} }}", p.join(", "))
+                let types = crate::syntax::struct_tparams(fields);
+                let types = if types.is_empty() { String::new() } else { format!("[{}]", types.join(", ")) };
+                format!("struct {name}{types} {{ {} }}", p.join(", "))
             }
             ItemKind::RustFn { params, ret, .. } => {
                 let p: Vec<String> = params.iter().map(|p| format!("{}{}: {}", if p.mutable { "mut " } else { "" }, p.name, self.ty(&p.ty))).collect();
@@ -730,7 +733,9 @@ impl<'a> Pr<'a> {
                         out.push_str("    pass\n");
                     }
                 } else {
-                    out.push_str(&format!("struct {name} {{\n"));
+                    let types = crate::syntax::struct_tparams(fields);
+                    let types = if types.is_empty() { String::new() } else { format!("[{}]", types.join(", ")) };
+                    out.push_str(&format!("struct {name}{types} {{\n"));
                     for p in fields {
                         out.push_str(&format!("  {}: {},\n", p.name, self.ty(&p.ty)));
                     }

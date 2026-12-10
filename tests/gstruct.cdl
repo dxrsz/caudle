@@ -1,0 +1,78 @@
+// A pair of any two types.
+struct Pair[A, B] { first: A, second: B }
+struct Stack[T] { items: list[T], pushed: int }
+struct Node[T] { value: T, next: option[Node[T]] }
+struct Named { tag: text, at: Pair[int, int] }
+
+fn swap_pair[A, B](p: Pair[A, B]) -> Pair[B, A] {
+  return Pair { first: p.second, second: p.first }
+}
+
+fn put[T](mut s: Stack[T], x: T) {
+  push(s.items, x)
+  s.pushed += 1
+}
+
+fn take[T](mut s: Stack[T]) -> option[T] {
+  if len(s.items) == 0 { return none }
+  return some(pop(s.items))
+}
+
+fn firsts[A, B](ps: list[Pair[A, B]]) -> list[A] {
+  var out: list[A] = []
+  for p in ps { push(out, p.first) }
+  return out
+}
+
+fn chain[T](xs: list[T]) -> option[Node[T]] {
+  var head: option[Node[T]] = none
+  var i = len(xs) - 1
+  while i >= 0 {
+    head = some(Node { value: xs[i], next: head })
+    i -= 1
+  }
+  return head
+}
+
+fn total(n: option[Node[int]]) -> int {
+  match n {
+    some(node) { return node.value + total(node.next) }
+    none { return 0 }
+  }
+}
+
+fn width(p: Pair[text, list[int]]) -> int { return len(p.first) + len(p.second) }
+
+fn main() {
+  let p = Pair { first: 1, second: "one" }
+  let q = swap_pair(p)
+  var r: Pair[list[int], map[text, int]] = Pair { first: [], second: {} }
+  push(r.first, 4)
+  r.second["k"] = 2
+  let held = r
+  push(r.first, 5)
+  print(str(p.first) + p.second + q.first + str(q.second) + str(len(r.first)) + str(len(held.first)) + str(r.second["k"]))
+  print(str(p == Pair { first: 1, second: "one" }) + str(swap_pair(q) == p) + str(r == held))
+  var s: Stack[text] = Stack { items: [], pushed: 0 }
+  put(s, "a")
+  put(s, "b")
+  var n: Stack[Pair[int, float]] = Stack { items: [], pushed: 0 }
+  put(n, Pair { first: 3, second: 1.5 })
+  put(n, Pair { first: 4, second: 2.5 })
+  let top = take(n)
+  let got = value_or(take(s), "?") + value_or(take(s), "?") + value_or(take(s), "?")
+  match top {
+    some(t) { print(got + str(t.first) + str(t.second) + str(n.pushed) + str(len(n.items))) }
+    none { print("empty") }
+  }
+  let ps = [Pair { first: "x", second: 1 }, Pair { first: "y", second: 2 }]
+  let named = Named { tag: "n", at: Pair { first: 7, second: 8 } }
+  let ws = map(ps, |pp| pp.first + str(pp.second))
+  print(join(firsts(ps), "") + str(total(chain([1, 2, 3, 4]))) + str(named.at.first + named.at.second) + join(ws, ",") + str(width(Pair { first: "abc", second: [1, 2] })))
+  var m: map[text, Pair[int, list[text]]] = {}
+  m["a"] = Pair { first: 1, second: ["z"] }
+  push(m["a"].second, "w")
+  m["a"].first += 10
+  let t = (Pair { first: true, second: 'c' }, 3)
+  print(str(m["a"].first) + join(m["a"].second, "") + str(t.0.first) + str(t.0.second))
+}

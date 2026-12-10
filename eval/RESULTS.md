@@ -1500,3 +1500,13 @@ From its notes on the reference: `truncate`, `clear`, `swap` and
 `-9223372036854775808` can be written (it was refused as not fitting).
 Left as they are: a `context mut` of an enum type has no literal to
 start from, and `match mut` on a context goes through a parameter.
+
+Structs with type parameters. Asked for by the round-six and
+round-fourteen builders (each wrote the same struct or helper several
+times over for different types). `struct Entry[K, V] { key: K, value: V }`;
+a type names it with its types (`Entry[text, int]`), and a value is
+written as before, its types worked out from the fields or from the type
+wanted there. The same in the interpreter, both kinds of build and the
+read-backs; `add-field`, `rm-field` and `mv` work on them unchanged. Not
+yet: enums with type parameters, and holding an all-number one
+(`Pair[int, int]`) without a block.

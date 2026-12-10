@@ -33,9 +33,53 @@ pub enum Ty {
     /// `fn last[T](xs: list[T]) -> T`, and its position among them.
     Var(String, usize),
     Struct(String),
+    /// A struct with type parameters, and the types given for them:
+    /// `Pair[int, text]`.
+    Of(String, Vec<Ty>),
     /// The type of a binding whose value failed to check; it only exists
     /// while more errors are being collected.
     Error,
+}
+
+/// Whether a type mentions the type parameter of this number.
+pub fn ty_mentions(t: &Ty, i: usize) -> bool {
+    match t {
+        Ty::Var(_, v) => *v == i,
+        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => ty_mentions(t, i),
+        Ty::Map(k, v) => ty_mentions(k, i) || ty_mentions(v, i),
+        Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().any(|t| ty_mentions(t, i)),
+        Ty::Fn(ps, r) => ps.iter().any(|t| ty_mentions(t, i)) || ty_mentions(r, i),
+        _ => false,
+    }
+}
+
+/// The type parameters of a struct with these fields, in order: they are
+/// the ones its fields name.
+pub fn struct_tparams(fields: &[Param]) -> Vec<String> {
+    fn walk(t: &Ty, out: &mut Vec<Option<String>>) {
+        match t {
+            Ty::Var(n, i) => {
+                if out.len() <= *i {
+                    out.resize(*i + 1, None);
+                }
+                out[*i] = Some(n.clone());
+            }
+            Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => walk(t, out),
+            Ty::Map(k, v) => {
+                walk(k, out);
+                walk(v, out);
+            }
+            Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().for_each(|t| walk(t, out)),
+            Ty::Fn(ps, r) => {
+                ps.iter().for_each(|t| walk(t, out));
+                walk(r, out);
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    fields.iter().for_each(|f| walk(&f.ty, &mut out));
+    out.into_iter().map(|n| n.unwrap_or_else(|| "T".into())).collect()
 }
 
 impl std::fmt::Display for Ty {
@@ -68,6 +112,10 @@ impl std::fmt::Display for Ty {
             }
             Ty::Error => write!(f, "?"),
             Ty::Struct(n) => write!(f, "{n}"),
+            Ty::Of(n, args) => {
+                let parts: Vec<String> = args.iter().map(|t| t.to_string()).collect();
+                write!(f, "{n}[{}]", parts.join(", "))
+            }
         }
     }
 }
@@ -846,6 +894,16 @@ impl Parser {
                     }
                     _ => match self.tparams.iter().position(|t| *t == s) {
                         Some(i) => Ty::Var(s, i),
+                        // `Pair[int, text]`: a struct with type parameters.
+                        None if self.is_sym("[") => {
+                            self.p += 1;
+                            let mut args = vec![self.ty()?];
+                            while self.eat(",") {
+                                args.push(self.ty()?);
+                            }
+                            self.expect("]")?;
+                            Ty::Of(s, args)
+                        }
                         None => Ty::Struct(s),
                     },
                 })
@@ -997,17 +1055,48 @@ impl Parser {
         } else if self.is_kw("struct") {
             self.p += 1;
             let name = self.def_name("a struct name")?;
-            self.expect("{")?;
-            let mut fields = Vec::new();
-            loop {
-                self.skip_nl();
-                if self.eat("}") {
-                    break;
+            // `struct Name[T, U] { ... }`: types chosen where it is used.
+            let mut tparams = Vec::new();
+            if self.eat("[") {
+                while !self.is_sym("]") {
+                    let t = self.ident("a name for a type, such as T")?;
+                    if !t.as_bytes()[0].is_ascii_uppercase() {
+                        return Err(format!("line {line}: a type parameter starts with a capital letter: `{t}`"));
+                    }
+                    if tparams.contains(&t) {
+                        return Err(format!("line {line}: type parameter `{t}` is listed twice"));
+                    }
+                    tparams.push(t);
+                    if !self.eat(",") {
+                        break;
+                    }
                 }
-                fields.push(self.param()?);
-                if !self.eat(",") && !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym("}") {
-                    return self.err("`,` or `}`");
+                self.expect("]")?;
+                if tparams.is_empty() {
+                    return Err(format!("line {line}: `[]` after a struct's name lists its type parameters: `struct {name}[T] {{ ... }}`"));
                 }
+            }
+            self.tparams = tparams.clone();
+            let fields = (|| {
+                self.expect("{")?;
+                let mut fields = Vec::new();
+                loop {
+                    self.skip_nl();
+                    if self.eat("}") {
+                        break;
+                    }
+                    fields.push(self.param()?);
+                    if !self.eat(",") && !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym("}") {
+                        return self.err("`,` or `}`");
+                    }
+                }
+                Ok(fields)
+            })();
+            self.tparams.clear();
+            let fields: Vec<Param> = fields?;
+            // (The parameters are read back from the fields, so each is used.)
+            if let Some(t) = tparams.iter().enumerate().find(|(i, _)| !fields.iter().any(|f| ty_mentions(&f.ty, *i))) {
+                return Err(format!("line {line}: no field of `{name}` uses the type parameter `{}`; take it out", t.1));
             }
             Ok(Item { name, doc, kind: ItemKind::Struct(fields), line })
         } else {

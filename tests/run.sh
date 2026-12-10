@@ -181,6 +181,10 @@ load nums
 { cat tests/nums.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check nums /dev/null "$W/want" "structs of numbers held as the numbers: variables, parameters, results, fields, options, maps, lambdas"
 
+load gstruct
+{ cat tests/gstruct.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check gstruct /dev/null "$W/want" "structs with type parameters: made, read, changed, compared, in lists, maps, options and functions for any type"
+
 load consts
 { cat tests/consts.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check consts /dev/null "$W/want" "constants, and match on them"
@@ -828,5 +832,10 @@ r4 'enum Bag { Items(xs: list[int]), Empty }\nfn add(mut b: Bag, x: int) {\n  ma
 "$T" --db "$W/r4.db" build -o "$W/lent" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lent" > "$W/lent.out" 2>&1; grep -q '^50$' "$W/lent.out" && grep -q ' 0 values were copied' "$W/lent.out"; reg $? "an enum variable changed through a mut parameter is not copied in a built program"
 r4 'fn main() {\n  let a = -9223372036854775808\n  print(str(a) + " " + str(5 - 9223372036854775808) + " " + str(a - 1))\n}\n' > /dev/null
 both "-9223372036854775808 -9223372036854775803 9223372036854775807 "; reg $? "the smallest int can be written"
+
+r4 'struct Slot[T] { label: text, held: option[T] }\nfn fill[T](mut s: Slot[T], x: T) { s.held = some(x) }\nfn main() {\n  var s: Slot[list[int]] = Slot { label: "c", held: none }\n  fill(s, [4, 5])\n  let t = Slot { label: "c", held: some([4, 5]) }\n  print(str(s == t) + s.label)\n}\n' > /dev/null
+both "truec "; reg $? "a struct with a type parameter reads back from show and show --stored"
+r4 'struct Slot[T] { label: text, held: option[T] }\nfn f(s: Slot) -> int { return 1 }\nfn main() { print(1) }\n' | grep -q '`Slot` takes 1 type: write it with a type, like `Slot\[int\]`'; reg $? "a struct with type parameters named without them: the fix"
+r4 'struct Bad[T] { n: int }\nfn main() { print(1) }\n' | grep -q 'no field of `Bad` uses the type parameter `T`'; reg $? "an unused type parameter of a struct"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

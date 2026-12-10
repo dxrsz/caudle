@@ -387,7 +387,7 @@ fn retag_ty(t: &mut Ty, at: &[usize]) {
             ps.iter_mut().for_each(|t| retag_ty(t, at));
             retag_ty(r, at);
         }
-        Ty::Tuple(ts) => ts.iter_mut().for_each(|t| retag_ty(t, at)),
+        Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter_mut().for_each(|t| retag_ty(t, at)),
         _ => {}
     }
 }
@@ -712,6 +712,7 @@ pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
         // (A function value is a block: it may hold values of its own.)
         Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) | Ty::Opt(_) | Ty::Fn(..) => true,
         Ty::Struct(n) => !handle(n),
+        Ty::Of(..) => true,
         // Not known until the function runs; see `EK::Flag`.
         Ty::Var(..) => false,
         Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Mut(_) | Ty::Error => false,
@@ -724,7 +725,7 @@ fn mentions(t: &Ty, i: usize) -> bool {
         Ty::Var(_, v) => *v == i,
         Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => mentions(t, i),
         Ty::Map(k, v) => mentions(k, i) || mentions(v, i),
-        Ty::Tuple(ts) => ts.iter().any(|t| mentions(t, i)),
+        Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().any(|t| mentions(t, i)),
         Ty::Fn(ps, r) => ps.iter().any(|t| mentions(t, i)) || mentions(r, i),
         _ => false,
     }
@@ -736,7 +737,7 @@ pub fn has_var(t: &Ty) -> bool {
         Ty::Var(..) => true,
         Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => has_var(t),
         Ty::Map(k, v) => has_var(k) || has_var(v),
-        Ty::Tuple(ts) => ts.iter().any(has_var),
+        Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().any(has_var),
         Ty::Fn(ps, r) => ps.iter().any(has_var) || has_var(r),
         _ => false,
     }
@@ -748,16 +749,28 @@ fn has_var_of(t: &Ty, chosen: &[Option<Ty>]) -> bool {
         Ty::Var(_, i) => chosen.get(*i).map_or(false, |c| c.is_none()),
         Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => has_var_of(t, chosen),
         Ty::Map(k, v) => has_var_of(k, chosen) || has_var_of(v, chosen),
-        Ty::Tuple(ts) => ts.iter().any(|t| has_var_of(t, chosen)),
+        Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().any(|t| has_var_of(t, chosen)),
         Ty::Fn(ps, r) => ps.iter().any(|t| has_var_of(t, chosen)) || has_var_of(r, chosen),
         _ => false,
     }
 }
 
+/// How many type parameters a struct with these fields has.
+pub fn type_count(fields: &[(String, Ty)]) -> usize {
+    (0..).find(|i| !fields.iter().any(|f| crate::syntax::ty_mentions(&f.1, *i))).unwrap()
+}
+
+/// The fields of a struct with type parameters, for these types.
+pub fn fields_for(fields: &[(String, Ty)], args: &[Ty]) -> Vec<(String, Ty)> {
+    let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
+    fields.iter().map(|(n, t)| (n.clone(), subst(t, &chosen))).collect()
+}
+
 /// A type with the types chosen for its type parameters put in.
-fn subst(t: &Ty, chosen: &[Option<Ty>]) -> Ty {
+pub fn subst(t: &Ty, chosen: &[Option<Ty>]) -> Ty {
     match t {
-        Ty::Var(_, i) => chosen[*i].clone().unwrap_or_else(|| t.clone()),
+        Ty::Var(_, i) => chosen.get(*i).cloned().flatten().unwrap_or_else(|| t.clone()),
+        Ty::Of(n, ts) => Ty::Of(n.clone(), ts.iter().map(|t| subst(t, chosen)).collect()),
         Ty::List(t) => Ty::List(Box::new(subst(t, chosen))),
         Ty::Result(t) => Ty::Result(Box::new(subst(t, chosen))),
         Ty::Opt(t) => Ty::Opt(Box::new(subst(t, chosen))),
@@ -786,7 +799,7 @@ pub fn retype(f: &mut FnDef, chosen: &[(String, Ty)]) {
                 ty(k, c);
                 ty(v, c);
             }
-            Ty::Tuple(ts) => ts.iter_mut().for_each(|t| ty(t, c)),
+            Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter_mut().for_each(|t| ty(t, c)),
             Ty::Fn(ps, r) => {
                 ps.iter_mut().for_each(|t| ty(t, c));
                 ty(r, c);
@@ -900,6 +913,7 @@ pub fn fit(param: &Ty, arg: &Ty, chosen: &mut Vec<Option<Ty>>) -> bool {
         (Ty::List(p), Ty::List(a)) | (Ty::Result(p), Ty::Result(a)) | (Ty::Opt(p), Ty::Opt(a)) | (Ty::Mut(p), Ty::Mut(a)) => fit(p, a, chosen),
         (Ty::Map(pk, pv), Ty::Map(ak, av)) => fit(pk, ak, chosen) && fit(pv, av, chosen),
         (Ty::Tuple(ps), Ty::Tuple(az)) => ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)),
+        (Ty::Of(pn, ps), Ty::Of(an, az)) => pn == an && ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)),
         (Ty::Fn(ps, pr), Ty::Fn(az, ar)) => ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)) && fit(pr, ar, chosen),
         (p, a) => p == a,
     }
@@ -1255,12 +1269,14 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             if !upper {
                 return e(line, format!("struct names start with a capital letter: `{}`", item.name));
             }
+            ck.tparams = crate::syntax::struct_tparams(fields);
             for (i, f) in fields.iter().enumerate() {
                 ck.ty(&f.ty, line)?;
                 if fields[..i].iter().any(|g| g.name == f.name) {
                     return e(line, format!("field `{}` is listed twice", f.name));
                 }
             }
+            ck.tparams.clear();
         }
         ItemKind::Fn(f) => {
             if upper {
@@ -1560,8 +1576,28 @@ impl<'a> Ck<'a> {
                 if !self.env.structs.contains_key(n) && !self.env.enums.contains_key(n) {
                     return e(line, format!("unknown type `{n}`"));
                 }
+                if let Some((_, fields)) = self.env.structs.get(n) {
+                    let k = type_count(fields);
+                    if k > 0 {
+                        return e(line, format!("`{n}` takes {k} type{}: write it with {}, like `{n}[{}]`", if k == 1 { "" } else { "s" }, if k == 1 { "a type" } else { "a type for each" }, vec!["int"; k].join(", ")));
+                    }
+                }
                 self.deps.insert(n.clone());
                 Ok(())
+            }
+            Ty::Of(n, args) => {
+                let Some((_, fields)) = self.env.structs.get(n) else {
+                    return e(line, if self.env.enums.contains_key(n) { format!("`{n}` is an enum, and only structs and functions take type parameters: write `{n}`") } else { format!("unknown type `{n}`") });
+                };
+                let k = type_count(fields);
+                if k == 0 {
+                    return e(line, format!("`{n}` has no type parameters: write `{n}`"));
+                }
+                if k != args.len() {
+                    return e(line, format!("`{n}` takes {k} type{}, and {} {} given", if k == 1 { "" } else { "s" }, args.len(), if args.len() == 1 { "is" } else { "are" }));
+                }
+                self.deps.insert(n.clone());
+                args.iter().try_for_each(|t| self.ty(t, line))
             }
             _ => Ok(()),
         }
@@ -1859,6 +1895,14 @@ impl<'a> Ck<'a> {
             Ty::List(t) | Ty::Result(t) | Ty::Opt(t) => self.incomparable(t, seen),
             Ty::Map(_, v) => self.incomparable(v, seen),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.incomparable(t, seen)),
+            Ty::Of(n, args) => {
+                if seen.contains(n) {
+                    return None;
+                }
+                seen.push(n.clone());
+                let (_, fields) = self.env.structs.get(n)?;
+                fields_for(fields, args).iter().find_map(|f| self.incomparable(&f.1, seen))
+            }
             Ty::Struct(n) => {
                 if seen.contains(n) {
                     return None;
@@ -2780,8 +2824,11 @@ impl<'a> Ck<'a> {
                     x.ty = ts[i].clone();
                     return Ok(());
                 }
-                let Ty::Struct(s) = &obj.ty else {
-                    return e(line, format!("`.{fname}` needs a struct value, found {}", obj.ty));
+                let none = Vec::new();
+                let (s, of) = match &obj.ty {
+                    Ty::Struct(s) => (s, &none),
+                    Ty::Of(s, of) => (s, of),
+                    _ => return e(line, format!("`.{fname}` needs a struct value, found {}", obj.ty)),
                 };
                 let env = self.env;
                 let Some((_, fields)) = env.structs.get(s) else {
@@ -2792,7 +2839,8 @@ impl<'a> Ck<'a> {
                 };
                 *idx = i;
                 self.deps.insert(s.clone());
-                fields[i].1.clone()
+                let chosen: Vec<Option<Ty>> = of.iter().cloned().map(Some).collect();
+                subst(&fields[i].1, &chosen)
             }
             EK::Neg(v) => {
                 self.want(v, &Ty::Int, "the operand of `-`")?;
@@ -2820,12 +2868,34 @@ impl<'a> Ck<'a> {
                         return e(line, format!("field `{fname}` is given twice"));
                     }
                     given[i].2 = pos;
-                    self.want(&mut given[i].1, &fields[pos].1, &format!("field `{fname}`"))?;
+                }
+                // The struct's type parameters: from the type wanted here,
+                // and otherwise from the values given, in the order written.
+                let count = type_count(fields);
+                let mut chosen: Vec<Option<Ty>> = match want {
+                    Some(Ty::Of(n, args)) if n == name && args.len() == count => args.iter().cloned().map(Some).collect(),
+                    _ => vec![None; count],
+                };
+                for i in 0..given.len() {
+                    let (fname, pos) = (given[i].0.clone(), given[i].2);
+                    let ft = subst(&fields[pos].1, &chosen);
+                    if !has_var_of(&fields[pos].1, &chosen) {
+                        self.want(&mut given[i].1, &ft, &format!("field `{fname}`"))?;
+                        continue;
+                    }
+                    self.expr(&mut given[i].1, None)?;
+                    if !fit(&fields[pos].1, &given[i].1.ty, &mut chosen) {
+                        return e(given[i].1.line, format!("field `{fname}` must be {ft}, found {}", given[i].1.ty));
+                    }
                 }
                 if let Some(missing) = fields.iter().find(|f| !given.iter().any(|g| g.0 == f.0)) {
                     return e(line, format!("field `{}` of `{name}` is missing", missing.0));
                 }
-                Ty::Struct(name.clone())
+                if count == 0 {
+                    Ty::Struct(name.clone())
+                } else {
+                    Ty::Of(name.clone(), chosen.into_iter().map(|c| c.unwrap()).collect())
+                }
             }
             EK::ListLit(items) => {
                 let mut elem = match want {

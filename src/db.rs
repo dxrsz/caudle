@@ -985,6 +985,12 @@ fn rename_ty(t: &mut Ty, map: Map) {
                 *n = to;
             }
         }
+        Ty::Of(n, args) => {
+            if let Some(to) = map(n) {
+                *n = to;
+            }
+            args.iter_mut().for_each(|t| rename_ty(t, map));
+        }
         _ => {}
     }
 }

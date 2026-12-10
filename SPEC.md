@@ -652,9 +652,41 @@ let open = keep(tasks, is_open)   // T is Task
   fields, no arithmetic, no `str`. Pass a function for anything more
   (`fn(T) -> text`).
 - `mut` parameters work as usual: `fn add_twice[T](mut xs: list[T], x: T)`.
-- Only functions take type parameters; structs and enums do not.
+- Functions and structs take type parameters; enums do not.
 - A function with type parameters cannot be used as a value or be a
   `rust fn`, and each type parameter counts as one of its 16 parameters.
+
+**Structs for any type.** A struct lists its type parameters after its
+name, and a type names it with a type for each:
+
+```
+struct Slot[T] { label: text, held: option[T] }
+struct Entry[K, V] { key: K, value: V, seen: int }
+
+fn fill[T](mut s: Slot[T], x: T) { s.held = some(x) }
+
+fn keys[K, V](es: list[Entry[K, V]]) -> list[K] {
+  var out: list[K] = []
+  for e in es { push(out, e.key) }
+  return out
+}
+
+let e = Entry { key: "width", value: 2.5, seen: 0 }     // Entry[text, float]
+var s: Slot[int] = Slot { label: "count", held: none }  // the written type says what T is
+fill(s, 4)
+```
+
+- A struct value is written as always, `Name { field: value, ... }`, with
+  no types: they are worked out from the fields' values, or from where the
+  value is used when a field alone does not say (`none`, `[]`, `{}`): a
+  `let` or `var` with a written type, a `return`, an argument.
+- Everywhere a type is written, the types are given: `Slot[int]`,
+  `list[Entry[text, float]]`, `Slot[T]` inside a function with a `T`.
+  `Slot` alone is refused, with the number of types it takes.
+- Every type parameter must be the type of some field, or part of one.
+- A field's type may name the struct itself, under an `option` or a list
+  as usual: `struct Link[T] { value: T, rest: option[Link[T]] }`.
+- `==`, `add-field`, `rm-field`, `mv` and the rest work as for any struct.
 
 ## Functions written in place
 

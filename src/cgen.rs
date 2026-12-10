@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-47";
+pub const VERSION: &str = "cgen-48";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1164,10 +1164,14 @@ impl<'a> Gen<'a> {
             }
             EK::StructLit(_, fields) => {
                 let vals: Vec<(usize, String)> = fields.iter().map(|(_, x, idx)| (*idx, self.held_word(x))).collect();
-                let h = handle(self.db);
-                let mask = fields.iter().filter(|(_, x, _)| is_ref(&x.ty, &h)).fold(0u64, |m, (_, _, idx)| m | 1 << idx);
+                // (A field of a type parameter's type: known as the code runs.)
+                let mut tys: Vec<&Ty> = vec![&Ty::Int; fields.len()];
+                for (_, x, idx) in fields {
+                    tys[*idx] = &x.ty;
+                }
+                let mask = self.mask(&tys, 0);
                 let raw = if (0..fields.len()).all(|i| vals.iter().any(|v| v.0 == i)) { "_raw" } else { "" };
-                let t = self.temp(&format!("tr_alloc{raw}({}, UINT64_C({mask}))", fields.len()));
+                let t = self.temp(&format!("tr_alloc{raw}({}, {mask})", fields.len()));
                 for (idx, v) in &vals {
                     self.line(&format!("((int64_t *){t})[{idx}] = {v};"));
                     self.moved(v);

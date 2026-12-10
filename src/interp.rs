@@ -217,6 +217,23 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
             0 => list(out, "some(", &mut std::iter::once((word(1), &**t)), ")")?,
             _ => out.push_str("none"),
         },
+        Ty::Of(n, args) => {
+            let Shape::Struct(fields) = shapes.get(n)? else { return None };
+            out.push_str(crate::syntax::leaf(n));
+            out.push_str(" { ");
+            for (i, (name, t)) in crate::check::fields_for(fields, args).iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(name);
+                out.push_str(": ");
+                render(word(i), t, shapes, big, out)?;
+                if out.ends_with("...") {
+                    return Some(());
+                }
+            }
+            out.push_str(" }");
+        }
         Ty::Struct(n) => match shapes.get(n)? {
             Shape::Struct(fields) => {
                 out.push_str(crate::syntax::leaf(n));
