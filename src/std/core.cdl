@@ -73,6 +73,11 @@ fn sum_by[T](xs: list[T], f: fn(T) -> int) -> int {
   return total
 }
 
+// Empties a list where it is.
+fn clear[T](mut xs: list[T]) {
+  xs = []
+}
+
 // The item `f` gives the smallest number for (the first such); faults on an empty list.
 fn min_by[T](xs: list[T], f: fn(T) -> int) -> T {
   var best = 0

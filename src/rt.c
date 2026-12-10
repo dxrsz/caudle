@@ -1490,8 +1490,9 @@ API int64_t tr_float_eq(int64_t a, int64_t b) { return tr_f(a) == tr_f(b); }
 API int64_t tr_float_ne(int64_t a, int64_t b) { return tr_f(a) != tr_f(b); }
 API int64_t tr_float_neg(int64_t a) { return tr_w(-tr_f(a)); }
 API int64_t tr_float_abs(int64_t a) { return tr_w(fabs(tr_f(a))); }
-API int64_t tr_float_min(int64_t a, int64_t b) { return tr_f(a) < tr_f(b) ? a : b; }
-API int64_t tr_float_max(int64_t a, int64_t b) { return tr_f(a) > tr_f(b) ? a : b; }
+/* (nan if either is nan, whichever side it is on.) */
+API int64_t tr_float_min(int64_t a, int64_t b) { return tr_f(a) != tr_f(a) ? a : tr_f(b) != tr_f(b) ? b : tr_f(a) < tr_f(b) ? a : b; }
+API int64_t tr_float_max(int64_t a, int64_t b) { return tr_f(a) != tr_f(a) ? a : tr_f(b) != tr_f(b) ? b : tr_f(a) > tr_f(b) ? a : b; }
 API int64_t tr_int_to_float(int64_t n) { return tr_w((double)n); }
 API int64_t tr_sqrt(int64_t a) { return tr_w(sqrt(tr_f(a))); }
 static void tr_need_items(const tr_list *l, const char *what) {

@@ -706,4 +706,7 @@ r4 'const a: int = 1\nfn main() {\n  let n = 1\n  if true {\n    let a = 5\n    
 r4 'struct B { x: float, y: float, n: int }\nfn main() {\n  var bs = [B { x: 1.0, y: 2.0, n: 0 }, B { x: 3.0, y: 4.0, n: 0 }]\n  let keep = bs\n  for j in 0..2 {\n    bs[j].x = bs[j].x + 1.5\n    bs[j].y = bs[j].y * bs[j].x\n    bs[j].n = j + 7\n  }\n  var b = bs[0]\n  b.x = 9.0\n  if b.x > 1.0 { b.y = 1.0 }\n  b.n = 3\n  print(str(bs[0].x) + " " + str(bs[1].y) + " " + str(bs[1].n) + " " + str(keep[1].y) + " " + str(b.y) + " " + str(b.n) + " " + str(bs[0].n))\n}\n' > /dev/null
 "$T" --db "$W/r4.db" build -o "$W/r4p" > /dev/null && [ "$(CAUDLE_RC_CHECK=1 "$W/r4p")" = "2.5 18.0 8 4.0 1.0 3 7" ] && both "2.5 18.0 8 4.0 1.0 3 7 "; reg $? "adjacent field writes sharing one ownership check"
 
+r4 'fn main() {\n  let n = 0.0 / 0.0\n  var xs = [1, 2, 3]\n  let ys = xs\n  clear(xs)\n  print(str(min(n, 1.0)) + " " + str(min(1.0, n)) + " " + str(max(n, 1.0)) + " " + str(max(2.0, 1.0)) + " " + str(len(xs)) + str(len(ys)))\n}\n' > /dev/null
+both "nan nan nan 2.0 03 "; reg $? "min and max with nan give nan; clear empties a list where it is"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

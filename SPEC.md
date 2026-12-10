@@ -457,7 +457,7 @@ let small = to_int(total % 1000)
 | Call | Result |
 |---|---|
 | `float(n)`, `int(x)`, `round(x)` | int to float; float to int dropping the fraction; float to the nearest int (halves away from zero). `int` and `round` fault if the value does not fit. |
-| `sqrt(x)`, `floor(x)`, `pow(x, y)`, `abs(x)`, `min(x, y)`, `max(x, y)` | On floats. |
+| `sqrt(x)`, `floor(x)`, `pow(x, y)`, `abs(x)`, `min(x, y)`, `max(x, y)` | On floats. `min` and `max` give `nan` if either is `nan`. Arithmetic is done as written: no multiply and add are fused, so results are the same on every machine and way of running. |
 | `parse_float(t)` | The float written in `t`. Fault if it is not a number. |
 | `big(n)`, `to_int(b)` | int to big; big to int (fault if it does not fit). |
 | `parse_big(t)` | The integer written in `t`: an optional sign, then digits. Fault otherwise. |
@@ -1056,6 +1056,7 @@ written in place (`|x| ...`).
 | `any(xs, f)`, `all(xs, f)`, `count(xs, f)` | Whether `f` holds for one, for all; for how many. |
 | `position(xs, f)` | The position of the first item `f` holds for, or -1. |
 | `reduce(xs, start, f)` | `f(f(f(start, x0), x1), ...)`. |
+| `clear(xs)` | Empties a list where it is (`xs` is a `var` or other place). |
 | `sum_by(xs, f)`, `min_by(xs, f)`, `max_by(xs, f)` | The sum of `f(x)` (ints); the item with the least or greatest `f(x)`. |
 | `first(xs)`, `last(xs)` | The first or last item (a fault if there is none). |
 | `take(xs, n)`, `drop(xs, n)`, `chunks(xs, n)` | The first n, the rest, runs of n. |
