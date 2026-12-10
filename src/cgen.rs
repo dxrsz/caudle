@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-34";
+pub const VERSION: &str = "cgen-35";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1083,6 +1083,20 @@ impl<'a> Gen<'a> {
                         self.fresh(format!("{}.v", r.c), Repr::W, owned)
                     }
                 }
+            }
+            // A constant list is made at its first use and kept.
+            EK::Context(_, id, default) if *id & crate::check::CONST != 0 && matches!(default.kind, EK::ListLit(_)) => {
+                self.lit += 1;
+                let name = format!("c{}_{}", self.id, self.lit);
+                self.statics.push_str(&format!("static int64_t {name};\n"));
+                self.line(&format!("if (!{name}) {{"));
+                self.ind += 1;
+                let v = self.val(default);
+                self.moved(&v.c);
+                self.line(&format!("{name} = tr_forever({});", v.c));
+                self.ind -= 1;
+                self.line("}");
+                plain(name)
             }
             EK::Context(_, id, default) if *id & crate::check::CONST != 0 => self.val(default),
             EK::Context(_, id, default) => {

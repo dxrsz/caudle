@@ -76,6 +76,9 @@ pub struct Machine<'a> {
     /// Set when an `expr?` inside a larger expression met an error: the rest
     /// of that expression is skipped and the statement returns `bail_value`.
     pub bail: std::cell::Cell<bool>,
+    /// The list of each constant that is one, made at its first use and
+    /// kept: by where its value is written.
+    pub tables: std::cell::RefCell<std::collections::HashMap<usize, i64>>,
     pub bail_value: std::cell::Cell<i64>,
     /// The lowest address the stack may reach before a call is refused with a
     /// fault, or 0 for no check. Without it, recursion that is too deep ends
@@ -1017,6 +1020,23 @@ impl<'a> Machine<'a> {
 
     /// The value of an expression. If its type is a counted one, the caller
     /// owns the reference returned.
+    /// A constant's value. A list is made at its first use, and kept.
+    /// (Apart from `eval`, whose frame every nested expression pays for.)
+    #[inline(never)]
+    fn table(&self, default: &Expr, f: &mut [i64]) -> i64 {
+        if !matches!(default.kind, EK::ListLit(_)) {
+            return self.eval(default, f);
+        }
+        let key = default as *const Expr as usize;
+        if let Some(l) = self.tables.borrow().get(&key) {
+            return *l;
+        }
+        let l = self.eval(default, f);
+        self.rt(self.retain + 2, &[l]);
+        self.tables.borrow_mut().insert(key, l);
+        l
+    }
+
     fn eval(&self, e: &Expr, f: &mut [i64]) -> i64 {
         // An `expr?` earlier in this expression met an error: nothing more
         // of it is evaluated.
@@ -1047,7 +1067,7 @@ impl<'a> Machine<'a> {
                 }
                 v
             }
-            EK::Context(_, id, default) if *id & crate::check::CONST != 0 => self.eval(default, f),
+            EK::Context(_, id, default) if *id & crate::check::CONST != 0 => self.table(default, f),
             EK::Context(_, id, default) => {
                 let d = self.peek(default, f);
                 let v = self.rt(self.ctx - 1, &[*id as i64, d.0]);

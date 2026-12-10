@@ -765,4 +765,10 @@ printf 'struct A { x: bool }\nfn main() { pr(B { x: A { x: true } }) }\n' | "$T"
 r4 'fn main() {\n  let a = 0b1100\n  let b = 0b1010\n  var m = 5\n  m |= 8\n  m &= 12\n  m ^= 1\n  let f = |x: int| x | 1\n  print(str(a & b) + " " + str(a | b << 2 & 0xff) + " " + str(1 << 4 + 1) + " " + str(-16 >> 2) + " " + str(a & b == 8) + " " + str(a - (b - 1) & 3) + " " + str(a ^ (b | 1) ^ 2) + " " + str(m) + " " + str(f(4)) + " " + str(bit_and(a, 6) + 1))\n}\n' > /dev/null
 "$T" --db "$W/r4.db" show main | grep -q 'str(a | b << 2 & 0xff)' && "$T" --db "$W/r4.db" show main | grep -q 'str((a & 6) + 1)' && both "8 44 32 -4 true 3 5 13 5 5 "; reg $? "bit operators: precedence as Rust and Python, shown as operators, read back"
 
+r4 'const primes: list[int] = [2, 3, 5, 0x7, -11]\nconst names: list[text] = ["zero", "one", "two"]\nconst halves: list[float] = [0.5, -1.5]\nconst none_yet: list[int] = []\nfn main() {\n  var t = 0\n  for r in range(0, 100) {\n    for i in range(0, len(primes)) { t += primes[i] }\n  }\n  var mine = primes\n  push(mine, 13)\n  mine[0] = 100\n  print(str(t) + " " + str(len(mine)) + " " + str(len(primes)) + " " + str(primes[0]) + " " + names[2] + " " + str(halves[1]) + " " + str(len(none_yet)))\n}\n' > /dev/null
+both "600 6 5 2 two -1.5 0 "; reg $? "constant lists: made once, read everywhere, copied to change"
+CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --mix 1 2>&1 | grep -q ' 0 never freed'; reg $? "a constant list is not counted as never freed"
+printf 'fn main() { push(primes, 1) }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'is a constant, which nothing changes'; reg $? "changing a constant list is refused, saying how to copy it"
+printf 'const bad: list[int] = [1, 2 + 3]\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q "or a list of those"; reg $? "a constant list holds literals only"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

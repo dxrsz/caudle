@@ -1335,15 +1335,24 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             if upper {
                 return e(line, format!("{} names start with a lowercase letter: `{}`", if *constant { "constant" } else { "context" }, item.name));
             }
-            if *constant && !matches!(ty, Ty::Int | Ty::Float | Ty::Text | Ty::Bool) {
-                return e(line, "a constant is an int, a float, a text or a bool, written as a literal; for anything else write a function that returns it".into());
+            let plain = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Text | Ty::Bool);
+            if *constant && !(plain(ty) || matches!(ty, Ty::List(t) if plain(t))) {
+                return e(line, "a constant is an int, a float, a text or a bool, written as a literal, or a list of those; for anything else write a function that returns it".into());
             }
             ck.ty(ty, line)?;
+            fn one(x: &Expr) -> bool {
+                match &x.kind {
+                    EK::Int(_) | EK::Hex(..) | EK::Bool(_) | EK::Float(_) | EK::Str(..) | EK::Char(_) => true,
+                    EK::Neg(v) => matches!(v.kind, EK::Int(_) | EK::Hex(..) | EK::Float(_)),
+                    // (A negative float, as it is stored.)
+                    EK::Call(n, args, _) => n == "@float_neg" && matches!(args.first().map(|a| &a.kind), Some(EK::Float(_))),
+                    _ => false,
+                }
+            }
             let literal = match &default.kind {
-                EK::Int(_) | EK::Hex(..) | EK::Bool(_) | EK::Float(_) | EK::Str(..) | EK::Char(_) => true,
-                EK::Neg(v) => matches!(v.kind, EK::Int(_) | EK::Float(_)),
-                // (A negative float, as it is stored.)
-                EK::Call(n, args, _) => n == "@float_neg" && matches!(args.first().map(|a| &a.kind), Some(EK::Float(_))),
+                // A table: a constant list of literals.
+                EK::ListLit(items) if *constant => items.iter().all(one),
+                _ if one(default) => true,
                 // Something to add to, for a context that code changes.
                 EK::ListLit(items) => *mutable && items.is_empty(),
                 EK::MapLit(entries) => *mutable && entries.is_empty(),
@@ -1351,7 +1360,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             };
             if !literal {
                 if *constant {
-                    return e(line, "a constant's value must be a literal: a number, `true`, `false` or a text (no arithmetic or calls; write a function for a worked-out value)".into());
+                    return e(line, "a constant's value must be a literal: a number, `true`, `false` or a text, or a list of those (no arithmetic or calls; write a function for a worked-out value)".into());
                 }
                 return e(line, "a context's default must be a literal: a number, `true`, `false` or a text (or, for a `context mut`, `[]` or `{}`)".into());
             }
@@ -1670,6 +1679,9 @@ impl<'a> Ck<'a> {
             EK::Context(name, _, _) => {
                 if self.env.mut_contexts.contains(name.trim_start_matches("::")) {
                     return Ok(());
+                }
+                if self.env.consts.contains(name.trim_start_matches("::")) {
+                    return e(x.line, format!("`{name}` is a constant, which nothing changes. For a copy to change, write `var mine = {name}`"));
                 }
                 e(x.line, format!("`{name}` is a context that code only reads. To let code change it (inside a `with` that sets it), declare it `context mut {name}: ...`"))
             }

@@ -832,6 +832,7 @@ const max_depth: int = 64
 const op::halt: int = 0
 const op::add: int = 1
 const greeting: text = "hello"
+const weekdays: list[text] = ["mon", "tue", "wed", "thu", "fri"]
 
 fn step(code: int, acc: int) -> int {
   match code {
@@ -842,8 +843,12 @@ fn step(code: int, acc: int) -> int {
 }
 ```
 
-- A constant is an int, a float, a text or a bool, written as a literal.
-  For anything else, write a function that returns it.
+- A constant is an int, a float, a text or a bool, written as a literal, or
+  a list of those (a table). For anything else, write a function that
+  returns it.
+- A constant list is made once, at its first use, and every use reads that
+  one list: `weekdays[i]` in a loop costs an index. It cannot be changed;
+  `var mine = weekdays` gives a copy that can.
 - It is read by its name, like a variable, and lives in a scope like any
   definition. Changing it rechecks and reruns what uses it.
 - A `match` whose arms all name constants compares its subject with each,
