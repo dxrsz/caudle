@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-30";
+pub const VERSION: &str = "cgen-31";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -259,6 +259,38 @@ fn head(db: &Db, unbox: bool, id: usize) -> String {
     format!("{} tn_f{id}({})", r.c(), if list.is_empty() { "void".to_string() } else { list.join(", ") })
 }
 
+thread_local! {
+    /// A count of the statements compiled, and the block that the one
+    /// numbered so owned to write a field: (number, place as written, name, where the C stood).
+    static SEQ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OWNED: std::cell::RefCell<Option<(usize, String, String, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether a place is named by variables and constant indexes alone.
+fn still(o: &Expr) -> bool {
+    match &o.kind {
+        EK::Local(..) => true,
+        EK::Field(o, _, _) => still(o),
+        EK::Index(l, i) => still(l) && matches!(i.kind, EK::Local(..) | EK::Int(_)),
+        _ => false,
+    }
+}
+
+/// Whether working an expression out only reads: arithmetic on numbers
+/// read from variables, fields and items.
+fn quiet(x: &Expr) -> bool {
+    let plain = matches!(x.ty, Ty::Int | Ty::Float | Ty::Bool);
+    plain && match &x.kind {
+        EK::Int(_) | EK::Float(_) | EK::Bool(_) | EK::Local(..) => true,
+        EK::Field(o, _, _) => still(o),
+        EK::Index(l, i) => still(l) && quiet(i),
+        EK::Bin(_, l, r) => quiet(l) && quiet(r),
+        EK::Neg(v) | EK::Not(v) => quiet(v),
+        EK::Call(n, args, Callee::Rt(_)) => n.starts_with("@float_") && args.iter().all(quiet),
+        _ => false,
+    }
+}
+
 /// Which of a function's parameters are `mut`.
 fn muts(db: &Db, id: usize) -> Vec<bool> {
     match &db.defs[&id].item.kind {
@@ -370,6 +402,18 @@ impl<'a> Gen<'a> {
         if let Some(i) = self.live.iter().rposition(|x| x.0 == c) {
             self.live.remove(i);
         }
+    }
+
+    /// The block the statement just before this one owned and wrote a field
+    /// of, if this statement writes a plain number to a field of the same.
+    fn again(&self, o: &Expr, value: &Expr) -> Option<String> {
+        let (seq, key, b, from) = OWNED.with(|w| w.borrow().clone())?;
+        // (Its name is still in reach: no block of the C has opened or closed since.)
+        if !self.out.get(from..).is_some_and(|since| !since.contains(['{', '}'])) {
+            return None;
+        }
+        let plain = matches!(value.ty, Ty::Int | Ty::Float | Ty::Bool);
+        (seq + 1 == SEQ.with(|q| q.get()) && plain && still(o) && quiet(value) && key == crate::print::short().expr(o, 0)).then_some(b)
     }
 
     /// Whether an expression reads a variable of this function, or a part of one.
@@ -1222,7 +1266,11 @@ impl<'a> Gen<'a> {
             self.loops.push(self.withs);
             self.loop_scopes.push(self.scopes.len());
         }
+        SEQ.with(|q| q.set(q.get() + 1));
         self.stmt_inner(s);
+        if !matches!(s.kind, SK::Assign(..)) {
+            OWNED.with(|o| o.borrow_mut().take());
+        }
         debug_assert!(self.nested > 0 || self.live.is_empty(), "a statement left a value neither handed on nor dropped");
         if is_loop {
             self.loops.pop();
@@ -1284,12 +1332,25 @@ impl<'a> Gen<'a> {
                     self.line(&format!("*{at} = {v};"));
                     self.moved(&v);
                 }
+                // The statement before set another field of the same
+                // thing, and nothing since could have given it a second
+                // holder: it is still this code's alone, at the same address.
+                EK::Field(o, _, idx) if self.again(o, value).is_some() => {
+                    let b = self.again(o, value).unwrap();
+                    let v = self.held_word(value);
+                    self.line(&format!("((int64_t *){b})[{idx}] = {v};"));
+                    self.moved(&v);
+                    OWNED.with(|w| *w.borrow_mut() = Some((SEQ.with(|q| q.get()), crate::print::short().expr(o, 0), b, self.out.len())));
+                }
                 EK::Field(o, _, idx) => {
                     let mut keys = Vec::new();
                     self.keys(o, &mut keys);
                     let v = self.held_word(value);
                     let at = self.place(o, &mut keys.into_iter());
                     let b = self.temp(&format!("tr_own((int64_t){at})"));
+                    if still(o) {
+                        OWNED.with(|w| *w.borrow_mut() = Some((SEQ.with(|q| q.get()), crate::print::short().expr(o, 0), b.clone(), self.out.len())));
+                    }
                     if self.counted(&value.ty) {
                         let free = self.wrepr(&value.ty).free(&format!("((int64_t *){b})[{idx}]"));
                         self.line(&format!("{free};"));
