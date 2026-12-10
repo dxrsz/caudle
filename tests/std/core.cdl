@@ -1,0 +1,19 @@
+test stats_and_split {
+  expect split_once("key=a=b", "=") == ("key", "a=b")
+  expect split_once("plain", "=") == ("plain", "")
+  expect split_once("a::b", "::") == ("a", "b")
+  expect mean([1.0, 2.0, 6.0]) == 3.0
+  expect median([5.0, 1.0, 3.0]) == 3.0
+  expect median([4.0, 1.0, 3.0, 2.0]) == 2.5
+  expect percentile([10.0, 20.0, 30.0, 40.0, 50.0], 0.0) == 10.0
+  expect percentile([10.0, 20.0, 30.0, 40.0, 50.0], 100.0) == 50.0
+  expect percentile([10.0, 20.0, 30.0, 40.0, 50.0], 90.0) == 46.0
+  expect percentile([7.0], 33.0) == 7.0
+}
+test float_sorting {
+  var xs = [3.5, -1.0, 2.25, 0.0]
+  expect order(xs) == [1, 3, 2, 0]
+  sort(xs)
+  expect str(xs[0]) + " " + str(xs[3]) == "-1.0 3.5"
+  expect len(sorted([2.0, 1.0])) == 2
+}

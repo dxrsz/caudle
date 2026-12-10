@@ -968,7 +968,16 @@ API int64_t tr_slice(int64_t lw, int64_t from, int64_t to) {
 }
 
 /* Stable merge sort of positions by the values they refer to. */
-static int tr_before(int64_t a, int64_t b, int text) { return text ? tr_text_cmp(a, b) < 0 : a < b; }
+/* (text 2: floats, smallest first; what is not a number comes last.) */
+static int tr_before(int64_t a, int64_t b, int text) {
+  if (text == 2) {
+    double x, y;
+    memcpy(&x, &a, 8);
+    memcpy(&y, &b, 8);
+    return x < y || (x == x && y != y);
+  }
+  return text ? tr_text_cmp(a, b) < 0 : a < b;
+}
 
 static void tr_msort(int64_t *idx, int64_t *tmp, int64_t n, const int64_t *vals, int text) {
   if (n < 2) return;
@@ -1005,6 +1014,8 @@ static int64_t tr_sort(int64_t lw, int text) {
 }
 API int64_t tr_sort_ints(int64_t l) { return tr_sort(l, 0); }
 API int64_t tr_sort_texts(int64_t l) { return tr_sort(l, 1); }
+API int64_t tr_sort_floats(int64_t l) { return tr_sort(l, 2); }
+API int64_t tr_order_floats(int64_t l) { return tr_order(l, 2); }
 
 /* ---- maps: hash table that remembers insertion order ---- */
 
@@ -2065,6 +2076,11 @@ API int64_t tr_sorted_ints(int64_t lw) {
 API int64_t tr_sorted_texts(int64_t lw) {
   int64_t out = tr_slice(lw, 0, ((tr_list *)lw)->len);
   tr_sort(out, 1);
+  return out;
+}
+API int64_t tr_sorted_floats(int64_t lw) {
+  int64_t out = tr_slice(lw, 0, ((tr_list *)lw)->len);
+  tr_sort(out, 2);
   return out;
 }
 

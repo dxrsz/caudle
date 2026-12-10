@@ -301,3 +301,33 @@ fn lines(t: text) -> list[text] {
   if len(out) > 0 && out[len(out) - 1] == "" { pop(out) }
   return out
 }
+
+// The parts of `t` before and after the first `sep`: `("key", "a=b")` for `split_once("key=a=b", "=")`. `(t, "")` if `sep` is not in `t`.
+fn split_once(t: text, sep: text) -> (text, text) {
+  let at = find(t, sep)
+  if at < 0 || len(sep) == 0 { return (t, "") }
+  return (substr(t, 0, at), substr(t, at + len(sep), len(t)))
+}
+
+// The average of the numbers; faults on an empty list.
+fn mean(xs: list[float]) -> float {
+  if len(xs) == 0 { fault("mean: the list is empty") }
+  return sum(xs) / float(len(xs))
+}
+
+// The value below which `p` percent of the numbers fall (`p` from 0 to 100), between the two nearest when it falls between them; faults on an empty list.
+fn percentile(xs: list[float], p: float) -> float {
+  if len(xs) == 0 { fault("percentile: the list is empty") }
+  if p < 0.0 || p > 100.0 { fault("percentile: p must be from 0 to 100") }
+  let s = sorted(xs)
+  let at = p / 100.0 * float(len(s) - 1)
+  let low = int(floor(at))
+  if low + 1 >= len(s) { return s[len(s) - 1] }
+  let part = at - float(low)
+  return s[low] + (s[low + 1] - s[low]) * part
+}
+
+// The middle number (the average of the two middle ones when there are an even number); faults on an empty list.
+fn median(xs: list[float]) -> float {
+  return percentile(xs, 50.0)
+}

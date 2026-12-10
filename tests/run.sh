@@ -135,7 +135,7 @@ check open /dev/null "$W/want" "match mut changes a variant's fields where they 
 unset CAUDLE_RC_CHECK
 
 # The library's modules, each with the tests its author wrote for it.
-for m in fmt date random json csv; do
+for m in core fmt date random json csv; do
   out=$("$T" --db "$W/lib_$m.db" put "tests/std/$m.cdl" 2>&1)
   echo "$out" | grep -q '^tests: .* pass$' && ! echo "$out" | grep -q 'FAIL\|^error' && echo "ok   std::$m passes its tests" || { echo "FAIL std::$m"; echo "$out" | grep 'FAIL\|^error' | head -3; fail=1; }
 done

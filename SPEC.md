@@ -874,8 +874,8 @@ Lists:
 | `slice(xs, from, to)` | A new list of positions `from` up to but not including `to`. |
 | `reverse(xs)` | Reverses in place. |
 | `repeat(v, n)` | A new list of `n` copies of `v`. `repeat(repeat(0, cols), rows)` is a grid whose rows are separate. |
-| `sort(xs)` | Sorts a `list[int]` or `list[text]` in place, ascending (text in byte order). |
-| `order(xs)` | For a `list[int]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
+| `sort(xs)` | Sorts a `list[int]`, `list[float]` or `list[text]` in place, ascending (text in byte order; a float that is not a number comes last). |
+| `order(xs)` | For a `list[int]`, `list[float]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
 | `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the **name** of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`. Stable. |
 | `heap_push(h, v)`, `heap_pop(h)` | Treat a `list[int]` as a priority queue: `heap_pop` removes and returns the smallest value. To queue pairs, pack them into one int, such as `cost * 100000 + cell`. |
 
@@ -968,7 +968,9 @@ function cannot):
 | `starts_with(t, p)`, `ends_with(t, p)` | Whether a text begins or ends with another. |
 | `replace(t, from, to)` | Every `from` in `t` replaced by `to`. |
 | `sum(xs)`, `min(xs)`, `max(xs)` | Over a `list[int]` or `list[float]` (min and max fault on an empty list). |
-| `sorted(xs)` | A sorted copy of a `list[int]` or `list[text]`. |
+| `sorted(xs)` | A sorted copy of a `list[int]`, `list[float]` or `list[text]`. |
+| `split_once(t, sep)` | The parts of `t` before and after the first `sep`, as a pair; `(t, "")` if there is none. |
+| `mean(xs)`, `median(xs)`, `percentile(xs, p)` | Of a `list[float]`; `p` from 0 to 100. Fault on an empty list. |
 | `values(m)` | A map's values, in the order its keys were added. |
 | `sin cos tan exp ln log10 ceil` (one float), `atan2(y, x)` | As named. |
 

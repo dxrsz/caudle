@@ -152,6 +152,9 @@ pub const RT: &[(&str, usize)] = &[
     ("map_values", 1),
     ("sorted_ints", 1),
     ("sorted_texts", 1),
+    ("sorted_floats", 1),
+    ("sort_floats", 1),
+    ("order_floats", 1),
     ("sin", 1),
     ("cos", 1),
     ("tan", 1),
@@ -371,7 +374,7 @@ fn hold(x: &mut Expr) {
 
 /// The built-ins that change their first argument where it is.
 pub const MUTATORS: &[&str] =
-    &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop"];
+    &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_floats", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop"];
 
 /// An expression without the checker's "hold this" mark, if it has one.
 pub fn unheld(x: &Expr) -> &Expr {
@@ -2669,6 +2672,7 @@ impl<'a> Ck<'a> {
             ("values" | "map_values", [Map(_, v)]) => ("map_values", List(v.clone())),
             ("sorted" | "sorted_ints", [List(t)]) if **t == Int => ("sorted_ints", List(t.clone())),
             ("sorted" | "sorted_texts", [List(t)]) if **t == Text => ("sorted_texts", List(t.clone())),
+            ("sorted" | "sorted_floats", [List(t)]) if **t == Float => ("sorted_floats", List(t.clone())),
             ("sin", [Float]) => ("sin", Float),
             ("cos", [Float]) => ("cos", Float),
             ("tan", [Float]) => ("tan", Float),
@@ -2705,8 +2709,10 @@ impl<'a> Ck<'a> {
             ("keys" | "map_keys", [Map(k, _)]) => ("map_keys", List(k.clone())),
             ("sort" | "sort_ints", [List(t)]) if **t == Int => ("sort_ints", Unit),
             ("sort" | "sort_texts", [List(t)]) if **t == Text => ("sort_texts", Unit),
+            ("sort" | "sort_floats", [List(t)]) if **t == Float => ("sort_floats", Unit),
             ("order" | "order_ints", [List(t)]) if **t == Int => ("order_ints", List(Box::new(Int))),
             ("order" | "order_texts", [List(t)]) if **t == Text => ("order_texts", List(Box::new(Int))),
+            ("order" | "order_floats", [List(t)]) if **t == Float => ("order_floats", List(Box::new(Int))),
             ("split", [Text, Text]) => ("split", List(Box::new(Text))),
             ("fields", [Text]) => ("fields", List(Box::new(Text))),
             ("fields" | "fields_on", [Text, Text]) => ("fields_on", List(Box::new(Text))),
@@ -2810,8 +2816,8 @@ fn usage(name: &str) -> &'static str {
         "repeat" => "repeat(T, count) -> list[T]",
         "reverse" => "reverse(list[T])",
         "slice" => "slice(list[T], from, to) -> list[T]",
-        "sort" => "sort(list[int] | list[text])",
-        "order" => "order(list[int] | list[text]) -> list[int]",
+        "sort" => "sort(list[int] | list[float] | list[text])",
+        "order" => "order(list[int] | list[float] | list[text]) -> list[int]",
         "has" => "has(map[K, V], K) -> bool",
         "get" => "get(map[K, V], K, default V) -> V",
         "remove" => "remove(map[K, V], K)",
