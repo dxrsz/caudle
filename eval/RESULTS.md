@@ -751,3 +751,55 @@ What round 2 found, and what was done:
   against 45, field by field) and exceptions (a `?` at each level).
   Where it was not: undo was `push(history, state)`, and whole states
   compare with `==`.
+
+### Round three: after anonymous functions
+
+Before round three the language gained functions written in place
+(`|x| x + n`, copying in the variables they name). Two Opus agents were
+given that build: one to write a spreadsheet engine, one to break the new
+features.
+
+| | What it showed |
+|---|---|
+| Spreadsheet engine | 2,450 lines, 255 definitions, 41 formula functions, dependency-ordered recalculation, undo, CSV and JSON files; 46 tests with 256 `expect`s; a 140-command script printed the same in every way of running; nothing left unfreed |
+| Its benchmark | 200 by 200 cells, 1,000 edits with recalculation (9.65 million evaluations): 4.1 to 4.5 s as a release build, 14.8 to 15.0 s in Python 3.9. Entering 40,000 formulas: 65 to 78 ms against 383 to 399 ms. |
+| Bug hunt | 6 bugs in about 120 written programs, 170 checker probes and 51 generated programs (1,800 functions); no memory error, no block left unfreed, no difference between ways of running |
+
+The benchmark's 3.4x over Python is the smallest margin measured so far.
+The agent's own timers and `sample` put about 30% of the time in map
+lookups and 18% in reference-count drops: the program keeps its cells and
+both dependency directions in maps and looks each up several times per
+evaluation. Nothing was done about that yet. The agent also could not tell
+which of its functions were hot, since the profile showed only numbered
+names; built programs now keep each function's name.
+
+What round three found, and what was done:
+
+- Nine bugs between the two agents, none a wrong result from a program as
+  written. The one that could change a program: `caudle mv` did not see the
+  parameters of functions written in place, so a rename could make a name
+  mean the parameter. The one that cost the most time: a test reaching a
+  nested function written in place passed but stayed "pending" and was
+  rerun on every write. Also: compiling failed when a function written in
+  place called the function holding it; 17 values in such a function
+  crashed the interpreter instead of being refused; a name bound by an arm
+  of a `match` used as a value did not hide a definition of that name;
+  `xs[0] = 4` was refused on an arm's name in `match mut`; a wanted result
+  type was not passed into the body (`|x| []`); two misleading messages.
+  All fixed, each with a test.
+- A failed `expect` showed its two sides only for numbers and text. It now
+  shows any value, written as it would be in a program.
+- Added since round two, and so not in the agents' build: a result with no
+  value (`-> result`, `ok()`), `option[T]` with `some` and `none`, `match`
+  on numbers and text, sorting floats, `split_once`, `mean`, `median`,
+  `percentile`. Added because of round three: functions written in place
+  inside functions with type parameters, a parameter that reuses a name
+  from around it, `ok_or`, `round_to`, `int_entries`, `sum_by_float`.
+- Calling a function value was made cheaper after measuring it: `map` and
+  `filter` over 40 million items took 0.28 s and now take 0.13 s; the same
+  work as a hand-written loop takes 0.03 s.
+- Asked for and not there: an arm of a `match` used as a value that is
+  more than one expression; taking a tuple apart in a parameter
+  (`|(k, v)| ...`) or in a nested `for`; calling what a call or a field
+  gives without naming it first (`table[name](x)`); built-in functions as
+  values; a map whose key type is a type parameter; default arguments.
