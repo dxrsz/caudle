@@ -1285,3 +1285,26 @@ arguments to `eprint`, `write_file` and `exit` gave no signature.
 Asked for and not there: a byte or 32-bit float buffer; a step in ranges;
 swap or tuple assignment; a float's bits as an int; `add-param` that stops
 at a function which should make the value; threads.
+
+## Round eleven (hunter): the loop lifting
+
+About 4,240 generated programs, each run five ways and compared on output,
+exit status, fault, leaks and copy counts, plus about 60 written by hand
+against the lifting of list lengths and items out of loops: every way the
+list could change length or identity inside the loop, sharing through
+every kind of holder, `mut` arguments of every kind, faults at every
+stage with every way of leaving. Nothing broke in built programs. (The
+hunt ran on the build before lists in struct fields were lifted; that
+part has this repository's own test only.)
+
+Three bugs elsewhere, all fixed:
+
+- The interpreter kept a variable declared in a block alive until the
+  function returned, so a later change to a list it had held made a copy
+  that compiled code did not (same output, different copy count: all 32
+  differences the generated programs found). A block's variables now end
+  with the block. Compiled code still lets go earlier, at a variable's
+  last use, so the interpreter can still count a copy that a built
+  program does not make.
+- `const m: int = -0x10` was refused.
+- `caudle view` printed `--9223372036854775808` for `-0x8000000000000000`.

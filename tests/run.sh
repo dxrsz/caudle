@@ -777,4 +777,7 @@ grep -q 'the comment on line 1 is set apart' "$W/apart.txt" && [ "$("$T" --db "$
 r4 'fn main() {\n  var t = 0\n  for i in range_step(0, 10, 3) { t = t * 10 + i }\n  for i in range_step(5, 0, -2) { t = t * 10 + i }\n  for i in range_step(0, 4, -1) { t = -1 }\n  let st = 4\n  for i in range_step(0, 9, st) { t = t * 10 + i }\n  var xs = [1, 2, 3]\n  let ys = xs\n  swap(xs, 0, 2)\n  print(str(t) + " " + str(sum(range_step(10, 0, -4))) + " " + str(xs[0] * 10 + ys[0]))\n}\n' > /dev/null
 both "369531048 18 31 "; reg $? "range_step counts up and down, with a written or a worked-out step; swap"
 
+r4 'const m: int = -0x10\ncontext c: int = -0b1\nfn main() {\n  var v = [1, 2, 3]\n  if len(v) > 0 {\n    let held = v\n    print(len(held))\n  }\n  for r in range(0, 2) {\n    push(v, r)\n    let loc = v\n    print(len(loc))\n  }\n  print(len(v) + m + c + (-0x8000000000000000 + 0x7fffffffffffffff))\n}\n' > /dev/null
+CAUDLE_COPY_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q ' 0 values were copied' && "$T" --db "$W/r4.db" view main | grep -q 'print(len(v) + m + c + (-0x8000000000000000 + 0x7fffffffffffffff))' && both "3 4 5 -13 "; reg $? "a block's variables end with it when interpreted; negative hex constants; view prints hex"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

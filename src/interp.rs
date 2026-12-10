@@ -668,6 +668,39 @@ impl<'a> Machine<'a> {
         unsafe { call_ptr(self.rt[i], args) }
     }
 
+    /// Runs a block that is a statement's (a branch, a loop's body, an
+    /// arm), then lets go of what it declared: a variable ends with its
+    /// block, as in compiled code, so a later change to something it held
+    /// need not copy.
+    #[inline(always)]
+    fn inner(&self, body: &[Stmt], f: &mut [i64], tag: i64) -> Flow {
+        let flow = self.exec(body, f, tag);
+        self.close(body, f);
+        flow
+    }
+
+    #[inline(never)]
+    fn close(&self, body: &[Stmt], f: &mut [i64]) {
+        for s in body {
+            match &s.kind {
+                SK::Let { init, slot, .. } => {
+                    if self.counted(&init.ty) {
+                        self.put(f, *slot, 0, true);
+                    }
+                }
+                SK::LetTuple { names, init, .. } => {
+                    let Ty::Tuple(ts) = &init.ty else { continue };
+                    for (i, (name, slot)) in names.iter().enumerate() {
+                        if name != "_" && self.counted(&ts[i]) {
+                            self.put(f, *slot, 0, true);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn exec(&self, body: &[Stmt], f: &mut [i64], tag: i64) -> Flow {
         for s in body {
             unsafe { *self.at = tag + s.line as i64 };
@@ -761,7 +794,7 @@ impl<'a> Machine<'a> {
                     let c = self.eval(c, f);
                     stop!(self);
                     let branch = if c != 0 { t } else { e };
-                    match self.exec(branch, f, tag) {
+                    match self.inner(branch, f, tag) {
                         Flow::Next => {}
                         other => return other,
                     }
@@ -852,7 +885,7 @@ impl<'a> Machine<'a> {
                     // The context takes over the reference.
                     self.rt(self.ctx, &[*id as i64, v, self.counted(&value.ty) as i64]);
                     // Whatever way the body is left, the old value comes back.
-                    let flow = self.exec(body, f, tag);
+                    let flow = self.inner(body, f, tag);
                     self.rt(self.ctx + 1, &[]);
                     match flow {
                         Flow::Next => {}
@@ -866,7 +899,7 @@ impl<'a> Machine<'a> {
                         if c == 0 {
                             break;
                         }
-                        match self.exec(body, f, tag) {
+                        match self.inner(body, f, tag) {
                             Flow::Break => break,
                             Flow::Ret(v) => return Flow::Ret(v),
                             _ => {}
@@ -881,7 +914,7 @@ impl<'a> Machine<'a> {
                     stop!(self);
                     while i < hi {
                         f[*slot] = i;
-                        match self.exec(body, f, tag) {
+                        match self.inner(body, f, tag) {
                             Flow::Break => break,
                             Flow::Ret(v) => return Flow::Ret(v),
                             _ => {}
@@ -917,7 +950,7 @@ impl<'a> Machine<'a> {
                     };
                     self.unpeek(held);
                     if let Some(body) = body {
-                        match self.exec(body, f, at) {
+                        match self.inner(body, f, at) {
                             Flow::Next => {}
                             other => return other,
                         }
@@ -935,7 +968,7 @@ impl<'a> Machine<'a> {
                     while if step > 0 { i < hi } else { i > hi } {
                         unsafe { *self.at = tag + s.line as i64 };
                         f[*slot] = i;
-                        match self.exec(body, f, tag) {
+                        match self.inner(body, f, tag) {
                             Flow::Break => break,
                             Flow::Ret(v) => return Flow::Ret(v),
                             _ => {}
@@ -952,7 +985,7 @@ impl<'a> Machine<'a> {
                         unsafe { *self.at = tag + s.line as i64 };
                         let item = self.rt(RT_LIST_GET, &[l, i]);
                         self.put(f, *slot, item, counted);
-                        match self.exec(body, f, tag) {
+                        match self.inner(body, f, tag) {
                             Flow::Break => break,
                             Flow::Ret(v) => {
                                 self.drop(l);
