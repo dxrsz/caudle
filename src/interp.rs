@@ -1027,6 +1027,7 @@ impl<'a> Machine<'a> {
                 }
                 v
             }
+            EK::Context(_, id, default) if *id & crate::check::CONST != 0 => self.eval(default, f),
             EK::Context(_, id, default) => {
                 let d = self.peek(default, f);
                 let v = self.rt(self.ctx - 1, &[*id as i64, d.0]);

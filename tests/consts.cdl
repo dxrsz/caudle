@@ -1,0 +1,53 @@
+// How deep a search may go.
+const max_depth: int = 3
+const op::add: int = 1
+const op::halt: int = 0
+const greeting: text = "hello"
+const ratio: float = -0.5
+const loud: bool = true
+
+fn op::name(code: int) -> text {
+  if code == add { return "add" }
+  if code == halt { return "halt" }
+  return "?"
+}
+
+fn op::cost(code: int) -> int {
+  return match code { add { 2 } halt { 0 } else { -1 } }
+}
+
+fn op::run(codes: list[int]) -> int {
+  var total = 0
+  for c in codes {
+    match c {
+      add { total += max_depth }
+      halt { return total }
+      else { total -= 1 }
+    }
+  }
+  return total
+}
+
+fn deep(n: int) -> int {
+  if n >= max_depth { return n }
+  return deep(n + 1)
+}
+
+test consts_hold {
+  expect max_depth == 3
+  expect op::name(op::add) == "add"
+}
+
+fn main() {
+  print(deep(0))
+  print(op::name(op::add) + " " + op::name(op::halt) + " " + op::name(9))
+  var g = greeting
+  g += "!"
+  print(g + greeting)
+  print(ratio * 2.0)
+  print(loud)
+  let fs = map([1, 2], |x| x + max_depth)
+  print(fs[1])
+  print(op::cost(op::add) + op::cost(op::halt) + op::cost(7))
+  print(op::run([1, 1, 5, 0, 1]))
+}

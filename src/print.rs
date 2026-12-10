@@ -621,7 +621,8 @@ impl<'a> Pr<'a> {
             ItemKind::RustType(path) => format!("rust type {name} = {path}"),
             ItemKind::Crate(spec) => format!("crate {name} = {spec}"),
             ItemKind::Test(_) => format!("test {name}"),
-            ItemKind::Context { ty, default, mutable } => format!("context {}{name}: {} = {}", if *mutable { "mut " } else { "" }, self.ty(ty), self.expr(default, 1)),
+            ItemKind::Context { ty, default, constant: true, .. } => format!("const {name}: {} = {}", self.ty(ty), self.expr(default, 1)),
+            ItemKind::Context { ty, default, mutable, .. } => format!("context {}{name}: {} = {}", if *mutable { "mut " } else { "" }, self.ty(ty), self.expr(default, 1)),
         }
     }
 

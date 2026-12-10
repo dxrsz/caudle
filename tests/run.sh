@@ -157,6 +157,10 @@ load arms
 { cat tests/arms.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check arms /dev/null "$W/want" "one arm for several variants"
 "$T" --db "$W/arms.db" show kind | grep -q 'Add(_, _), Sub(_, _) {' && echo "ok   arms with the same body are shown as one" || { echo "FAIL arms shown as one"; fail=1; }
+load consts
+{ cat tests/consts.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check consts /dev/null "$W/want" "constants, and match on them"
+"$T" --db "$W/consts.db" show --all | "$T" --db "$W/consts2.db" put | grep -q '^checked' && printf 'const max_depth: int = 5\n' | "$T" --db "$W/consts.db" put | grep -q 'FAIL\|failing' && printf 'fn f() {\n  with max_depth = 2 { print(1) }\n}\n' | "$T" --db "$W/consts.db" put 2>&1 | grep -q 'is a constant' && echo "ok   a constant reads back, reruns its users when changed, and is never set" || { echo "FAIL constants"; fail=1; }
 load infer
 { cat tests/infer.out; echo "exit 0"; } > "$W/want"
 check infer /dev/null "$W/want" "none, [] and err typed by what comes after; character arms"

@@ -856,6 +856,7 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+            EK::Context(_, id, default) if *id & crate::check::CONST != 0 => self.val(default),
             EK::Context(_, id, default) => {
                 let d = self.word(default);
                 let t = self.temp(&format!("tr_ctx_get(INT64_C({id}), {})", d.c));

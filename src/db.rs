@@ -443,6 +443,21 @@ impl Db {
         // whether an interface has changed is a question about full names.
         let mut all: std::collections::HashSet<String> = self.names.keys().cloned().collect();
         all.extend(items.iter().map(|i| i.name.clone()));
+        // A `match` whose arms name constants is the `if` chain that compares
+        // with each, as one on numbers or text is.
+        let is_const = |i: &Item| matches!(i.kind, ItemKind::Context { constant: true, .. });
+        let mut consts: std::collections::HashSet<String> = self.defs.values().filter(|d| is_const(&d.item)).map(|d| d.item.name.clone()).collect();
+        consts.retain(|n| !items.iter().any(|i| i.name == *n && !is_const(i)));
+        consts.extend(items.iter().filter(|i| is_const(i)).map(|i| i.name.clone()));
+        if !consts.is_empty() {
+            for item in items.iter_mut() {
+                let scope = scope_of(&item.name).to_string();
+                let named = |n: &str| lookup(&all, &scope, n).is_some_and(|full| consts.contains(&full));
+                if let ItemKind::Fn(f) | ItemKind::Test(f) = &mut item.kind {
+                    const_arms(&mut f.body, &named).map_err(|e| format!("error in `{}`: {e}\nnothing was changed", item.name))?;
+                }
+            }
+        }
         for item in items.iter_mut() {
             let scope = scope_of(&item.name).to_string();
             // (A name is a variable only where that variable is in scope.)
@@ -978,6 +993,95 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
         }
         EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Flag(_) => {}
     }
+}
+
+/// Rewrites each `match` whose arms all name constants into the `if` chain
+/// that compares its subject with each.
+fn const_arms(body: &mut [Stmt], named: &dyn Fn(&str) -> bool) -> R<()> {
+    fn is(arms: &[Arm], mutable: bool, named: &dyn Fn(&str) -> bool) -> bool {
+        !mutable && !arms.is_empty() && arms.iter().all(|a| a.binds.is_empty() && named(&a.variant))
+    }
+    fn same(subject: &Expr, arm: &Arm) -> Expr {
+        let name = Expr { kind: EK::Local(arm.variant.clone(), 0), ty: Ty::Unit, line: arm.line };
+        Expr { kind: EK::Bin(Op::Eq, Box::new(subject.clone()), Box::new(name)), ty: Ty::Unit, line: arm.line }
+    }
+    fn call(subject: &Expr) -> R<()> {
+        if crate::syntax::has_call(subject) {
+            return Err(format!("line {}: a `match` on constants compares its subject with each arm, so the subject cannot hold a call. Put it in a variable first: `let v = ...` then `match v {{ ... }}`", subject.line));
+        }
+        Ok(())
+    }
+    let mut problem = None;
+    crate::refactor::each_expr(body, &mut |e| {
+        let EK::Match(st) = &mut e.kind else { return };
+        let line = st.line;
+        let SK::Match { subject, arms, els, mutable } = &mut st.kind else { return };
+        if !is(arms, *mutable, named) {
+            return;
+        }
+        if let Err(err) = call(subject) {
+            problem = Some(err);
+            return;
+        }
+        let one = |b: &mut Vec<Stmt>| match (b.len(), b.pop().map(|s| s.kind)) {
+            (1, Some(SK::Expr(v))) => Some(v),
+            _ => None,
+        };
+        let Some(mut rest) = els.as_mut().and_then(one) else {
+            problem = Some(format!("line {line}: a `match` on constants, used as a value, needs an `else {{ ... }}` arm that is one expression"));
+            return;
+        };
+        for arm in arms.iter_mut().rev() {
+            let cond = same(subject, arm);
+            let Some(v) = one(&mut arm.body) else {
+                problem = Some(format!("line {}: an arm of a `match` on constants, used as a value, is one expression", arm.line));
+                return;
+            };
+            rest = Expr { kind: EK::IfElse(Box::new(cond), Box::new(v), Box::new(rest)), ty: Ty::Unit, line: arm.line };
+        }
+        *e = rest;
+    });
+    if let Some(p) = problem {
+        return Err(p);
+    }
+    const_arms_only(body, named)
+}
+
+fn const_arms_only(body: &mut [Stmt], named: &dyn Fn(&str) -> bool) -> R<()> {
+    // (Expressions were all visited from the top; only statements remain.)
+    for s in body.iter_mut() {
+        match &mut s.kind {
+            SK::If(_, a, b) => {
+                const_arms_only(a, named)?;
+                const_arms_only(b, named)?;
+            }
+            SK::While(_, b) | SK::For { body: b, .. } | SK::ForEach { body: b, .. } | SK::With { body: b, .. } => const_arms_only(b, named)?,
+            SK::Match { subject, arms, els, mutable } => {
+                for a in arms.iter_mut() {
+                    const_arms_only(&mut a.body, named)?;
+                }
+                if let Some(b) = els {
+                    const_arms_only(b, named)?;
+                }
+                let is = !*mutable && !arms.is_empty() && arms.iter().all(|a| a.binds.is_empty() && named(&a.variant));
+                if is {
+                    if crate::syntax::has_call(subject) {
+                        return Err(format!("line {}: a `match` on constants compares its subject with each arm, so the subject cannot hold a call. Put it in a variable first: `let v = ...` then `match v {{ ... }}`", subject.line));
+                    }
+                    let mut rest = els.take().unwrap_or_default();
+                    for arm in arms.drain(..).rev() {
+                        let name = Expr { kind: EK::Local(arm.variant.clone(), 0), ty: Ty::Unit, line: arm.line };
+                        let cond = Expr { kind: EK::Bin(Op::Eq, Box::new(subject.clone()), Box::new(name)), ty: Ty::Unit, line: arm.line };
+                        rest = vec![Stmt { kind: SK::If(cond, arm.body, rest), line: arm.line }];
+                    }
+                    let first = rest.pop().unwrap();
+                    s.kind = first.kind;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 thread_local! {

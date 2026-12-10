@@ -819,6 +819,34 @@ name its result first: `let n = len(xs)`. It is another way to write the `if`
 chain, and that chain is what is stored and what `caudle show` prints:
 `if op == "inc" { ... } else if op == "dec" { ... } ...`.
 
+## Constants
+
+A value with a name, the same everywhere and never set:
+
+```
+const max_depth: int = 64
+const op::halt: int = 0
+const op::add: int = 1
+const greeting: text = "hello"
+
+fn step(code: int, acc: int) -> int {
+  match code {
+    op::add { return acc + 1 }
+    op::halt { return acc }
+    else { fault("unknown code " + str(code)) }
+  }
+}
+```
+
+- A constant is an int, a float, a text or a bool, written as a literal.
+  For anything else, write a function that returns it.
+- It is read by its name, like a variable, and lives in a scope like any
+  definition. Changing it rechecks and reruns what uses it.
+- A `match` whose arms all name constants compares its subject with each,
+  like a `match` on numbers or text, and is stored and shown as that `if`
+  chain. Used as a value it needs an `else`, and each arm is one expression.
+- Names start with a lower-case letter, as functions' do.
+
 ## Statements
 
 One statement per line (or separate with `;`). A line may continue after a

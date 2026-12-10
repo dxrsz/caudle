@@ -295,7 +295,8 @@ pub enum ItemKind {
     /// A value that code can read without being passed it, set for a stretch
     /// of the program by `with`. The expression is its default, a literal.
     /// `mutable`: declared `context mut`, so code may change it inside a `with`.
-    Context { ty: Ty, default: Expr, mutable: bool },
+    /// A context, or (`constant`) a named value that is never set.
+    Context { ty: Ty, default: Expr, mutable: bool, constant: bool },
 }
 
 #[derive(Clone)]
@@ -315,6 +316,7 @@ impl Item {
             ItemKind::RustFn { .. } => "rust fn",
             ItemKind::RustType(_) => "rust type",
             ItemKind::Crate(_) => "crate",
+            ItemKind::Context { constant: true, .. } => "const",
             ItemKind::Context { .. } => "context",
             ItemKind::Test(_) => "test",
         }
@@ -873,6 +875,17 @@ impl Parser {
             let body = self.block()?;
             return Ok(Item { name, doc, kind: ItemKind::Test(FnDef { tparams: Vec::new(), params: Vec::new(), ret: Ty::Unit, body, nlocals: 0 }), line });
         }
+        // `const name: type = literal`. (`const` is not reserved: it starts
+        // a constant only here.)
+        if self.is_kw("const") && matches!(self.toks.get(self.p + 1), Some((Tok::Ident(_), _))) && matches!(self.toks.get(self.p + 2), Some((Tok::Sym(":" | "::"), _))) {
+            self.p += 1;
+            let name = self.def_name("a constant's name")?;
+            self.expect(":")?;
+            let ty = self.ty()?;
+            self.expect("=")?;
+            let default = self.expr()?;
+            return Ok(Item { name, doc, kind: ItemKind::Context { ty, default, mutable: false, constant: true }, line });
+        }
         if self.is_kw("context") {
             self.p += 1;
             let mutable = matches!(self.peek(), Tok::Ident(s) if s == "mut") && matches!(self.toks.get(self.p + 1).map(|t| &t.0), Some(Tok::Ident(_)));
@@ -884,7 +897,7 @@ impl Parser {
             let ty = self.ty()?;
             self.expect("=")?;
             let default = self.expr()?;
-            return Ok(Item { name, doc, kind: ItemKind::Context { ty, default, mutable }, line });
+            return Ok(Item { name, doc, kind: ItemKind::Context { ty, default, mutable, constant: false }, line });
         }
         if self.is_kw("rust") {
             self.p += 1;
@@ -1747,7 +1760,7 @@ pub fn ref_id(name: &str) -> Option<usize> {
     name.strip_prefix("#f").or_else(|| name.strip_prefix("#T"))?.parse().ok()
 }
 
-fn has_call(e: &Expr) -> bool {
+pub fn has_call(e: &Expr) -> bool {
     match &e.kind {
         EK::Call(..) => true,
         EK::Field(o, _, _) => has_call(o),

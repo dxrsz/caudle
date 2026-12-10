@@ -54,7 +54,7 @@ fn parse_expr(text: &str) -> R<Expr> {
 }
 
 /// Calls `f` on every expression in a body, outermost first.
-fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+pub fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     fn walk(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         f(e);
         match &mut e.kind {

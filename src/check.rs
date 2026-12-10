@@ -618,6 +618,8 @@ pub struct Env {
     pub generic: HashMap<String, Vec<String>>,
     /// Contexts declared `context mut`.
     pub mut_contexts: std::collections::HashSet<String>,
+    /// The contexts that are constants: read as their value, never set.
+    pub consts: std::collections::HashSet<String>,
     pub structs: HashMap<String, (usize, Vec<(String, Ty)>)>,
     /// Rust types: present in `structs` with no fields, and only obtainable
     /// from a `rust fn`.
@@ -930,15 +932,22 @@ impl Env {
             }
             // Nothing can call a test, so it has no entry.
             ItemKind::Crate(_) | ItemKind::Test(_) => {}
-            ItemKind::Context { ty, default, mutable } => {
+            ItemKind::Context { ty, default, mutable, constant } => {
                 if *mutable {
                     self.mut_contexts.insert(name.clone());
+                }
+                if *constant {
+                    self.consts.insert(name.clone());
                 }
                 self.contexts.insert(name, (id, ty.clone(), default.clone()));
             }
         }
     }
 }
+
+/// Marks, in the id of a context being read, that it is a constant: its
+/// value is the literal it was declared with.
+pub const CONST: usize = 1 << 30;
 
 fn e<T>(line: u32, msg: String) -> R<T> {
     Err(format!("line {line}: {msg}"))
@@ -1241,9 +1250,12 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             }
         }
         ItemKind::Crate(_) => {}
-        ItemKind::Context { ty, default, mutable } => {
+        ItemKind::Context { ty, default, mutable, constant } => {
             if upper {
-                return e(line, format!("context names start with a lowercase letter: `{}`", item.name));
+                return e(line, format!("{} names start with a lowercase letter: `{}`", if *constant { "constant" } else { "context" }, item.name));
+            }
+            if *constant && !matches!(ty, Ty::Int | Ty::Float | Ty::Text | Ty::Bool) {
+                return e(line, "a constant is an int, a float, a text or a bool, written as a literal; for anything else write a function that returns it".into());
             }
             ck.ty(ty, line)?;
             let literal = match &default.kind {
@@ -1749,6 +1761,9 @@ impl<'a> Ck<'a> {
             SK::With { name, id, value, body } => {
                 if self.lookup(leaf(name)).is_some() && !name.contains("::") {
                     return e(line, format!("`{name}` here is a variable, which hides any context of that name; rename the variable to set the context"));
+                }
+                if self.env.consts.contains(name.as_str()) {
+                    return e(line, format!("`{name}` is a constant, which is never set; for a value that `with` sets, declare `context {name}: type = default`"));
                 }
                 let Some((cid, ty, _)) = self.env.contexts.get(name.as_str()) else {
                     return e(line, format!("`with` sets a context, and there is no context named `{name}`; declare one: `context {name}: type = default`"));
@@ -2395,6 +2410,7 @@ impl<'a> Ck<'a> {
                         self.expr(&mut default, Some(&ty))?;
                         default.ty = ty.clone();
                         self.deps.insert(name.clone());
+                        let id = if self.env.consts.contains(&name) { id | CONST } else { id };
                         x.kind = EK::Context(name, id, Box::new(default));
                         x.ty = ty;
                         return Ok(());
@@ -2408,7 +2424,7 @@ impl<'a> Ck<'a> {
             EK::Context(name, id, default) => match self.env.contexts.get(name.as_str()) {
                 Some((now, ty, d)) => {
                     let (ty, mut fresh) = (ty.clone(), d.clone());
-                    *id = *now;
+                    *id = if self.env.consts.contains(name.as_str()) { *now | CONST } else { *now };
                     self.deps.insert(name.clone());
                     self.expr(&mut fresh, Some(&ty))?;
                     fresh.ty = ty.clone();
