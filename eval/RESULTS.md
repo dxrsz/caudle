@@ -1618,3 +1618,15 @@ structs were held as numbers), with no blocks made. The order book and the
 simulator do not pass number structs this way and are unchanged.
 The standard `random::Rng` is such a struct: 30 million `random::below`
 draws went from 0.27 s to 0.10 s.
+
+Enums of numbers. An enum whose variants hold only numbers, some of them
+two or more (`Cmd.Limit(id, side, price, qty)`), is now held as its
+numbers like a struct of numbers: which variant, then the fields. (With
+one field at most an enum was already held in a word or two.) The
+order book's blocks fell from 3.26 million to 1.26 million for two million
+commands; its time did not change (0.31 s for five million, C 0.17 s on the
+same loaded machine), so allocation was not what it was waiting on. A loop
+that makes and matches 100 million values went from about 0.25 s to 0.04 s.
+One cost, measured: such an enum stored in a field or a list of blocks is a
+block even for a variant with no fields, which used to be shared; the
+simulator makes 72,177 blocks where it made 69,948, with no change in time.

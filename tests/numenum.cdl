@@ -1,0 +1,70 @@
+enum Cmd { Limit(id: int, side: int, price: int, qty: int), Market(id: int, qty: int), Cancel(id: int), Stop }
+struct Held { c: Cmd, n: int }
+
+fn out(xs: list[int]) {
+  var t = ""
+  for x in xs { t = t + str(x) + " " }
+  print(t)
+}
+
+fn weight(c: Cmd) -> int {
+  match c {
+    Limit(id, side, price, qty) { return id + side * 10 + price * 100 + qty * 1000 }
+    Market(id, qty) { return id - qty }
+    Cancel(id) { return -id }
+    Stop { return 7 }
+  }
+}
+
+fn make(i: int) -> Cmd {
+  if i % 4 == 0 { return Cmd.Limit(i, 1, 2, 3) }
+  if i % 4 == 1 { return Cmd.Market(i, 5) }
+  if i % 4 == 2 { return Cmd.Cancel(i) }
+  return Cmd.Stop
+}
+
+fn grow(mut c: Cmd) {
+  match mut c {
+    Limit(id, side, price, qty) { qty = qty + 1 }
+    Market(id, qty) { id = 99 }
+    Cancel(id) { id = -id }
+    Stop { }
+  }
+  if c == Cmd.Stop { c = Cmd.Market(1, 2) }
+}
+
+fn first[T](xs: list[T]) -> T { return xs[0] }
+
+fn main() {
+  var cs: list[Cmd] = []
+  for i in 0..8 { push(cs, make(i)) }
+  var sum = 0
+  for c in cs { sum += weight(c) }
+  out([sum, len(cs), weight(first(cs)), weight(cs[7])])
+  // equal by what they hold, whichever way they were made
+  let a = Cmd.Market(5, 5)
+  var b = make(5)
+  out([if a == b { 1 } else { 0 }, if a == make(1) { 1 } else { 0 }, if Cmd.Stop == make(3) { 1 } else { 0 }, if cs[3] == cs[7] { 1 } else { 0 }])
+  out([if contains(cs, Cmd.Cancel(6)) { 1 } else { 0 }, index_of(cs, Cmd.Stop)])
+  // changed where they are
+  grow(b)
+  grow(cs[0])
+  grow(cs[2])
+  grow(cs[3])
+  out([weight(b), weight(cs[0]), weight(cs[2]), weight(cs[3])])
+  // in a struct, an option, a map, a tuple
+  var h = Held { c: make(0), n: 1 }
+  let was = h
+  grow(h.c)
+  let o: option[Cmd] = some(make(1))
+  var m: map[text, Cmd] = {}
+  m["k"] = make(2)
+  let t = (make(4), 9)
+  out([weight(h.c), weight(was.c), weight(value_or(o, Cmd.Stop)), weight(m["k"]), weight(t.0)])
+  let f = weight
+  let g = make
+  out([f(g(4)), len(map(cs, |c| weight(c))), len(filter(cs, |c| c == Cmd.Stop))])
+  var big = 0
+  for i in 0..3000 { big += weight(make(i)) }
+  print(big)
+}

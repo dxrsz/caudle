@@ -184,6 +184,9 @@ CAUDLE_RC_CHECK=1 check nums /dev/null "$W/want" "structs of numbers held as the
 load gstruct
 { cat tests/gstruct.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check gstruct /dev/null "$W/want" "structs with type parameters: made, read, changed, compared, in lists, maps, options and functions for any type"
+load numenum
+{ cat tests/numenum.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
 load mutnum
 { cat tests/mutnum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check mutnum /dev/null "$W/want" "a struct of numbers given to a mut parameter from a variable, a list, a field, a context, a function value"

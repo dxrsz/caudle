@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-52";
+pub const VERSION: &str = "cgen-53";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -364,11 +364,21 @@ fn nums(db: &Db, t: &Ty) -> Option<usize> {
         Ty::Of(n, of) => (n, of),
         _ => return None,
     };
-    let ItemKind::Struct(fields) = &db.get(n).ok()?.item.kind else { return None };
     let number = |t: &Ty| match t {
         Ty::Var(_, i) => matches!(of.get(*i), Some(Ty::Int | Ty::Float | Ty::Bool)),
         t => matches!(t, Ty::Int | Ty::Float | Ty::Bool),
     };
+    // An enum whose variants hold numbers alone, some of them two or more
+    // (with one at most it is held in a word or two already): which
+    // variant it is, then room for the fields of the largest. As a block
+    // it is always that size, with nothing after a variant's own fields
+    // but zeros, so that two that are equal are the same words.
+    if let ItemKind::Enum(vs) = &db.get(n).ok()?.item.kind {
+        let most = vs.iter().map(|(_, fields)| fields.len()).max().unwrap_or(0);
+        let all = vs.iter().all(|(_, fields)| fields.iter().all(|f| number(&f.ty)));
+        return (all && (2..=15).contains(&most)).then_some(most + 1);
+    }
+    let ItemKind::Struct(fields) = &db.get(n).ok()?.item.kind else { return None };
     (!fields.is_empty() && fields.len() <= 16 && fields.iter().all(|f| number(&f.ty))).then_some(fields.len())
 }
 
@@ -1154,6 +1164,16 @@ impl<'a> Gen<'a> {
                 plain(format!("(int64_t)&{name}.len"))
             }
             EK::Variant(_, _, args, tag) => match self.repr(&e.ty) {
+                // (An enum of numbers: the variant, then its fields.)
+                r @ Repr::St(_) => {
+                    let mut vals = vec![tag.to_string()];
+                    for x in args {
+                        let v = self.expr(x);
+                        vals.push(self.temp(&v));
+                    }
+                    let t = self.temp_as(r, &format!("({}){{ {{ {} }} }}", r.c(), vals.join(", ")));
+                    Val { c: t, r, owned: false }
+                }
                 // A variant with no field is one shared block.
                 Repr::W if self.unbox && args.is_empty() && *tag < 64 => plain(format!("(int64_t)tr_unit[{tag}].w")),
                 Repr::W => {
@@ -1918,7 +1938,11 @@ impl<'a> Gen<'a> {
         let s = self.val(subject);
         // Each way on drops the subject once it has what it needs.
         self.moved(&s.c);
-        let tag = self.temp(&if s.r == Repr::W { format!("TR_TAG({})", s.c) } else { format!("{}.e", s.c) });
+        let tag = self.temp(&match s.r {
+            Repr::W => format!("TR_TAG({})", s.c),
+            Repr::St(_) => format!("{}.f[0]", s.c),
+            _ => format!("{}.e", s.c),
+        });
         let mut first = true;
         for arm in arms {
             self.line(&format!("{}if ({tag} == {}) {{", if first { "" } else { "} else " }, arm.tag));
@@ -1940,6 +1964,7 @@ impl<'a> Gen<'a> {
                     r => {
                         let part = match r {
                             Repr::W => format!("TR_PART({}, {})", s.c, i + 1),
+                            Repr::St(_) => format!("{}.f[{}]", s.c, i + 1),
                             Repr::ResEn { .. } => format!("{}.v.v", s.c),
                             _ => format!("{}.v", s.c),
                         };
