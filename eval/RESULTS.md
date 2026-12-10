@@ -647,3 +647,47 @@ direction. They say what the change costs existing code; they do not
 measure how a program written for value semantics from the first ticket
 would have gone.
 
+## Quiver again, written for value semantics from the first ticket
+
+After the language pass that followed the ports (equality on values,
+`context mut`, `match` as a value, functions with type parameters, 16
+parameters, `copy`), one fresh agent built Quiver again from ticket 1: the
+same 55 tickets, the same brief, the same model, the new reference. Its
+program is `quiver/built-values/quiver.tn`; grades per ticket are in
+`quiver/results-values/`.
+
+| | First run (shared values, collector) | Second run (values their own) | Rust |
+|---|---|---|---|
+| Time for all 55 tickets | 53 min | 57 min | 64 min |
+| Tokens | 598,751 | 618,620 | 663,630 |
+| Tool calls | 251 | 353 | 293 |
+| Lines at the end | 12,466 | 12,211 | 12,074 |
+| New work passing its hidden test | 55 of 55 | 55 of 55 | 55 of 55 |
+| Earlier hidden tests still passing | 1,485 of 1,485 | 1,485 of 1,485 | 1,485 of 1,485 |
+| Speed ticket | 2.0 s as built (0.44 s ported) | 0.72 s, 185 MB | 0.55 s, 322 MB |
+
+- The second run took 7% longer than the first and 40% more tool calls, and
+  was still 11% quicker than Rust. Correctness is the same: perfect, with
+  no regression at any of the 55 stages. It is one run each.
+- By part of the queue (seconds): tickets 1-14, 15-28, 29-42, 43-55 took
+  768, 605, 962, 1,090 in the second run against 717, 505, 885, 1,087 in
+  the first. The extra time is in the first three quarters.
+- The program it wrote is slower than the port of the first run's program
+  (0.72 s against 0.44 s) and makes 47 million blocks against 13 million.
+  Its developer chose to run each statement on a copy of the graph and
+  throw the copy away on failure, and to keep transactions, checkpoints and
+  undo as stored snapshots: simple and safe under value semantics, and it
+  costs allocation. Every block is freed.
+- It used the new features: 4 functions with type parameters, 9 contexts
+  that code changes, and `match` as a value in 41 places.
+- What its developer reported as awkward: a crash in the interpreter on
+  reading a map-typed context outside any `with` (fixed since, with a
+  test); definitions dropped when a source file kept beside the database
+  fell out of step with it; `var` and `scope` not usable as field names;
+  the changed-copy note firing when the copy is used inside a `with`; and
+  editing every `match` arm when a variant gains a field.
+- What it reported as helping: values never being shared ("a failed
+  statement simply discards its copy of the graph"), checked writes, tests
+  rerun on every write, `result` with `?`, and contexts for a seed, limits
+  and grants.
+

@@ -1541,7 +1541,10 @@ impl<'a> Ck<'a> {
                 None => match self.env.contexts.get(name.as_str()) {
                     // Not a variable: the current value of a context.
                     Some((id, ty, default)) => {
-                        let (id, ty, default, name) = (*id, ty.clone(), default.clone(), name.clone());
+                        let (id, ty, mut default, name) = (*id, ty.clone(), default.clone(), name.clone());
+                        // The default is the context's type: an empty `[]`
+                        // or `{}` says nothing about its own.
+                        default.ty = ty.clone();
                         self.deps.insert(name.clone());
                         x.kind = EK::Context(name, id, Box::new(default));
                         x.ty = ty;
@@ -1554,6 +1557,7 @@ impl<'a> Ck<'a> {
                 Some((now, ty, d)) => {
                     *id = *now;
                     **default = d.clone();
+                    default.ty = ty.clone();
                     self.deps.insert(name.clone());
                     ty.clone()
                 }

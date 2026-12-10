@@ -213,6 +213,13 @@ printf 'fn first[T](xs: list[T]) -> T {\n  return xs[0]\n}\nfn use() -> int {\n 
 printf 'enum E { A, B(n: int) }\nfn f(e: E) -> int {\n  return match e { A { 0 } B(n) { "x" } }\n}\n' | t put > "$W/o" 2>&1; grep -q 'must all be int' "$W/o"; reg $? "the arms of a match used as a value must agree"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 
+# A context whose default is an empty map or list is read, with no `with`, in every mode.
+CD="$W/ctx.db"; ct() { "$T" --db "$CD" "$@"; }
+printf 'context mut params: map[text, int] = {}\ncontext mut seen: list[text] = []\nfn peek() -> int {\n  return len(params) * 10 + len(seen)\n}\nfn main() {\n  print(peek())\n  with params = {"a": 1}, seen = [] {\n    params["b"] = 2\n    push(seen, "x")\n    print(peek())\n  }\n  print(get(params, "zz", 7))\n}\n' | ct put > /dev/null
+ct build -o "$W/ctxp" > /dev/null 2>&1
+[ "$(ct run --interp --no-warm | tr '\n' ' ')" = "0 21 7 " ] && [ "$(ct run --no-warm | tr '\n' ' ')" = "0 21 7 " ] && [ "$("$W/ctxp" | tr '\n' ' ')" = "0 21 7 " ]; reg $? "a context defaulting to an empty map or list reads as one in every mode"
+
+
 # Small syntax points.
 printf 'struct S {\n  a: int,\n  b: int // last\n}\nenum E {\n  A,\n  B // last\n}\nfn one() -> int {\n  let _ = 1\n  let _ = "two"\n  return 1\n} // trailing\nfn two() -> int {\n  return 2\n}\n' | t put > "$W/o" 2>&1
 [ $? = 0 ] && ! t show two | grep -q trailing; reg $? "comments after a last field and after a closing brace; let _ twice"
