@@ -157,6 +157,89 @@ pub const SUGAR: &[&str] =
     &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order", "int", "float", "big", "to_int", "ok", "err"];
 // `sort_by` is in RT so that `is_builtin` knows it; the checker handles it specially.
 
+/// For each local, the last line on which it is put, whole, into something
+/// else: a field, an item, a map, a struct, list, map, tuple or enum value.
+fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
+    fn mark(e: &Expr, line: u32, out: &mut HashMap<usize, u32>) {
+        if let EK::Local(_, slot) = &e.kind {
+            let at = out.entry(*slot).or_insert(0);
+            *at = (*at).max(line);
+        }
+    }
+    fn expr(e: &Expr, line: u32, out: &mut HashMap<usize, u32>) {
+        let kids: Vec<&Expr> = match &e.kind {
+            EK::Call(n, args, _) => {
+                if matches!(n.as_str(), "@push" | "@insert" | "@map_set" | "@heap_push") {
+                    args[1..].iter().for_each(|a| mark(a, line, out));
+                }
+                args.iter().collect()
+            }
+            EK::StructLit(_, fields) => {
+                fields.iter().for_each(|f| mark(&f.1, line, out));
+                fields.iter().map(|f| &f.1).collect()
+            }
+            EK::ListLit(xs) | EK::Tuple(xs) | EK::Variant(_, _, xs, _) => {
+                xs.iter().for_each(|a| mark(a, line, out));
+                xs.iter().collect()
+            }
+            EK::MapLit(entries) => {
+                entries.iter().for_each(|(_, v)| mark(v, line, out));
+                entries.iter().flat_map(|(k, v)| [k, v]).collect()
+            }
+            EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Context(_, _, o) => vec![&**o],
+            EK::Index(a, b) | EK::Bin(_, a, b) => vec![&**a, &**b],
+            EK::IfElse(a, b, c) => vec![&**a, &**b, &**c],
+            _ => Vec::new(),
+        };
+        for k in kids {
+            expr(k, line, out);
+        }
+    }
+    for s in body {
+        match &s.kind {
+            SK::Let { init, .. } | SK::LetTuple { init, .. } => expr(init, s.line, out),
+            SK::Assign(target, value) => {
+                if !matches!(target.kind, EK::Local(..)) {
+                    mark(value, s.line, out);
+                }
+                expr(target, s.line, out);
+                expr(value, s.line, out);
+            }
+            SK::If(c, a, b) => {
+                expr(c, s.line, out);
+                stored_at(a, out);
+                stored_at(b, out);
+            }
+            SK::While(c, body) => {
+                expr(c, s.line, out);
+                stored_at(body, out);
+            }
+            SK::For { lo, hi, body, .. } => {
+                expr(lo, s.line, out);
+                expr(hi, s.line, out);
+                stored_at(body, out);
+            }
+            SK::ForEach { list, body, .. } => {
+                expr(list, s.line, out);
+                stored_at(body, out);
+            }
+            SK::Match { subject, arms, els } => {
+                expr(subject, s.line, out);
+                arms.iter().for_each(|a| stored_at(&a.body, out));
+                if let Some(body) = els {
+                    stored_at(body, out);
+                }
+            }
+            SK::With { value, body, .. } => {
+                expr(value, s.line, out);
+                stored_at(body, out);
+            }
+            SK::Return(Some(v)) | SK::Expr(v) | SK::Expect(v) => expr(v, s.line, out),
+            _ => {}
+        }
+    }
+}
+
 /// The built-ins that change their first argument where it is.
 pub const MUTATORS: &[&str] =
     &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop"];
@@ -330,7 +413,7 @@ struct Ck<'a> {
     /// and for each local the last line that used it and the last that
     /// changed it where it is: a copy changed and then never used is nearly
     /// always meant to be a change to what it was copied from.
-    taken: Vec<(usize, String, u32, String)>,
+    taken: Vec<(usize, String, u32, String, bool)>,
     at: std::cell::Cell<u32>,
     last_use: std::cell::RefCell<HashMap<usize, u32>>,
     last_change: std::cell::RefCell<HashMap<usize, u32>>,
@@ -493,14 +576,36 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 }
             }
             let (uses, changes) = (ck.last_use.borrow(), ck.last_change.borrow());
-            for (slot, name, at, from) in &ck.taken {
+            for (slot, name, at, from, named) in &ck.taken {
                 let Some(changed) = changes.get(slot) else { continue };
+                let unused = uses.get(slot).map_or(true, |u| u <= changed);
                 // (When porting, every changed copy is worth a look.)
-                if uses.get(slot).map_or(true, |u| u <= changed) || std::env::var_os("TERN_NOTE_CALLS").is_some() {
+                if unused || std::env::var_os("TERN_NOTE_CALLS").is_some() {
+                    let after = if unused { format!(", and `{name}` is not used after them") } else { String::new() };
+                    let fix = if *named {
+                        format!("To change the original, change it by its own name, or write the copy back afterwards: `{from} = {name}`")
+                    } else {
+                        "What a function returns is a value of its own: to change what it was read from, change that by its own name".to_string()
+                    };
                     notes.push((
                         item.name.clone(),
-                        format!("line {at}: `{name}` is a copy of `{from}`, so the changes made to `{name}` (last on line {changed}) are not made to `{from}`, and `{name}` is not used after them. To change the original, change it by its own name, or write the copy back afterwards: `{from} = {name}`"),
+                        format!("line {at}: `{name}` is a copy of `{from}`, so the changes made to `{name}` (last on line {changed}) are not made to `{from}`{after}. {fix}"),
                     ));
+                }
+            }
+            // Stored, then changed: what was stored is the value as it was.
+            let mut stored = HashMap::new();
+            stored_at(&f.body, &mut stored);
+            for (slot, name, _) in &ck.lets {
+                if let (Some(put), Some(changed)) = (stored.get(slot), changes.get(slot)) {
+                    // (A value changed again and then used is a value being
+                    // worked on, with an earlier state of it kept on purpose.)
+                    if changed > put && uses.get(slot).map_or(true, |u| u <= changed) {
+                        notes.push((
+                            item.name.clone(),
+                            format!("line {put}: `{name}` is stored here, and what is stored is the value as it is at that moment: the changes made to `{name}` after it (line {changed}) are not in what was stored. Store it after changing it, or change it where it was stored"),
+                        ));
+                    }
                 }
             }
         }
@@ -533,14 +638,36 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 }
             }
             let (uses, changes) = (ck.last_use.borrow(), ck.last_change.borrow());
-            for (slot, name, at, from) in &ck.taken {
+            for (slot, name, at, from, named) in &ck.taken {
                 let Some(changed) = changes.get(slot) else { continue };
+                let unused = uses.get(slot).map_or(true, |u| u <= changed);
                 // (When porting, every changed copy is worth a look.)
-                if uses.get(slot).map_or(true, |u| u <= changed) || std::env::var_os("TERN_NOTE_CALLS").is_some() {
+                if unused || std::env::var_os("TERN_NOTE_CALLS").is_some() {
+                    let after = if unused { format!(", and `{name}` is not used after them") } else { String::new() };
+                    let fix = if *named {
+                        format!("To change the original, change it by its own name, or write the copy back afterwards: `{from} = {name}`")
+                    } else {
+                        "What a function returns is a value of its own: to change what it was read from, change that by its own name".to_string()
+                    };
                     notes.push((
                         item.name.clone(),
-                        format!("line {at}: `{name}` is a copy of `{from}`, so the changes made to `{name}` (last on line {changed}) are not made to `{from}`, and `{name}` is not used after them. To change the original, change it by its own name, or write the copy back afterwards: `{from} = {name}`"),
+                        format!("line {at}: `{name}` is a copy of `{from}`, so the changes made to `{name}` (last on line {changed}) are not made to `{from}`{after}. {fix}"),
                     ));
+                }
+            }
+            // Stored, then changed: what was stored is the value as it was.
+            let mut stored = HashMap::new();
+            stored_at(&f.body, &mut stored);
+            for (slot, name, _) in &ck.lets {
+                if let (Some(put), Some(changed)) = (stored.get(slot), changes.get(slot)) {
+                    // (A value changed again and then used is a value being
+                    // worked on, with an earlier state of it kept on purpose.)
+                    if changed > put && uses.get(slot).map_or(true, |u| u <= changed) {
+                        notes.push((
+                            item.name.clone(),
+                            format!("line {put}: `{name}` is stored here, and what is stored is the value as it is at that moment: the changes made to `{name}` after it (line {changed}) are not in what was stored. Store it after changing it, or change it where it was stored"),
+                        ));
+                    }
                 }
             }
         }
@@ -741,7 +868,7 @@ impl<'a> Ck<'a> {
             EK::Field(o, _, _) => self.changeable(o, what),
             EK::Index(l, _) => self.changeable(l, what),
             EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => self.changeable(&args[0], what),
-            _ => e(x.line, format!("{what} must be something that can be changed: a `var`, a `mut` parameter, or a field, item or map entry of one. This is a value, and a change to it would be lost; put it in a `var` first")),
+            _ => e(x.line, format!("{what} must be something that can be changed: a `var`, a `mut` parameter, or a field, item or map entry of one. This is a value, and a change to it would be lost. (What a function returns is a value of its own, not the thing the function read it from: to change that, change it by its own name, or have a function take it as a `mut` parameter.)")),
         }
     }
 
@@ -811,7 +938,8 @@ impl<'a> Ck<'a> {
                     _ => true,
                 };
                 if *mutable && !made {
-                    self.taken.push((*slot, name.clone(), line, crate::print::short().expr(init, 0)));
+                    let named = matches!(init.kind, EK::Local(..) | EK::Field(..) | EK::Index(..));
+                    self.taken.push((*slot, name.clone(), line, crate::print::short().expr(init, 0), named));
                 }
             }
             SK::Assign(target, value) => {

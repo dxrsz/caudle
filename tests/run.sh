@@ -193,6 +193,8 @@ printf 'fn two(mut a: list[int], mut b: list[int]) {\n  push(a, len(b))\n}\nfn f
 printf 'fn inc(mut n: int) {\n  n += 1\n}\nfn f() -> int {\n  let n = 1\n  inc(n)\n  return n\n}\n' | t put > "$W/o" 2>&1; grep -q '`inc` changes its argument 1' "$W/o"; reg $? "a mut argument must be changeable, and the message says which function wants it"
 printf 'struct B { xs: list[int] }\nfn f(mut b: B) -> int {\n  var xs = b.xs\n  push(xs, 1)\n  return 0\n}\n' | t put > "$W/o" 2>&1; grep -q '`xs` is a copy of `b.xs`' "$W/o" && grep -q 'b.xs = xs' "$W/o"; reg $? "a copy that is changed and then dropped gets a note"
 printf 'struct B { xs: list[int] }\nfn g(mut b: B) -> int {\n  var xs = b.xs\n  push(xs, 1)\n  b.xs = xs\n  return len(xs)\n}\n' | t put > "$W/o" 2>&1; ! grep -q 'is a copy of' "$W/o"; reg $? "and no note when it is written back"
+printf 'struct Ix { size: int }\nstruct H { m: map[text, Ix] }\nfn h(mut h: H) {\n  var ix = Ix { size: 0 }\n  h.m["a"] = ix\n  ix.size += 1\n}\n' | t put > "$W/o" 2>&1; grep -q '`ix` is stored here' "$W/o"; reg $? "a value stored and then changed gets a note"
+printf 'fn make() -> list[int] {\n  return [1]\n}\nfn k() {\n  push(make(), 2)\n}\n' | t put > "$W/o" 2>&1; grep -q 'What a function returns is a value of its own' "$W/o"; reg $? "and the refusal for a call says what a call returns"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 
 # Small syntax points.
