@@ -651,7 +651,9 @@ let open = keep(tasks, is_open)   // T is Task
   arguments. A type parameter that appears only in the result
   (`fn fail[T](at: int, msg: text) -> result[T]`) is worked out from where
   the call is used, as for `none` and `[]`: a `return`, an argument, or a
-  `let` with a written type. One that appears in neither is refused.
+  `let` with a written type. So is one whose only argument says nothing
+  of its type: `let a: list[int] = id([])`, `let p: Pr[int, text] =
+  first([], Pr.Neither)`. One that appears in neither is refused.
 - Inside the function, a value of type `T` can be stored, passed, returned
   and compared with `==` and `!=`. Nothing else is known about it: no
   fields, no arithmetic, no `str`. Pass a function for anything more

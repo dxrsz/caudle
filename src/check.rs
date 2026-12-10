@@ -3385,7 +3385,16 @@ impl<'a> Ck<'a> {
             let call_want = self.call_want.take();
             // An empty `[]` or `{}` says nothing about its type, so it waits
             // until the other arguments have had their say.
-            let empty = |a: &Expr| untyped(a);
+            // (So does a value of a struct or an enum with type parameters,
+            // which may not say them all: `Pr.Left(5)`.)
+            let empty = |a: &Expr| {
+                untyped(a)
+                    || match &a.kind {
+                        EK::Variant(en, ..) => env.enums.get(en.as_str()).map_or(false, |(_, vs)| enum_count(vs) > 0),
+                        EK::StructLit(n, _) => env.structs.get(n.as_str()).map_or(false, |(_, fs)| type_count(fs) > 0),
+                        _ => false,
+                    }
+            };
             // A function written in place takes its parameters' types from
             // the other arguments, so it waits for them too.
             let turn = |a: &Expr| match &a.kind {
@@ -3396,6 +3405,17 @@ impl<'a> Ck<'a> {
             };
             let turns: Vec<usize> = args.iter().map(|a| turn(a)).collect();
             for later in [0, 1, 2] {
+                // (Before the arguments, some of which may say nothing of
+                // their type: what the call is wanted to give says what
+                // it can.)
+                if later == 2 && turns.contains(&2) && chosen.iter().any(|c| c.is_none()) {
+                    if let Some(w) = &call_want {
+                        let mut tried = chosen.clone();
+                        if fit(ret, w, &mut tried) {
+                            chosen = tried;
+                        }
+                    }
+                }
                 for (i, (a, t)) in args.iter_mut().zip(params).enumerate() {
                     if turns[i] != later {
                         continue;

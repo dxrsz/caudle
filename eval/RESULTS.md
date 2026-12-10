@@ -1728,3 +1728,15 @@ other half of that finding, a block for each number struct handed to a
 function value, was measured and left: 90 million such calls over a list of
 a million structs take 0.22 s in both representations, and the new one
 peaks at 35 MB against 59 MB. More blocks counted, none of it time.
+
+A type parameter is worked out from where a call is used when its
+arguments say nothing of their type (`let a: list[int] = id([])`,
+`tw(Pr.Both(1, 2), Pr.Left(5))` into a written `Two[..]`): both hunts of
+rounds eighteen and twenty reported it. Arguments that do say their type
+still decide first, so `return first(["a"])` from an `int` function is
+still reported at the `return`.
+
+The order book against C, looked at again (0.25 s against 0.14 s): C
+compiler flags change nothing; putting the generator's nested one-number
+struct into its parent by hand gains 4%; the time is in `fill` and `rest`,
+which reach a price level through two lists and three structs on each line.
