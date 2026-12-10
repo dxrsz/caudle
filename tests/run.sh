@@ -756,4 +756,7 @@ both "2.0 0.0 1.75 "; reg $? "percentile on a value itself, and between two far 
 r4 'struct P { a: int, o: option[int], h: fn(int) -> int }\nfn g(x: int) -> int { return x }\nfn main() {\n  let p = P { a: 1, o: some(1), h: |x: int| g(x) }\n  print(p.a)\n}\n' > /dev/null
 "$T" --db "$W/r4.db" rm-field P o | grep -q '^checked' && "$T" --db "$W/r4.db" rm-field P h | grep -q '^checked'; reg $? "rm-field drops a wrapped value and a function written in place"
 
+r4 'struct A { x: int }\nstruct B { x: A }\nfn pr(b: B) {\n  print(b.x.x)\n  print(str(b.x.x) + "!")\n}\nfn main() { pr(B { x: A { x: 1 } }) }\n' > /dev/null
+printf 'struct A { x: bool }\nfn main() { pr(B { x: A { x: true } }) }\n' | "$T" --db "$W/r4.db" put > /dev/null 2>&1 && both "true true! "; reg $? "a field's type changes under a stored print and str"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

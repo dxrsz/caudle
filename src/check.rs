@@ -3058,7 +3058,12 @@ impl<'a> Ck<'a> {
         }
         let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
         use Ty::*;
-        let (stored, ret): (&str, Ty) = match (name.as_str(), tys.as_slice()) {
+        // (A stored call names the built-in by the types it was given. Where
+        // a write changes those types, it is worked out again from the name
+        // as written, as an operator in the same place would be.)
+        let was_stored = forced;
+        let mut key: &str = name.as_str();
+        let (stored, ret): (&str, Ty) = loop { break match (key, tys.as_slice()) {
             ("print" | "print_int", [Int]) => ("print_int", Unit),
             ("print" | "print_text", [Text]) => ("print_text", Unit),
             ("print" | "print_bool", [Bool]) => ("print_bool", Unit),
@@ -3207,6 +3212,10 @@ impl<'a> Ck<'a> {
             ("reverse", [List(_)]) => ("reverse", Unit),
             ("slice", [List(t), Int, Int]) => ("slice", List(t.clone())),
             _ => {
+                if let Some(short) = crate::print::short_name(key.trim_start_matches('@')).filter(|s| was_stored && *s != key) {
+                    key = short;
+                    continue;
+                }
                 let got: Vec<String> = tys.iter().map(|t| t.to_string()).collect();
                 // (The stored form names the built-in by what it was given;
                 // the message uses the name as written.)
@@ -3219,7 +3228,7 @@ impl<'a> Ck<'a> {
                 };
                 return e(line, format!("`{name}` does not accept ({}); it is {}{hint}", got.join(", "), usage(name)));
             }
-        };
+               } };
         if MUTATORS.contains(&stored) {
             self.changeable(&args[0], &format!("`{}` changes its first argument, so it", leaf(name).trim_start_matches('@')))?;
         }

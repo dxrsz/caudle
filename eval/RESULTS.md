@@ -1231,11 +1231,11 @@ what the real run did. Four minor bugs:
   far apart, and a misleading fault for a nan `p`. Fixed.
 - `rm-field` and `rm-param` refused to drop `some(1)` or a function
   written in place that holds a call. Fixed.
-- Not fixed: changing a field's type from int to text is refused where an
-  untouched function prints it through another struct (it is stored as
-  `@print_int`, which is not worked out again; resubmitting the function
-  as shown lets the write through); a refused `replace` that adds lines
-  gives line numbers of the new text, not of what is stored.
+- Changing a field's type from int to text was refused where an untouched
+  function prints it through another struct: the stored call named the
+  int form of `print`. Stored calls are now worked out again. Fixed.
+- Not fixed: a refused `replace` that adds lines gives line numbers of the
+  new text, not of what is stored.
 
 Asked for and not there: a byte buffer; operators for bit operations;
 list constants; reading a file in parts; a command to change a
