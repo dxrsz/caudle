@@ -693,3 +693,61 @@ program is `quiver/built-values/quiver.cdl`; grades per ticket are in
   rerun on every write, `result` with `?`, and contexts for a seed, limits
   and grants.
 
+
+## Programs written against the language, in two rounds
+
+After value semantics and the standard library, the tool was given to
+agents that had not seen it, each with the reference and a task, and asked
+to report every bug and every place the language cost them time. What they
+reported was fixed between rounds.
+
+**Round 1** (before the standard library): a discrete-event simulation, a
+`jq` clone, two library modules written in the language (dates, formatting
+and random numbers; JSON and CSV, which became part of the standard
+library with their 95 tests), and an agent asked only to break things.
+
+- The bug hunter wrote about 280 programs and found 15 bugs. The serious
+  ones were all one case: a `mut` parameter that pointed into a `context
+  mut` while the callee also used the context by name (use after free, lost
+  writes). That is now a fault that says so. An argument evaluated before a
+  later argument changed its variable could also show the change; the
+  checker now marks such an argument to be held.
+- 150 random programs showed no difference between the interpreter and
+  compiled code.
+
+**Round 2** (with the library, after the rename): a log analysis tool, a
+port of a 1,037-line Python text adventure, and a second bug hunt.
+
+| | Result |
+|---|---|
+| Log analysis, 300,000 lines | 0.31 s built, against 1.07 s for Python with a hand-written timestamp reader and 2.09 s with `strptime`; 29 tests; every report equal to Python's cell for cell |
+| Adventure port | transcript of 154 commands byte-identical to Python's in every way of running; 2,000 games in 1.2 s against 16.4 s (14x); 1,279 lines against 848 |
+| Bug hunt | 15 bugs in about 260 programs and 12,000 generated cases; no memory error and no block left unfreed anywhere |
+
+What round 2 found, and what was done:
+
+- One wrong result in compiled code: a number read after a later operand
+  of the same expression changed its variable through a `mut` parameter
+  (`first(n, chg(n))` gave 101, interpreted 1). Fixed, with a test.
+- Five places where a definition was accepted and its stored form did not
+  read back (`xs == []`, `xs + []`, the smallest int in hex). Fixed.
+- Library: the text search behind `find`, `split` and `replace` compared at
+  every byte, which made a 64 MB log slow, and `fmt::index_of` copied the
+  rest of the text on each call. Both fixed; `find` takes a start position.
+  CSV with a byte-order mark, a JSON number too large for a float, ISO
+  times with fractions and offsets, title-casing after a non-ASCII letter.
+  All fixed.
+- Asked for by more than one agent and since added: `match mut` (change a
+  variant's fields where they are), `return` and `fault` as an arm of a
+  `match` used as a value, `for (k, v) in ...`, `try_int` and `try_float`,
+  arguments to `caudle run`.
+- Asked for and not yet there: anonymous functions that can use the
+  variables around them (both builders wrote a named function for every
+  `sorted_by` and `map`, and the port could not use `filter` or `any` at
+  all); an optional type (the port used `""` and `-1` to mean "none"); a
+  result that carries no value (30 `return ok(true)` lines in the port);
+  `match` on numbers and text; default arguments.
+- Where Python was shorter: loading JSON into structs (about 200 lines
+  against 45, field by field) and exceptions (a `?` at each level).
+  Where it was not: undo was `push(history, state)`, and whole states
+  compare with `==`.
