@@ -496,6 +496,21 @@ pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>
     Ok((text, makers, literals))
 }
 
+/// Whether working a value out can do more than give the value: a call may
+/// do anything, an index or a division may stop the program, `?` and
+/// `return` may leave the function. (A function written in place does
+/// nothing until it is called.)
+fn acts(e: &Expr) -> bool {
+    let mut holder = vec![Stmt { kind: SK::Expr(e.clone()), line: 0 }];
+    let mut found = false;
+    each_expr(&mut holder, &mut |k| {
+        if matches!(k.kind, EK::Call(..) | EK::Index(..) | EK::Try(_) | EK::Leave(_) | EK::Bin(Op::Div | Op::Mod, _, _)) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// `caudle rm-field STRUCT NAME`: the struct without the field, and every
 /// place that makes one without its value. Returns the text to put, the
 /// definitions that make one, and the places changed. What still reads the
@@ -534,7 +549,7 @@ pub fn rm_field(db: &mut Db, target: &str, name: &str) -> R<(String, usize, usiz
                 if *n == full {
                     here += 1;
                     // (A value that does something is not dropped silently.)
-                    if let Some(f) = fields.iter().find(|f| f.0 == name && crate::syntax::has_call(&f.1)) {
+                    if let Some(f) = fields.iter().find(|f| f.0 == name && acts(&f.1)) {
                         lost.get_or_insert(short().expr(&f.1, 0));
                     }
                     fields.retain(|f| f.0 != name);
@@ -543,7 +558,7 @@ pub fn rm_field(db: &mut Db, target: &str, name: &str) -> R<(String, usize, usiz
         });
         if let Some(v) = lost {
             return Err(format!(
-                "`{}` sets `{name}` to `{v}`, which holds a call; removing the field would stop the call being made. Take the call out of the value first\nnothing was changed",
+                "`{}` sets `{name}` to `{v}`, which holds a call, an index, a division, `?` or `return`; removing the field would stop that happening. Take it out of the value first\nnothing was changed",
                 db.defs[&u].item.name
             ));
         }
@@ -650,17 +665,8 @@ pub fn rm_param(db: &mut Db, target: &str, name: &str) -> R<(String, usize)> {
         each_expr(&mut g.body, &mut |e| match &mut e.kind {
             EK::Call(n, args, _) if n == target && args.len() > at => {
                 let gone = args.remove(at);
-                let mut holder = vec![Stmt { kind: SK::Expr(gone), line: 0 }];
-                // (A call may do anything; an index or a division may stop
-                // the program.)
-                let mut has_call = false;
-                each_expr(&mut holder, &mut |k| {
-                    if matches!(k.kind, EK::Call(..) | EK::Index(..) | EK::Try(_) | EK::Bin(Op::Div | Op::Mod, _, _)) {
-                        has_call = true;
-                    }
-                });
-                if has_call {
-                    problems.push(format!("in `{uname}`, the argument that would go is a call, an index or a division, which would then not happen; change it by hand first"));
+                if acts(&gone) {
+                    problems.push(format!("in `{uname}`, the argument that would go holds a call, an index, a division, `?` or `return`, which would then not happen; change it by hand first"));
                 }
                 here += 1;
             }

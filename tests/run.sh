@@ -734,4 +734,10 @@ both "0.1 100.0 1000000000000000.0 1e+16 0.00001 1e-06 123456.789 0.300000000000
 r4 'fn main() {\n  let xs = [5.0, 1.0, 9.0, 3.0, 7.0, 2.0]\n  let ps = percentiles(xs, [0.0, 50.0, 95.0, 100.0])\n  print(ps[0] == percentile(xs, 0.0) && ps[1] == percentile(xs, 50.0) && ps[2] == percentile(xs, 95.0) && ps[3] == percentile(xs, 100.0))\n}\n' > /dev/null
 both "true "; reg $? "percentiles gives what percentile gives for each"
 
+r4 'struct P { a: int }\nenum K { H(p: P), N }\nfn mk() -> P { return P { a: 1 } }\nfn main() { print(K.N == K.N) }\n' > /dev/null
+printf 'struct P { a: int, f: fn(int) -> int }\nfn mk() -> P { return P { a: 1, f: |x: int| x } }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'cannot be compared' && "$T" --db "$W/r4.db" check | grep -q '^ok'; reg $? "a type that stops being comparable is refused where a type holding it is compared"
+r4 'struct P { a: int, g: int, h: fn(int) -> int }\nfn go(n: int, k: int) -> int { return n }\nfn main() {\n  let xs = [1]\n  let p = P { a: 1, g: xs[5], h: |x: int| x + 4 }\n  print(p.a + go(1, if p.a == 0 { return } else { 1 }))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" rm-field P g 2>&1 | grep -q 'an index' && "$T" --db "$W/r4.db" rm-param go k 2>&1 | grep -q 'return' && "$T" --db "$W/r4.db" rm-field P h | grep -q '^checked'; reg $? "rm-field and rm-param keep a value that could fault or leave, and drop a function written in place"
+"$T" --db "$W/r4.db" add-field P 'w: int' --default '"x"' --dry-run > /dev/null 2>&1; [ $? != 0 ]; reg $? "add-field --dry-run refuses what the write would"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

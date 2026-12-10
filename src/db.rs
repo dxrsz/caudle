@@ -517,8 +517,18 @@ impl Db {
         }
         let mut todo: BTreeSet<usize> = submitted.iter().map(|s| s.0).collect();
         let mut rechecked = BTreeSet::new();
-        for name in &changed {
-            for id in self.dependents(name) {
+        // (What a type holds decides what can be done with it, compared
+        // for one: so the users of a type that holds a changed type are
+        // looked at again too.)
+        let mut names: Vec<String> = changed.iter().cloned().collect();
+        let mut seen: BTreeSet<String> = names.iter().cloned().collect();
+        while let Some(name) = names.pop() {
+            for id in self.dependents(&name) {
+                self.load(&[id])?;
+                let item = &self.defs[&id].item;
+                if matches!(item.kind, ItemKind::Struct(_) | ItemKind::Enum(_)) && seen.insert(item.name.clone()) {
+                    names.push(item.name.clone());
+                }
                 if todo.insert(id) {
                     rechecked.insert(id);
                 }

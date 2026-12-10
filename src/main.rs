@@ -1485,6 +1485,9 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let (text, calls) = refactor::rm_param(db, target, name)?;
             println!("`{target}` loses `{name}`; {calls} call(s) no longer pass it");
             if has("--dry-run") {
+                db.dry = true;
+                db.own_lines = true;
+                db.put(&text)?;
                 println!("dry run: nothing was changed");
             } else {
                 db.own_lines = true;
@@ -1501,6 +1504,9 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let (text, makers, literals) = refactor::add_field(db, target, &field, default.as_deref())?;
             println!("`{target}` gains `{}: {}`; {literals} place(s) that make one, in {makers} definition(s), now set it", field.name, print::short().ty(&field.ty));
             if has("--dry-run") {
+                db.dry = true;
+                db.own_lines = true;
+                db.put(&text)?;
                 println!("dry run: nothing was changed");
             } else {
                 db.own_lines = true;
@@ -1513,6 +1519,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let [target, name] = plain.as_slice() else { return Err("usage: caudle rm-field STRUCT NAME [--dry-run]".into()) };
             let (text, makers, literals) = refactor::rm_field(db, target, name)?;
             println!("`{target}` loses `{name}`; {literals} place(s) that make one, in {makers} definition(s), no longer set it");
+            println!("note: two `{target}` values that differed only in `{name}` are now equal (`==`, `contains`, `index_of`, `unique`)");
             db.own_lines = true;
             db.dry = has("--dry-run");
             let report = db.put(&text).map_err(|e| format!("{e}\n(what still reads `{name}` must stop reading it first)"))?;

@@ -1130,3 +1130,62 @@ scope that takes a built-in's place there.
 Asked for and not there: `rm-field` (again), `replace` with captures,
 reading an enum's field without a `match`, matching on tuples, generic
 structs, a set type.
+
+## Round nine: a search engine and log analytics, and a hunt through the commands
+
+The builder wrote a full-text search engine (tokenizer with stemming, an
+inverted index with positions, AND/OR/NOT, phrases and prefixes, BM25
+top-k, a compact saved format) and log reports (group-by, histogram,
+percentiles) over 200,000 generated log lines, with 20 tests. Output and
+the saved index were byte-identical to its Python version in every way of
+running; nothing leaked. As the agent measured, on a loaded machine
+(seconds, medians):
+
+| phase | Caudle first | Caudle optimised | Python 3.14 |
+|---|---:|---:|---:|
+| read and parse fields | 0.047 | 0.046 | 0.047 |
+| tokenize | 0.085 | 0.086 | 0.381 |
+| index build | 0.080 | 0.075 | 0.262 |
+| 1,000 queries | 0.191 | 0.148 | 2.159 |
+| save / load | 0.100 / 0.021 | 0.038 / 0.021 | 0.285 / 0.429 |
+| reports | 0.185 | 0.075 | 0.207 |
+| whole run | 0.75 | 0.55 | 3.90 |
+| peak memory | 628 MB | 399 MB | 484 MB |
+
+About 7 times faster than Python 3.14 overall. Where it does not win:
+reading and splitting lines is a tie (Python's `split` is C); the
+interpreter is about twice as slow as Python 3.14; the first version used
+more memory than Python, because with no byte buffer the encoder pushed
+millions of one-byte texts; float to text was about 8 times slower than
+Python's `repr` (now about 4: the digits are found by halving); sorting
+texts 85 ms against 39 ms for 200,000. `percentile` sorted on every call
+and was 31% of the first run; `percentiles(xs, ps)` now sorts once.
+
+The hunter ran 620 random sequences of editing commands (about 7,400
+commands, each with its dry run, a consistency check, tests, output and
+both read-backs) and about 1,500 record-heavy programs seven ways each.
+Release builds against the interpreter: nothing found, no leak. The
+commands: nine bugs.
+
+- A write could leave the database inconsistent: giving a struct a field
+  that holds a function stops any type holding that struct from being
+  compared, and code comparing the outer type was not rechecked. Users of
+  types that hold a changed type are now rechecked.
+- `rm-field` dropped values that could fault (`xs[5]`, `10 / n`) and
+  `rm-param` dropped arguments holding `return`, each changing what the
+  program does. Both now refuse a value holding a call, an index, a
+  division, `?` or `return`, and both accept a function written in place.
+- `add-field --dry-run` and `rm-param --dry-run` did not check the write.
+- From both agents: `replace` reached into the library; refusals gave
+  line numbers of a text nobody sees; `add-param` was always refused on a
+  function that calls itself.
+- `rm-field` now says that values differing only in the removed field
+  compare equal afterwards (it cannot tell whether the program relies on
+  that).
+- Not fixed: `mv --dry-run` does not run the checks of the real move; a
+  struct's only field cannot be removed though `struct E {}` can be put;
+  `replace` that leaves a variable unused prints no note.
+
+Asked for and not there: a byte buffer; get-or-insert on a map; map keys
+other than int and text; a set; a heap over more than ints; binary search
+over texts; an in-place extend.
