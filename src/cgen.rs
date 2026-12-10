@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-55";
+pub const VERSION: &str = "cgen-56";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -2881,7 +2881,11 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
         };
         let (ps, r) = shape_of(db, unbox, &def);
         let head = format!("{} tn_f{id}i{k}({})", r.c(), typed_params(&ps, &flat_of(db, unbox, &def)));
-        heads.push_str(&format!("static {head};\n"));
+        // (Under its function's name in the program's symbols, with which
+        // choice of types it is, for a profiler.)
+        let label: String = db.defs[&id].item.name.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
+        let named = if visible { String::new() } else { format!(" __asm__(\"caudle_{label}_{id}_for{k}\")") };
+        heads.push_str(&format!("static {head}{named};\n"));
         let mut g = Gen { db, release: true, unbox, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: format!("i{k}"), own: Some(head), fixed };
         g.function(&def);
         c.push_str(&g.statics);

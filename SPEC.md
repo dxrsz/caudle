@@ -1141,7 +1141,7 @@ Maps:
 | `get(m, k, default)` | The value for `k`, or `default` if absent. |
 | `m[k]` | The value for `k`. Fault if absent. |
 | `m[k] = v` | Adds or replaces. |
-| `remove(m, k)` | Removes the key if present. |
+| `remove(m, k)` | Removes the key if present. To empty a map, give it a new one: `m = {}`. |
 | `add_to(m, k, n)` | Adds `n` to the int under `k`, which counts as 0 if absent: `add_to(counts, word, 1)`. One lookup, where `m[k] = get(m, k, 0) + n` makes two. |
 | `keys(m)` | A new `list[K]` of the keys, in the order they were added. A key that is removed and added again goes to the end. |
 
@@ -1270,7 +1270,9 @@ fault: list index 3 is out of range (length 3)
 
 In a program made by `caudle build`, each function keeps its name: a
 profiler (`sample` on macOS, `perf` on Linux) shows `caudle_NAME_ID`, with
-`::` written `__`. A function written in place is counted under the
+`::` written `__`, and a function with type parameters once for each
+choice of types it is used with, as `caudle_NAME_ID_forN`. A function
+written in place is counted under the
 function that holds it or as `tn_l...`; the runtime's own work (maps,
 lists, text, reference counts) shows as `tr_...`.
 
