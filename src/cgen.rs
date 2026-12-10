@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-51";
+pub const VERSION: &str = "cgen-52";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -281,6 +281,38 @@ fn shape_of(db: &Db, unbox: bool, f: &FnDef) -> (Vec<Repr>, Repr) {
     (ps, word(repr(db, unbox, &f.ret)))
 }
 
+/// For each parameter, the number of fields if it is a `mut` parameter of
+/// a struct held as its numbers: the address passed is then that of the
+/// numbers themselves (a variable of the caller's, or the block's own
+/// words), and nothing is put in a block for the call.
+fn flat_of(db: &Db, unbox: bool, f: &FnDef) -> Vec<Option<usize>> {
+    let mut out = vec![None; f.arity() - f.params.len()];
+    out.extend(f.params.iter().map(|p| match repr(db, unbox, &p.ty) {
+        Repr::St(k) if p.mutable => Some(k as usize),
+        _ => None,
+    }));
+    out
+}
+
+fn flat_mut(db: &Db, unbox: bool, id: usize) -> Vec<Option<usize>> {
+    match &db.defs[&id].item.kind {
+        ItemKind::Fn(f) => flat_of(db, unbox, f),
+        _ => Vec::new(),
+    }
+}
+
+/// The parameters of a function in its own forms, as C.
+fn typed_params(ps: &[Repr], flats: &[Option<usize>]) -> String {
+    if ps.is_empty() {
+        return "void".into();
+    }
+    let one = |(i, p): (usize, &Repr)| match flats.get(i).copied().flatten() {
+        Some(k) => format!("{} *m{i}", ST[k]),
+        None => format!("{} v{i}", p.c()),
+    };
+    ps.iter().enumerate().map(one).collect::<Vec<_>>().join(", ")
+}
+
 /// In a program that is all compiled code, a function with type parameters
 /// is written once for each choice of types it is called with: every value
 /// in it is then of a known type, held and counted as that type is. Each
@@ -415,8 +447,7 @@ fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty, given: Given) -> Opti
 
 fn head(db: &Db, unbox: bool, id: usize) -> String {
     let (ps, r) = shape(db, unbox, id);
-    let list: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("{} v{i}", p.c())).collect();
-    format!("{} tn_f{id}({})", r.c(), if list.is_empty() { "void".to_string() } else { list.join(", ") })
+    format!("{} tn_f{id}({})", r.c(), typed_params(&ps, &flat_mut(db, unbox, id)))
 }
 
 thread_local! {
@@ -729,7 +760,8 @@ fn muts(db: &Db, id: usize) -> Vec<bool> {
 /// The name by which a function is called with words: itself, or a wrapper.
 fn entry(db: &Db, unbox: bool, id: usize) -> String {
     let (ps, r) = shape(db, unbox, id);
-    if r == Repr::W && ps.iter().all(|p| *p == Repr::W) { format!("tn_f{id}") } else { format!("tn_w{id}") }
+    let flats = unbox && flat_mut(db, unbox, id).iter().any(|f| f.is_some());
+    if r == Repr::W && ps.iter().all(|p| *p == Repr::W) && !flats { format!("tn_f{id}") } else { format!("tn_w{id}") }
 }
 
 impl<'a> Gen<'a> {
@@ -1487,6 +1519,16 @@ impl<'a> Gen<'a> {
                     }
                     _ => (vec![Repr::W; args.len()], Repr::W),
                 };
+                // Which `mut` parameters take the address of a struct's numbers.
+                let flats: Vec<Option<usize>> = match callee {
+                    Callee::Fn(_) if inst.is_some() => flat_of(self.db, true, &inst.as_ref().unwrap().1),
+                    Callee::Fn(id) if self.unbox => flat_mut(self.db, true, *id),
+                    Callee::Local(slot) if self.fixed.iter().any(|(s, g)| s == slot && matches!(g, Fixed::Named(..))) => {
+                        let Some((_, Fixed::Named(_, id))) = self.fixed.iter().find(|(s, _)| s == slot) else { unreachable!() };
+                        flat_mut(self.db, true, *id)
+                    }
+                    _ => Vec::new(),
+                };
                 // What it changes where it is: the first argument of some
                 // built-ins, and a function's `mut` parameters.
                 let changes: Vec<bool> = match callee {
@@ -1528,6 +1570,30 @@ impl<'a> Gen<'a> {
                         EK::Local(_, slot) if !self.mutp[*slot] && self.slots[*slot] != Repr::W => Some(*slot),
                         _ => None,
                     };
+                    if let Some(k) = flats.get(i).copied().flatten() {
+                        let st = ST[k];
+                        let at = match outside {
+                            Some(slot) if matches!(self.slots[slot], Repr::St(_)) => format!("&v{slot}"),
+                            // (An item of a list that holds its items'
+                            // fields is copied out, and back afterwards.)
+                            None if wide_item(self.db, x).is_some() => {
+                                let (l, _, k) = wide_item(self.db, x).unwrap();
+                                let mut keys = std::mem::take(&mut ways[i]).into_iter();
+                                let p = self.place(l, &mut keys);
+                                let ix = keys.next().unwrap();
+                                let ix = self.temp(&ix.c);
+                                let w = self.temp_as(Repr::St(k as u8), &format!("*({st} *)tr_wide_at(tr_own((int64_t){p}), {ix}, {k})"));
+                                items_back.push(format!("*({st} *)tr_wide_at(tr_own((int64_t){p}), {ix}, {k}) = {w};"));
+                                format!("&{w}")
+                            }
+                            _ => {
+                                let p = self.place(x, &mut std::mem::take(&mut ways[i]).into_iter());
+                                format!("({st} *)tr_own((int64_t){p})")
+                            }
+                        };
+                        a[i] = plain(at);
+                        continue;
+                    }
                     let at = match outside {
                         // An item of a list that holds its items' fields
                         // goes in as a block and comes back out of it.
@@ -2517,13 +2583,23 @@ impl<'a> Gen<'a> {
         });
         self.shaky = shaky;
         let words = self.lam.is_some();
+        // A `mut` parameter that arrives as the address of a struct's
+        // numbers is copied to a variable here and written back on the way
+        // out: within the function it is a variable like any other.
+        let flats = if self.release && self.unbox && !words { flat_of(self.db, true, f) } else { Vec::new() };
+        let flats: Vec<Option<usize>> = (0..n).map(|i| flats.get(i + (f.arity() - n)).copied().flatten()).collect();
+        for (i, k) in flats.iter().enumerate() {
+            if k.is_some() {
+                self.mutp[i] = false;
+            }
+        }
         self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] || blocks.contains(&i) || (words && i < n) { t.map_or(Repr::W, |t| self.wrepr(t)) } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
         self.refs = types.iter().zip(&self.slots).map(|(t, r)| t.map_or(false, |t| self.tracked(*r, t))).collect();
         self.ret = if words { self.wrepr(&f.ret) } else { self.repr(&f.ret) };
         let mut owns = vec![false; self.refs.len()];
         assigned(&f.body, &mut owns);
         for (i, own) in owns.iter_mut().enumerate() {
-            *own = self.refs[i] && !self.mutp[i] && (i >= n || *own);
+            *own = self.refs[i] && !self.mutp[i] && (i >= n || *own) && !flats.get(i).is_some_and(|k| k.is_some());
         }
         self.owns = owns;
         // The function's own block: it drops the parameters it owns.
@@ -2549,6 +2625,13 @@ impl<'a> Gen<'a> {
             self.line(&format!("  int64_t h{i} = 0;"));
         }
         self.line(&format!("  {} res = {};", self.ret.c(), self.ret.zero()));
+        for (i, k) in flats.iter().enumerate() {
+            let Some(k) = k else { continue };
+            match self.slots[i] {
+                Repr::St(_) => self.line(&format!("  {} v{i} = *m{i};", ST[*k])),
+                _ => self.line(&format!("  int64_t v{i} = tr_wide_block(m{i}->f, {k});")),
+            }
+        }
         for i in 0..n {
             if self.owns[i] {
                 let keep = self.slots[i].keep(&format!("v{i}"));
@@ -2557,6 +2640,13 @@ impl<'a> Gen<'a> {
         }
         self.out.push_str(&body);
         self.line("out:");
+        for (i, k) in flats.iter().enumerate() {
+            let Some(k) = k else { continue };
+            match self.slots[i] {
+                Repr::St(_) => self.line(&format!("  *m{i} = v{i};")),
+                _ => self.line(&format!("  *m{i} = {}_un(v{i});", ST[*k])),
+            }
+        }
         self.line("  return res;");
         self.line("}");
     }
@@ -2684,7 +2774,17 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
                     w.push_str(&format!("  {} b{i} = {};\n", p.c(), p.unboxed(&format!("tr_retain(a{i})"))));
                 }
             }
-            let args: Vec<String> = ps.iter().enumerate().map(|(i, p)| if *p == Repr::W { format!("a{i}") } else { format!("b{i}") }).collect();
+            let flats = if unbox { flat_mut(db, unbox, *id) } else { Vec::new() };
+            let args: Vec<String> = ps
+                .iter()
+                .enumerate()
+                .map(|(i, p)| match flats.get(i).copied().flatten() {
+                    // (The block's own words, once it is this caller's alone.)
+                    Some(k) => format!("({} *)tr_own(a{i})", ST[k]),
+                    None if *p == Repr::W => format!("a{i}"),
+                    None => format!("b{i}"),
+                })
+                .collect();
             w.push_str(&format!("  {} r = tn_f{id}({});\n", r.c(), args.join(", ")));
             for (i, p) in ps.iter().enumerate() {
                 if *p != Repr::W {
@@ -2716,8 +2816,7 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
             break;
         };
         let (ps, r) = shape_of(db, unbox, &def);
-        let list: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("{} v{i}", p.c())).collect();
-        let head = format!("{} tn_f{id}i{k}({})", r.c(), if list.is_empty() { "void".to_string() } else { list.join(", ") });
+        let head = format!("{} tn_f{id}i{k}({})", r.c(), typed_params(&ps, &flat_of(db, unbox, &def)));
         heads.push_str(&format!("static {head};\n"));
         let mut g = Gen { db, release: true, unbox, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: format!("i{k}"), own: Some(head), fixed };
         g.function(&def);

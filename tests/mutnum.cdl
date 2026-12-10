@@ -1,0 +1,108 @@
+struct P { x: int, y: int }
+struct Box { p: P, name: text }
+struct Span[T] { lo: T, hi: T }
+context mut home: list[P] = []
+
+fn out(xs: list[int]) {
+  var t = ""
+  for x in xs { t = t + str(x) + " " }
+  print(t)
+}
+
+fn bump(mut p: P, by: int) -> int {
+  p.x += by
+  p.y = p.y + p.x
+  return p.x
+}
+
+// Hands its own parameter on, and keeps a copy of it as it was.
+fn twice(mut p: P, mut log: list[P]) {
+  push(log, p)
+  let _ = bump(p, 1)
+  let _ = bump(p, 1)
+  push(log, p)
+}
+
+fn fresh(mut p: P) {
+  p = P { x: 7, y: 7 }
+}
+
+fn early(mut p: P, n: int) -> result[int] {
+  p.x = n
+  if n < 0 { return err("negative") }
+  p.y = n
+  return ok(n)
+}
+
+fn tries(mut p: P, n: int) -> result[int] {
+  let v = early(p, n)?
+  p.x += 100
+  return ok(v)
+}
+
+fn widen[T](mut s: Span[T], hi: T) {
+  s.hi = hi
+}
+
+fn each(mut p: P, f: fn(mut P, int) -> int) -> int {
+  return f(p, 10)
+}
+
+fn down(mut p: P, n: int) {
+  if n == 0 { return }
+  p.x += n
+  down(p, n - 1)
+}
+
+fn num(r: result[int]) -> int {
+  match r { ok(v) { return v } err(_) { return -99 } }
+}
+
+fn main() {
+  var a = P { x: 1, y: 2 }
+  out([bump(a, 3), a.x, a.y])
+  var log: list[P] = []
+  twice(a, log)
+  out([a.x, a.y, log[0].x, log[1].x, len(log)])
+  // an item of a list of structs
+  var ps = [P { x: 0, y: 0 }, P { x: 5, y: 5 }]
+  let held = ps
+  let _ = bump(ps[1], 2)
+  out([ps[1].x, ps[1].y, held[1].x])
+  // a field of a struct in a block, shared with another
+  var b = Box { p: P { x: 9, y: 9 }, name: "b" }
+  let was = b
+  let _ = bump(b.p, 1)
+  out([b.p.x, was.p.x])
+  // a list of blocks, a map, an option
+  var bs = [b, b]
+  let _ = bump(bs[0].p, 5)
+  out([bs[0].p.x, bs[1].p.x, b.p.x])
+  // a context
+  with home = [P { x: 3, y: 3 }] {
+    let _ = bump(home[0], 4)
+    print(home[0].x)
+  }
+  fresh(a)
+  out([a.x, a.y])
+  print(num(early(a, -2)))
+  out([a.x, a.y])
+  print(num(tries(a, 4)))
+  out([a.x, a.y])
+  print(num(tries(a, -1)))
+  out([a.x, a.y])
+  var s = Span { lo: 1, hi: 2 }
+  widen(s, 30)
+  var t = Span { lo: "a", hi: "b" }
+  widen(t, "z")
+  print(str(s.hi) + t.hi)
+  // through a function value
+  out([each(a, bump), a.x])
+  let g = bump
+  out([g(a, 1), a.x])
+  let fs = [bump]
+  let f = fs[0]
+  out([f(ps[0], 8), ps[0].x])
+  down(a, 4)
+  print(a.x)
+}

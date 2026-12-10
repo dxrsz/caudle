@@ -1606,3 +1606,13 @@ a trace into `replace` matched nothing).
 `reserve(xs, n)` makes room for `n` more items at once (the round-seventeen
 builder filled lists with `repeat` to the same end, for 7% of its time and
 a third of its memory).
+
+A struct of numbers given to a `mut` parameter. Holding such structs as
+their numbers had made this one case worse: the variable was copied into a
+block for every call and read back out of it after. The address passed is
+now that of the numbers themselves (the caller's variable, or the block's
+own words when the struct sits in a field), and the function works on a
+copy it writes back as it returns. A loop of 50 million calls to two small
+functions that change a struct went from 0.28 s to 0.04 s (0.13 s before
+structs were held as numbers), with no blocks made. The order book and the
+simulator do not pass number structs this way and are unchanged.

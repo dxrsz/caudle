@@ -184,6 +184,9 @@ CAUDLE_RC_CHECK=1 check nums /dev/null "$W/want" "structs of numbers held as the
 load gstruct
 { cat tests/gstruct.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check gstruct /dev/null "$W/want" "structs with type parameters: made, read, changed, compared, in lists, maps, options and functions for any type"
+load mutnum
+{ cat tests/mutnum.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check mutnum /dev/null "$W/want" "a struct of numbers given to a mut parameter from a variable, a list, a field, a context, a function value"
 
 load consts
 { cat tests/consts.out; echo "exit 0"; } > "$W/want"
