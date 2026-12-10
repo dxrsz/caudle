@@ -1291,8 +1291,10 @@ the built-ins it calls; time after a call on it returns is charged to the
 last line run in the function called, until the statement ends. A block
 is made for each struct, enum value with fields, tuple, list, map and text
 built, and a line that makes one per item of a long loop is where to look
-first. (A built program makes fewer: none for a struct whose fields are
-all numbers, nor for an enum value with one small field.)
+first. (A built program makes fewer: none for a struct, a tuple or an
+enum value that holds only numbers, while it is in a variable, a
+parameter, a result or a list of its own kind; a block again when it is
+put in a field, a map or an option.)
 
 A value held in two places is copied when one of them is changed. That is
 what makes `let before = table` safe, and it is also the usual cause of a
