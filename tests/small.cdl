@@ -1,0 +1,89 @@
+enum Val { Num(n: int), Real(f: float), Word(s: text), Flag(b: bool), Nil }
+
+struct Cell { v: Val, n: int }
+
+fn show(v: Val) -> text {
+  match v {
+    Num(n) { return "n" + str(n) }
+    Real(f) { return "f" + str(f) }
+    Word(s) { return "w" + s }
+    Flag(b) { return if b { "yes" } else { "no" } }
+    Nil { return "nil" }
+  }
+}
+
+fn bump(mut v: Val) {
+  match mut v {
+    Num(n) { n = n + 1 }
+    Word(s) { s = s + "!" }
+    else { }
+  }
+}
+
+fn pick(vs: list[Val], i: int) -> result[Val] {
+  if i >= len(vs) { return err("none at " + str(i)) }
+  return ok(vs[i])
+}
+
+fn total(vs: list[Val]) -> int {
+  var t = 0
+  for v in vs {
+    match v {
+      Num(n) { t = t + n }
+      Flag(b) { t = t + if b { 1 } else { 0 } }
+      else { }
+    }
+  }
+  return t
+}
+
+fn try_all(vs: list[Val]) -> result[text] {
+  let a = pick(vs, 0)?
+  let b = pick(vs, 99)?
+  return ok(show(a) + show(b))
+}
+
+fn main() {
+  let big = 0x7fffffffffffffff
+  var vs = [Val.Num(1), Val.Num(-1), Val.Num(big), Val.Num(-big - 1), Val.Num(0x00ffffffffffffff), Val.Num(-0x0100000000000000), Val.Num(0x0100000000000000), Val.Real(0.0), Val.Real(1.5), Val.Word("a"), Val.Flag(true), Val.Flag(false), Val.Nil]
+  var line = ""
+  for v in vs { line = line + show(v) + " " }
+  print(line)
+  let held = vs
+  for i in 0..len(vs) { bump(vs[i]) }
+  line = ""
+  for v in vs { line = line + show(v) + " " }
+  print(line)
+  print(show(held[0]) + " " + show(held[9]) + " " + str(vs[1] == Val.Num(0)) + " " + str(vs[0] == held[0]) + " " + str(held[1] == Val.Num(-1)))
+  print(str(index_of(vs, Val.Num(2))) + " " + str(index_of(held, Val.Flag(false))) + " " + str(contains(vs, Val.Num(big))) + " " + str(vs == held) + " " + str(held == held))
+  var c = Cell { v: Val.Num(40), n: 1 }
+  let c2 = c
+  bump(c.v)
+  bump(c.v)
+  print(show(c.v) + " " + show(c2.v) + " " + str(c == c2) + " " + str(c2 == Cell { v: Val.Num(40), n: 1 }))
+  var m: map[text, Val] = {}
+  m["k"] = Val.Num(7)
+  m["z"] = Val.Flag(true)
+  bump(m["k"])
+  print(show(m["k"]) + " " + show(get(m, "q", Val.Nil)) + " " + str(m["k"] == Val.Num(8)))
+  let doubled = map(filter(held, |v| v != Val.Nil), |v| match v { Num(n) { Val.Num(n * 2) } else { v } })
+  print(str(total(doubled)) + " " + str(total(held)) + " " + show(doubled[2]))
+  match pick(held, 3) {
+    ok(v) { print(show(v)) }
+    err(e) { print(e) }
+  }
+  match try_all(held) {
+    ok(t) { print(t) }
+    err(e) { print(e) }
+  }
+  var stack: list[Val] = []
+  var acc = 0
+  for i in 0..1000 {
+    push(stack, Val.Num(i * 36028797018963))
+    push(stack, Val.Flag(i % 2 == 0))
+    let b = pop(stack)
+    acc = acc + total([b, stack[len(stack) - 1]]) % 1000
+  }
+  let f = |v: Val| show(v) + show(stack[999])
+  print(str(acc) + " " + str(len(stack)) + " " + f(Val.Num(-5)))
+}

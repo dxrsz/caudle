@@ -1393,3 +1393,14 @@ no leak or use after free turned up. Five bugs, all fixed:
 - A shared list was copied before the loop even when the loop stopped
   (a fault, `exit`) before its first write; the interpreter copies none.
 - An empty loop over a list in a shared struct's field copied the struct.
+
+After round thirteen: in a program that is all compiled code, a value of
+an enum whose variants have at most one field is held in its word (a
+list's item, a struct's field, a map's value) when the field is a number
+that fits in 57 bits; otherwise it is a block as before. Measured here,
+pushing and popping `Value.Int(n)` on a `list[Value]` 150 million times:
+0.76 s to 0.40 s (the same loop on a `list[int]`: 0.27 s). It did not
+move the round-twelve scripting VM, which had already taken its ints
+out of its `Value` lists and whose `Value` has variants of two fields.
+Not covered: floats, text and larger numbers in such an enum, enums with
+a variant of two or more fields, and structs in lists, each still a block.

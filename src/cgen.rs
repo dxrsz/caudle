@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-41";
+pub const VERSION: &str = "cgen-42";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1364,12 +1364,16 @@ impl<'a> Gen<'a> {
             // (the checker has marked any argument that a later one could
             // change under it, to be held). So no reference is taken.
             EK::Field(o, _, idx) => {
+                // (A variant's field, named by a `match mut`, may be in
+                // the word itself.)
+                let small = flat(self.db, &o.ty).is_some();
                 let o = self.word(o);
+                let read = if small { format!("TR_PART({}, {idx})", o.c) } else { format!("((int64_t *){})[{idx}]", o.c) };
                 if !o.owned {
-                    let t = self.temp(&format!("((int64_t *){})[{idx}]", o.c));
+                    let t = self.temp(&read);
                     return Val { c: t, r: self.wrepr(&e.ty), owned: false };
                 }
-                let t = self.temp(&self.kept(&e.ty, &format!("((int64_t *){})[{idx}]", o.c)));
+                let t = self.temp(&self.kept(&e.ty, &read));
                 let v = self.fresh(t, self.wrepr(&e.ty), self.counted(&e.ty));
                 self.done(&o);
                 v
@@ -1505,7 +1509,7 @@ impl<'a> Gen<'a> {
         let s = self.val(subject);
         // Each way on drops the subject once it has what it needs.
         self.moved(&s.c);
-        let tag = self.temp(&if s.r == Repr::W { format!("((int64_t *){})[0]", s.c) } else { format!("{}.e", s.c) });
+        let tag = self.temp(&if s.r == Repr::W { format!("TR_TAG({})", s.c) } else { format!("{}.e", s.c) });
         let mut first = true;
         for arm in arms {
             self.line(&format!("{}if ({tag} == {}) {{", if first { "" } else { "} else " }, arm.tag));
@@ -1526,7 +1530,7 @@ impl<'a> Gen<'a> {
                     }
                     r => {
                         let part = match r {
-                            Repr::W => format!("((int64_t *){})[{}]", s.c, i + 1),
+                            Repr::W => format!("TR_PART({}, {})", s.c, i + 1),
                             Repr::ResEn { .. } => format!("{}.v.v", s.c),
                             _ => format!("{}.v", s.c),
                         };
@@ -2147,6 +2151,9 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
+    // (Only a program that is all compiled code holds an enum's value in
+    // its word: here each is a block.)
+    c.push_str("#define TR_TAG(w) (((int64_t *)(w))[0])\n#define TR_PART(w, i) (((int64_t *)(w))[i])\n");
     c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_closure(int64_t, int64_t, int64_t, int64_t);\nextern int64_t tr_list_at(int64_t, int64_t);\nextern int64_t tr_map_at(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
     c.push_str(&rt_protos());
     c.push_str(&call_helpers(false));

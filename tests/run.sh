@@ -169,6 +169,10 @@ CAUDLE_RC_CHECK=1 check lib3 /dev/null "$W/want" "add_to, from_bytes and bytes"
 load lift
 { cat tests/lift.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check lift /dev/null "$W/want" "lists a loop only indexes: length and items read once"
+load small
+{ cat tests/small.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check small /dev/null "$W/want" "an enum value held in its word: every size of number, match mut, equality, sharing"
+
 load consts
 { cat tests/consts.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check consts /dev/null "$W/want" "constants, and match on them"

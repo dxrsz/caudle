@@ -229,8 +229,25 @@ static void *tr_grow(void *p, size_t n) {
 
 static void tr_dead(int64_t w);
 
+/* A value of an enum whose variants have at most one field is, where it is
+ * stored (a list's item, a field, a map's value), one word. When the field
+ * is a number that fits in 57 bits, the word is the value itself: the
+ * number, the variant in six bits, and a 1 at the bottom, which no block's
+ * address has. Otherwise it is a block of the variant and the field. Only
+ * a program that is all compiled code makes such words: the interpreter
+ * and linked Rust code look inside the blocks. */
+#if defined(TR_STATIC) && !defined(TR_EXTERN)
+#define TR_SMALL(w) ((w) & 1)
+#else
+#define TR_SMALL(w) 0
+#endif
+#define TR_SMALL_TAG(w) (((w) >> 1) & 63)
+#define TR_SMALL_VAL(w) ((int64_t)(w) >> 7)
+#define TR_TAG(w) (TR_SMALL(w) ? TR_SMALL_TAG(w) : ((int64_t *)(w))[0])
+#define TR_PART(w, i) (TR_SMALL(w) ? TR_SMALL_VAL(w) : ((int64_t *)(w))[i])
+
 HOT int64_t tr_retain(int64_t w) {
-  if (w) {
+  if (w && !TR_SMALL(w)) {
     tr_head *h = TR_H(w);
     if (h->rc != TR_FOREVER) {
       if (tr_check && h->kind == TR_DEAD) tr_misused();
@@ -241,7 +258,7 @@ HOT int64_t tr_retain(int64_t w) {
 }
 
 HOT int64_t tr_drop(int64_t w) {
-  if (w) {
+  if (w && !TR_SMALL(w)) {
     tr_head *h = TR_H(w);
     if (h->rc != TR_FOREVER) {
       if (tr_check && h->kind == TR_DEAD) tr_misused();
@@ -363,12 +380,16 @@ static inline void tr_en_free(tr_en x, uint64_t refs) {
 static inline int64_t tr_en_box(tr_en x, uint64_t unit, uint64_t refs) {
   if (x.w) return x.w;
   if ((unit >> x.e) & 1) return (int64_t)tr_unit[x.e].w;
+#if defined(TR_STATIC) && !defined(TR_EXTERN)
+  if (!((refs >> x.e) & 1) && (int64_t)((uint64_t)x.v << 7) >> 7 == x.v) return (int64_t)(((uint64_t)x.v << 7) | ((uint64_t)x.e << 1) | 1);
+#endif
   int64_t *p = (int64_t *)tr_alloc(2, (refs >> x.e) & 1 ? 2 : 0);
   p[0] = x.e;
   p[1] = x.v;
   return (int64_t)p;
 }
 static inline tr_en tr_en_un(int64_t w) {
+  if (TR_SMALL(w)) return (tr_en){ TR_SMALL_TAG(w), TR_SMALL_VAL(w), 0 };
   int64_t *p = (int64_t *)w;
   return (tr_en){ p[0], p[1], w };
 }
@@ -1341,6 +1362,14 @@ static int64_t tr_clone(int64_t w) {
 /* The block in the word at this address, as one nothing else refers to. */
 HOT int64_t tr_own(int64_t at) {
   int64_t *slot = (int64_t *)at, w = *slot;
+  /* (A value held in the word itself is given a block to be changed in.) */
+  if (TR_SMALL(w)) {
+    int64_t *p = (int64_t *)tr_alloc(2, 0);
+    p[0] = TR_SMALL_TAG(w);
+    p[1] = TR_SMALL_VAL(w);
+    *slot = (int64_t)p;
+    return (int64_t)p;
+  }
   if (TR_H(w)->rc == 1) return w;
   int64_t c = tr_clone(w);
   tr_copies++;
@@ -2256,6 +2285,12 @@ static int tr_big_cmp(int64_t aw, int64_t bw);
 
 static int tr_same(int64_t a, int64_t b) {
   if (a == b) return 1;
+  /* (One of them in its word, the other perhaps in a block.) */
+  if (TR_SMALL(a) || TR_SMALL(b)) {
+    if (TR_SMALL(a) && TR_SMALL(b)) return 0;
+    int64_t s = TR_SMALL(a) ? a : b, *p = (int64_t *)(TR_SMALL(a) ? b : a);
+    return TR_H(p)->words == 2 && TR_H(p)->mask == 0 && p[0] == TR_SMALL_TAG(s) && p[1] == TR_SMALL_VAL(s);
+  }
   tr_head *ha = TR_H(a), *hb = TR_H(b);
   if (ha->kind != hb->kind) return 0;
   switch (ha->kind) {
