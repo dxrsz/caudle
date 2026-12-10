@@ -118,7 +118,7 @@ pub fn shapes(db: &crate::db::Db) -> std::collections::HashMap<String, Shape> {
 
 /// A value as text, for a failed `expect`, written the way it would be in
 /// a program. `None` for what cannot be shown (a function, a Rust value).
-fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, big: &dyn Fn(i64) -> String, out: &mut String) -> Option<()> {
+fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, big: &dyn Fn(&str, i64) -> String, out: &mut String) -> Option<()> {
     // (A long value is cut short, once.)
     if out.ends_with("...") {
         return Some(());
@@ -147,19 +147,26 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
     match ty {
         Ty::Int => out.push_str(&v.to_string()),
         Ty::Bool => out.push_str(&(v != 0).to_string()),
-        Ty::Float => {
-            let x = f64::from_bits(v as u64);
-            out.push_str(&if x.is_nan() { "nan".to_string() } else if x.is_infinite() { if x > 0.0 { "inf".into() } else { "-inf".into() } } else { format!("{x:?}") });
-        }
-        Ty::Big => out.push_str(&big(v)),
+        Ty::Float => out.push_str(&big("float_to_text", v)),
+        Ty::Big => out.push_str(&big("big_to_text", v)),
         Ty::Text => unsafe {
             let len = *(v as *const i64) as usize;
             let bytes = std::slice::from_raw_parts((v as *const u8).add(8), len);
             // Text is bytes: what is not UTF-8 is shown byte by byte.
             out.push('"');
             for chunk in bytes.utf8_chunks() {
-                let good = format!("{:?}", chunk.valid());
-                out.push_str(&good[1..good.len() - 1]);
+                // (Escapes as a program writes them.)
+                for c in chunk.valid().chars() {
+                    match c {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\t' => out.push_str("\\t"),
+                        '\r' => out.push_str("\\r"),
+                        c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+                        c => out.push(c),
+                    }
+                }
                 for b in chunk.invalid() {
                     out.push_str(&format!("\\x{b:02x}"));
                 }
@@ -270,6 +277,18 @@ pub unsafe extern "C" fn host_call(id: i64, argv: *const i64, argc: i64) -> i64 
 /// What the runtime's sort calls to compare two items while interpreting.
 unsafe extern "C" fn sort_before(a: i64, b: i64) -> i64 {
     (*MACHINE).call(SORT_FN, &[a, b])
+}
+
+/// Whether an expression plainly has nothing to do with the local in `slot`.
+fn apart(e: &Expr, slot: usize) -> bool {
+    match &e.kind {
+        EK::Str(..) | EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) => true,
+        EK::Local(_, s) => *s != slot,
+        EK::Call(_, args, _) => args.iter().all(|a| apart(a, slot)),
+        EK::Field(o, _, _) => apart(o, slot),
+        EK::Index(a, b) | EK::Bin(_, a, b) => apart(a, slot) && apart(b, slot),
+        _ => false,
+    }
 }
 
 enum Flow {
@@ -672,6 +691,20 @@ impl<'a> Machine<'a> {
                     Err(e) => return Flow::Ret(e),
                 },
                 // Indexes and keys, then the value, then the way to where it goes.
+                // `s = s + more` on a text variable adds to it where it is,
+                // as compiled code does.
+                SK::Assign(Expr { kind: EK::Local(_, slot), .. }, Expr { kind: EK::Call(n, args, _), .. })
+                    if n == "@text_concat" && args.len() == 2 && matches!(&args[0].kind, EK::Local(_, s) if s == slot) && !self.is_mut(*slot) && apart(&args[1], *slot) =>
+                {
+                    let more = self.eval(&args[1], f);
+                    if let Some(r) = self.bailed() {
+                        return Flow::Ret(r);
+                    }
+                    static APPEND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                    let append = *APPEND.get_or_init(|| crate::check::rt_id("text_append"));
+                    f[*slot] = self.rt(append, &[f[*slot], more]);
+                    self.drop(more);
+                }
                 SK::Assign(target, value) => {
                     let mut keys = Vec::new();
                     let (to, index) = match &target.kind {
@@ -788,8 +821,8 @@ impl<'a> Machine<'a> {
                         let mut msg = format!("expect failed: {}", crate::print::short().expr(c, 1));
                         if let Some(((a, ta), (b, tb))) = sides {
                             let (mut left, mut right) = (String::new(), String::new());
-                            let big = |w: i64| {
-                                let t = self.rt(crate::check::rt_id("big_to_text"), &[w]);
+                            let big = |how: &str, w: i64| {
+                                let t = self.rt(crate::check::rt_id(how), &[w]);
                                 let s = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts((t as *const u8).add(8), *(t as *const i64) as usize)).into_owned() };
                                 self.drop(t);
                                 s

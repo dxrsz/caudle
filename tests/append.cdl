@@ -36,6 +36,14 @@ fn main() {
     if i % 500 == 0 { push(xs, w) }
   }
   print(len(xs[1]) + len(xs[4]) + len(w))
+  var c = ""
+  let before = c
+  for i in range(0, 50000) { c = c + str(i % 7) + "," + "-" }
+  print(len(c) + len(before))
+  var q = "q"
+  let held2 = q
+  q = q + held2 + "r" + held2
+  print(q + " " + held2)
   var e = "e"
   e = e + e + "f"
   e += e

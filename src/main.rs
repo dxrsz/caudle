@@ -495,6 +495,8 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
                     continue;
                 }
                 msg = format!("{msg}\nran for more than {TEST_SECONDS} seconds and was stopped").trim().to_string();
+            } else if !pass && msg.is_empty() && status & 0x7f == 0 {
+                msg = format!("the test called `exit({})` before its end, so what follows was not checked", (status >> 8) & 0xff);
             } else if !pass && msg.is_empty() {
                 msg = "stopped without saying why".into();
             }
@@ -1327,6 +1329,9 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         };
         if rest.iter().any(lib) {
             return Err(caudle::stdlib::RESERVED.into());
+        }
+        if cmd == "rm" && rest.iter().any(|a| a == "::") {
+            return Err("`rm ::` would remove every definition, the library's included; name the definitions or scopes to remove\nnothing was changed".into());
         }
     }
     match cmd {

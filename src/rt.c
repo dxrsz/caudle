@@ -1678,6 +1678,8 @@ API int64_t tr_eprint(int64_t tw) {
 }
 
 API int64_t tr_exit(int64_t code) {
+  /* (Like a fault, `exit` frees nothing on its way out.) */
+  tr_dying_of_fault = 1;
   fflush(stdout);
   exit((int)code);
   return 0;

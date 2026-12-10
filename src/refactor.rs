@@ -322,6 +322,22 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
     db.load(&gaining)?;
     for g in &gain {
         let item = &db.defs[&db.names[g]].item;
+        // (A built-in of that name it calls would become a call of the parameter.)
+        if let (ItemKind::Fn(f) | ItemKind::Test(f), true) = (&item.kind, crate::check::is_builtin(&param.name)) {
+            let mut body = f.body.clone();
+            let mut calls = false;
+            each_expr(&mut body, &mut |e| {
+                if let EK::Call(n, _, _) = &e.kind {
+                    let bare = n.trim_start_matches('@');
+                    if !n.starts_with('@') || true {
+                        calls |= crate::print::short_name(bare).unwrap_or(bare) == param.name && !db.names.contains_key(n.as_str());
+                    }
+                }
+            });
+            if calls {
+                problems.push(format!("`{g}` calls the built-in `{0}`, which a parameter called `{0}` would hide there; choose another name", param.name));
+            }
+        }
         if let Some(hidden) = uses_definition_named(db, item, &param.name) {
             problems.push(format!("`{g}` uses the definition `{hidden}`, which a parameter called `{}` would hide there; choose another name", param.name));
         }
@@ -512,7 +528,37 @@ pub fn rm_param(db: &mut Db, target: &str, name: &str) -> R<(String, usize)> {
         }
         _ => {}
     });
-    if uses > passed_on {
+    // (Inside a `|...|` with a parameter of that name, the name is that
+    // parameter.)
+    let mut hidden = 0;
+    each_expr(&mut probe, &mut |e| {
+        if let EK::Lambda(l) = &e.kind {
+            if l.params.iter().any(|p| p.0 == *name) {
+                let mut names = Vec::new();
+                crate::check::free_names(&l.body, &mut names);
+                if names.iter().any(|n| n == name) {
+                    hidden += 1;
+                }
+            }
+        }
+    });
+    let mut inner = 0;
+    if hidden > 0 {
+        let mut holder: Vec<Stmt> = Vec::new();
+        each_expr(&mut probe, &mut |e| {
+            if let EK::Lambda(l) = &e.kind {
+                if l.params.iter().any(|p| p.0 == *name) {
+                    holder.push(Stmt { kind: SK::Expr(l.body.clone()), line: 0 });
+                }
+            }
+        });
+        each_expr(&mut holder, &mut |e| {
+            if matches!(&e.kind, EK::Local(n, _) if n == name) {
+                inner += 1;
+            }
+        });
+    }
+    if uses > passed_on + inner {
         return Err(format!("`{target}` still uses `{name}`; change its body first\nnothing was changed"));
     }
     f.params.remove(at);

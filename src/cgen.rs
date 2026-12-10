@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-27";
+pub const VERSION: &str = "cgen-28";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -106,6 +106,27 @@ struct Val {
     c: String,
     r: Repr,
     owned: bool,
+}
+
+/// For `s = s + a + b ...` on the text in `slot`: the pieces added, if
+/// none of them names `s`.
+fn spine<'e>(value: &'e Expr, slot: usize, name: &str) -> Option<Vec<&'e Expr>> {
+    let mut pieces = Vec::new();
+    let mut at = value;
+    loop {
+        match &at.kind {
+            EK::Call(n, args, _) if n == "@text_concat" && args.len() == 2 => {
+                pieces.push(&args[1]);
+                at = &args[0];
+            }
+            EK::Local(_, s) if *s == slot && !pieces.is_empty() => break,
+            _ => return None,
+        }
+    }
+    pieces.reverse();
+    let mut used = Vec::new();
+    pieces.iter().for_each(|p| crate::check::free_names(p, &mut used));
+    (!used.iter().any(|u| u == name)).then_some(pieces)
 }
 
 fn plain(c: String) -> Val {
@@ -1208,16 +1229,18 @@ impl<'a> Gen<'a> {
                 // `s = s + more` on a text adds to it where it is, when
                 // nothing else holds it. (`more` may not name `s`: it is
                 // worked out first here.)
-                EK::Local(name, slot)
-                    if matches!(&value.kind, EK::Call(n, args, _) if n == "@text_concat" && args.len() == 2
-                        && matches!(&args[0].kind, EK::Local(_, s) if s == slot)
-                        && { let mut used = Vec::new(); crate::check::free_names(&args[1], &mut used); !used.contains(name) }) =>
-                {
-                    let EK::Call(_, args, _) = &value.kind else { unreachable!() };
-                    let more = self.word(&args[1]);
+                EK::Local(name, slot) if spine(value, *slot, name).is_some() => {
+                    // (Every piece is worked out before any is added, so
+                    // one that leaves by `?` leaves the text as it was.)
+                    let pieces = spine(value, *slot, name).unwrap();
+                    let vals: Vec<Val> = pieces.iter().map(|p| self.word(p)).collect();
                     let at = if self.mutp[*slot] { format!("*(int64_t *)v{slot}") } else { format!("v{slot}") };
-                    self.line(&format!("{at} = tr_text_append({at}, {});", more.c));
-                    self.done(&more);
+                    for more in &vals {
+                        self.line(&format!("{at} = tr_text_append({at}, {});", more.c));
+                    }
+                    for more in vals.iter().rev() {
+                        self.done(more);
+                    }
                 }
                 EK::Local(_, slot) => {
                     let v = self.val(value);

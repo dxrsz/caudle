@@ -387,8 +387,10 @@ fn retag(e: &mut Expr, at: &[usize]) {
 /// it is used: an empty `[]` or `{}`, `none`, `err(...)`.
 fn untyped(a: &Expr) -> bool {
     match &a.kind {
-        EK::ListLit(x) => x.is_empty(),
-        EK::MapLit(x) => x.is_empty(),
+        // (Or a list of such things, or a tuple with one among its parts.)
+        EK::ListLit(x) => x.iter().all(untyped),
+        EK::MapLit(x) => x.iter().all(|(_, v)| untyped(v)),
+        EK::Tuple(parts) => parts.iter().any(untyped),
         EK::Local(n, _) => n == "none",
         EK::Variant(en, v, _, _) => en == "option" && v == "None",
         EK::Call(n, _, _) => matches!(n.as_str(), "err" | "@err"),
@@ -2092,8 +2094,9 @@ impl<'a> Ck<'a> {
         if let EK::Bin(op, l, r) = &mut x.kind {
             let op = *op;
             // An empty `[]` or `{}` on one side takes its type from the other.
-            let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty()) || matches!(&a.kind, EK::Call(n, _, _) if matches!(n.as_str(), "err" | "@err" | "some" | "@some")) || matches!(&a.kind, EK::Local(n, _) if n == "none") || matches!(&a.kind, EK::Variant(en, v, _, _) if en == "option" && v == "None");
-            if empty(l) && !empty(r) {
+            let was = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty()) || matches!(&a.kind, EK::Call(n, _, _) if matches!(n.as_str(), "err" | "@err" | "some" | "@some")) || matches!(&a.kind, EK::Local(n, _) if n == "none") || matches!(&a.kind, EK::Variant(en, v, _, _) if en == "option" && v == "None");
+            let empty = |a: &Expr| was(a) || untyped(a);
+            if (empty(l) && !empty(r)) || (untyped(l) && !untyped(r)) {
                 self.expr(r, None)?;
                 let t = r.ty.clone();
                 self.expr(l, Some(&t))?;
@@ -2528,6 +2531,15 @@ impl<'a> Ck<'a> {
                     Some(Ty::Map(k, v)) => (Some((**k).clone()), Some((**v).clone())),
                     _ => (None, None),
                 };
+                // (A value with no type of its own waits for one that has.)
+                if vt.is_none() && entries.first().is_some_and(|(_, v)| untyped(v)) {
+                    if let Some(i) = entries.iter().position(|(_, v)| !untyped(v)) {
+                        self.expr(&mut entries[i].1, None)?;
+                        vt = Some(entries[i].1.ty.clone());
+                        self.expr(&mut entries[i].0, None)?;
+                        kt = Some(entries[i].0.ty.clone());
+                    }
+                }
                 for (k, v) in entries.iter_mut() {
                     self.expr(k, kt.as_ref())?;
                     self.expr(v, vt.as_ref())?;

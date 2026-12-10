@@ -632,4 +632,21 @@ printf 'fn ready() -> result { return ok() }\n' | "$T" --db "$W/r4.db" put 2>&1 
 r4 'enum E { A(n: int), B }\nfn f(e: E) -> int {\n  let v = match e {\n    A(n) { for i in range(0, n) { print(i) }\n n }\n    B { 0 }\n  }\n  return v\n}\nfn main() { print(f(E.B)) }\n' | grep -q 'may be `let` lines and calls, not `for`'; reg $? "a loop before an arm's value is refused with the way out"
 r4 'enum E { A(n: int), B }\nfn f(e: E) -> int {\n  let v = match e {\n    A(n) { n + 1\n n }\n    B { 0 }\n  }\n  return v\n}\nfn main() { print(f(E.B)) }\n' | grep -q 'the last line is the value'; reg $? "a stray value before an arm's value is refused"
 
+# Round five.
+r4 'fn helper(n: int) -> int { return n + 1 }\nfn a::helper(n: int) -> int { return n + 100 }\ncontext zone: text = "TOP"\ncontext a::zone: text = "A"\nfn a::deep(n: int) -> int {\n  let f = |helper: int| helper * 2\n  for helper in 0..1 { print(helper) }\n  return f(n) + helper(n)\n}\nfn a::f() -> text {\n  let g = |zone: text| zone + "!"\n  return g("x") + zone\n}\nfn main() {\n  print(a::deep(2))\n  print(a::f())\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --interp --no-warm | tr '\n' ' ')" = "0 106 x!A " ] && "$T" --db "$W/r4.db" show --all | "$T" --db "$W/r5.db" put > /dev/null && [ "$("$T" --db "$W/r5.db" run --interp --no-warm | tr '\n' ' ')" = "0 106 x!A " ]; reg $? "a variable hides a definition only where it is in scope"
+rm -rf "$W/r5.db"
+r4 'fn other(n: int) -> text { return "other" }\nfn fmt(t: int) -> text { return str(t) }\nfn main() { print(fmt(3)) }\n' > /dev/null
+"$T" --db "$W/r4.db" add-param 'str: fn(int) -> text' fmt --default other 2>&1 | grep -q 'calls the built-in `str`'; reg $? "add-param refuses a name that would hide a built-in the function calls"
+"$T" --db "$W/r4.db" rm :: 2>&1 | grep -q 'would remove every definition' && [ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 3 ]; reg $? "rm :: is refused"
+"$T" --db "$W/r4.db" mv other map | grep -q 'renamed' ; reg $? "a definition may be renamed to map"
+r4 'fn f(a: int, b: int) -> int {\n  let g = |b: int| b * 10\n  return a + g(1)\n}\nfn main() { print(f(1, 2)) }\n' > /dev/null
+"$T" --db "$W/r4.db" rm-param f b > /dev/null 2>&1 && [ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 11 ]; reg $? "rm-param sees that an in-place parameter is not the function's"
+r4 'fn same[T](a: T, b: T) -> bool { return a == b }\nfn main() {\n  let xs = [some(3)]\n  print(none == some(1))\n  print(xs == [none])\n  print(len([[none], [some(1)]]))\n  print(len([(1, none), (2, some(1))]))\n  print(same([none], [some(1)]))\n  print(len({1: none, 2: some(1)}))\n  print(len({1: [], 2: [1]}))\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --interp --no-warm | tr '\n' ' ')" = "false false 2 2 false 2 2 " ]; reg $? "none and [] typed one level down and in map literals"
+out=$(r4 'test a { expect [chr(200), chr(0), chr(127)] == [] }\ntest b { expect (1e300 * 10.0, -1e-7) == (0.0, 0.0) }\ntest c { exit(3) }\nfn main() { }\n')
+printf '%s\n' "$out" | grep -q 'x00", "\\x7f"' && printf '%s\n' "$out" | grep -q '(1e+301, -1e-07)' && printf '%s\n' "$out" | grep -q 'called `exit(3)`'; reg $? "a failed expect writes escapes and floats as a program does; exit(3) is named"
+r4 'fn main() {\n  let xs = [str(1), "b"]\n  print(join(xs, ","))\n  exit(0)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" build -o "$W/r4.db/p" > /dev/null && ! CAUDLE_RC_STATS=1 "$W/r4.db/p" 2>&1 | grep -q 'never freed'; reg $? "exit does not count what is live as leaked"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

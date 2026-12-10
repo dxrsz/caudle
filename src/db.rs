@@ -445,9 +445,9 @@ impl Db {
         all.extend(items.iter().map(|i| i.name.clone()));
         for item in items.iter_mut() {
             let scope = scope_of(&item.name).to_string();
-            let locals = locals_of(item);
+            // (A name is a variable only where that variable is in scope.)
             let resolve = |n: &str| {
-                if locals.iter().any(|l| l == n) {
+                if BOUND.with(|b| b.borrow().iter().any(|l| l == n)) {
                     return None;
                 }
                 lookup(&all, &scope, n).filter(|full| full != n)
@@ -680,7 +680,7 @@ impl Db {
         for (old, new) in pairs {
             let id = self.get(old)?.id;
             let taken = self.names.contains_key(new) && !pairs.iter().any(|(o, _)| o == new);
-            if taken || KEYWORDS.contains(&new.as_str()) || pairs.iter().filter(|(_, n)| n == new).count() > 1 {
+            if taken || (KEYWORDS.contains(&new.as_str()) && !matches!(new.as_str(), "text" | "list" | "map" | "bool")) || pairs.iter().filter(|(_, n)| n == new).count() > 1 {
                 return Err(format!("the name `{new}` is taken"));
             }
             let ok = check_path(new, true).is_ok()
@@ -966,7 +966,10 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
             for c in l.captures.iter_mut() {
                 rename_expr(&mut c.1, map, values);
             }
-            rename_expr(&mut l.body, map, values)
+            let outer = bound_len();
+            l.params.iter().for_each(|p| bind(&p.0));
+            rename_expr(&mut l.body, map, values);
+            unbind(outer);
         }
         EK::Context(n, _, _) => {
             if let (true, Some(to)) = (values, map(n)) {
@@ -977,14 +980,39 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
     }
 }
 
+thread_local! {
+    /// The variables in scope where the renaming walk now is, for a `map`
+    /// that needs to know whether a bare name means a variable there.
+    pub static BOUND: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn bind(name: &str) {
+    BOUND.with(|b| b.borrow_mut().push(name.to_string()));
+}
+
+fn bound_len() -> usize {
+    BOUND.with(|b| b.borrow().len())
+}
+
+fn unbind(to: usize) {
+    BOUND.with(|b| b.borrow_mut().truncate(to));
+}
+
 fn rename_block(body: &mut [Stmt], map: Map, values: bool) {
+    let outer = bound_len();
+    rename_stmts(body, map, values);
+    unbind(outer);
+}
+
+fn rename_stmts(body: &mut [Stmt], map: Map, values: bool) {
     for s in body {
         match &mut s.kind {
-            SK::Let { ty, init, .. } => {
+            SK::Let { name, ty, init, .. } => {
                 if let Some(t) = ty {
                     rename_ty(t, map);
                 }
                 rename_expr(init, map, values);
+                bind(name);
             }
             SK::Assign(t, v) => {
                 rename_expr(t, map, values);
@@ -999,24 +1027,38 @@ fn rename_block(body: &mut [Stmt], map: Map, values: bool) {
                 rename_expr(c, map, values);
                 rename_block(body, map, values);
             }
-            SK::For { lo, hi, body, .. } => {
+            SK::For { var, lo, hi, body, .. } => {
                 rename_expr(lo, map, values);
                 rename_expr(hi, map, values);
+                let outer = bound_len();
+                bind(var);
                 rename_block(body, map, values);
+                unbind(outer);
             }
-            SK::ForEach { list, body, .. } => {
+            SK::ForEach { var, list, body, .. } => {
                 rename_expr(list, map, values);
+                let outer = bound_len();
+                bind(var);
                 rename_block(body, map, values);
+                unbind(outer);
             }
             SK::Match { subject, arms, els, .. } => {
                 rename_expr(subject, map, values);
-                arms.iter_mut().for_each(|a| rename_block(&mut a.body, map, values));
+                for a in arms.iter_mut() {
+                    let outer = bound_len();
+                    a.binds.iter().for_each(|b| bind(&b.0));
+                    rename_block(&mut a.body, map, values);
+                    unbind(outer);
+                }
                 if let Some(body) = els {
                     rename_block(body, map, values);
                 }
             }
             SK::Return(Some(v)) | SK::Expr(v) => rename_expr(v, map, values),
-            SK::LetTuple { init, .. } => rename_expr(init, map, values),
+            SK::LetTuple { names, init, .. } => {
+                rename_expr(init, map, values);
+                names.iter().for_each(|n| bind(&n.0));
+            }
             SK::Expect(c) => rename_expr(c, map, values),
             SK::With { name, value, body, .. } => {
                 if let Some(to) = map(name) {
@@ -1047,7 +1089,10 @@ pub fn map_names(item: &mut Item, f: Map, own: bool, skip: Option<&str>) {
             let mut locals: Vec<&str> = func.params.iter().map(|p| p.name.as_str()).collect();
             local_names(&func.body, &mut locals);
             let values = skip.map_or(true, |s| !locals.contains(&s));
+            unbind(0);
+            func.params.iter().for_each(|p| bind(&p.name));
             rename_block(&mut func.body, f, values);
+            unbind(0);
         }
         ItemKind::Struct(fields) => fields.iter_mut().for_each(|p| rename_ty(&mut p.ty, f)),
         ItemKind::RustFn { params, ret, .. } => {
