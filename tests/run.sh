@@ -751,4 +751,9 @@ r4 'fn f(t: text) -> int { return len(t) }\nfn main() { print(f([])) }\n' | grep
 r4 'const mask: int = 0xffffffff\nfn k() -> list[int] {\n  return [0x428a2f98, 0b1010, 0xFFFFFFFFFFFFFFFF, 17]\n}\nfn main() {\n  var t = 0\n  for v in k() { t += bit_and(v, mask) }\n  print(t + 0x10 * 2 - -0x1)\n}\n' > /dev/null
 "$T" --db "$W/r4.db" show k mask | grep -c '0x428a2f98, 0b1010, 0xffffffffffffffff, 17\|= 0xffffffff$' | grep -q 2 && both "5411319763 "; reg $? "hex and binary literals are shown as written and read back"
 
+r4 'fn main() {\n  let inf = 1.0 / 0.0\n  print(median([1.0, 2.0, inf]))\n  print(percentile([-1e308, 1e308], 50.0))\n  print(percentile([1.0, 2.0, 4.0, 8.0], 25.0))\n}\n' > /dev/null
+both "2.0 0.0 1.75 "; reg $? "percentile on a value itself, and between two far apart"
+r4 'struct P { a: int, o: option[int], h: fn(int) -> int }\nfn g(x: int) -> int { return x }\nfn main() {\n  let p = P { a: 1, o: some(1), h: |x: int| g(x) }\n  print(p.a)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" rm-field P o | grep -q '^checked' && "$T" --db "$W/r4.db" rm-field P h | grep -q '^checked'; reg $? "rm-field drops a wrapped value and a function written in place"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

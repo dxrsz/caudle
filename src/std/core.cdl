@@ -328,13 +328,21 @@ fn mean(xs: list[float]) -> float {
 // The value below which `p` percent of the numbers fall (`p` from 0 to 100), between the two nearest when it falls between them; faults on an empty list.
 fn percentile(xs: list[float], p: float) -> float {
   if len(xs) == 0 { fault("percentile: the list is empty") }
-  if p < 0.0 || p > 100.0 { fault("percentile: p must be from 0 to 100") }
+  if !(p >= 0.0 && p <= 100.0) { fault("percentile: p must be from 0 to 100") }
   let s = sorted(xs)
+  return between(s, p)
+}
+
+// The value `p` percent of the way through sorted numbers. (Exactly on one
+// of them, it is that one; between two, each is weighed, which neither
+// overflows nor makes nan of an infinity that the answer does not reach.)
+fn between(s: list[float], p: float) -> float {
   let at = p / 100.0 * float(len(s) - 1)
   let low = int(floor(at))
   if low + 1 >= len(s) { return s[len(s) - 1] }
   let part = at - float(low)
-  return s[low] + (s[low + 1] - s[low]) * part
+  if part == 0.0 { return s[low] }
+  return s[low] * (1.0 - part) + s[low + 1] * part
 }
 
 // `percentile(xs, p)` for each `p` of `ps`, sorting the numbers once; faults on an empty list.
@@ -343,14 +351,8 @@ fn percentiles(xs: list[float], ps: list[float]) -> list[float] {
   let s = sorted(xs)
   var out: list[float] = []
   for p in ps {
-    if p < 0.0 || p > 100.0 { fault("percentiles: each p must be from 0 to 100") }
-    let at = p / 100.0 * float(len(s) - 1)
-    let low = int(floor(at))
-    if low + 1 >= len(s) {
-      push(out, s[len(s) - 1])
-    } else {
-      push(out, s[low] + (s[low + 1] - s[low]) * (at - float(low)))
-    }
+    if !(p >= 0.0 && p <= 100.0) { fault("percentiles: each p must be from 0 to 100") }
+    push(out, between(s, p))
   }
   return out
 }

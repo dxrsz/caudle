@@ -501,6 +501,12 @@ pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>
 /// `return` may leave the function. (A function written in place does
 /// nothing until it is called.)
 fn acts(e: &Expr) -> bool {
+    // (Making a function does nothing; nor does wrapping a value.)
+    match &e.kind {
+        EK::Lambda(_) => return false,
+        EK::Call(n, args, _) if matches!(n.trim_start_matches('@'), "ok" | "some" | "err") => return args.iter().any(acts),
+        _ => {}
+    }
     let mut holder = vec![Stmt { kind: SK::Expr(e.clone()), line: 0 }];
     let mut found = false;
     each_expr(&mut holder, &mut |k| {

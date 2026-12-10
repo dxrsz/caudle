@@ -1189,3 +1189,54 @@ commands: nine bugs.
 Asked for and not there: a byte buffer; get-or-insert on a map; map keys
 other than int and text; a set; a heap over more than ints; binary search
 over texts; an in-place extend.
+
+## Round ten: compression and hashing, and a hunt through round nine's changes
+
+The builder wrote CRC-32, SHA-256, base64, and an LZ77 and Huffman
+compressor with its own container format, with 17 tests. Hashes matched
+`shasum` and `zlib.crc32`; compressed files were byte-identical to its
+independent Python version of the format; every way of running agreed;
+nothing leaked. On 20 MB inputs, as the agent measured (MB/s, best of 3):
+
+| operation | Caudle first | Caudle optimised | pure Python | plain C -O2 | Python's C library |
+|---|---:|---:|---:|---:|---:|
+| CRC-32 | 589 | about 600 | 16.8 | 563 | about 44,000 (hardware) |
+| SHA-256 | 273 | about 275 | 0.76 | about 425 | 3,250 (hardware) |
+| base64 encode / decode | 183 / 263 | 520 / 620 | 10.2 / 7.4 | | about 1,000 |
+| compress (text) | 48 | 64 | 1.4 | | zlib -6: 67 |
+| decompress (text) | 167 | 185 | 4.7 | | 900 and up |
+
+So 35 to 360 times the same code in Python, level with plain C on CRC-32,
+about 65% of plain C on SHA-256 (the agent puts this on bounds checks), in
+zlib's range for compressing and 5 to 20 times behind it for
+decompressing. Memory was the weak point: the first version peaked at 300
+to 660 MB on 20 MB inputs, because a list of ints is 8 bytes a byte and
+`read_file` peaked at over three times the file. The agent got to 70 to
+110 MB by keeping input as text and reading it with `ord`. `read_file` now
+reads straight into the text (a 60 MB file: 62 MB peak, measured here).
+`caudle run` was 2 to 10 times slower than a built program, and the
+interpreter about as fast as CPython.
+
+Its two bugs: `show` printed hex and binary literals in decimal (they now
+keep their form), and `[]` passed where a text was wanted gave advice that
+led to a second error.
+
+The hunter ran about 1,100 generated programs every way and about 1,500
+checked database writes against round nine's changes. 560,000 floats
+printed as Python's `repr` does; the recheck of types that hold a changed
+type matched its predictions in 340 sequences; dry runs always reported
+what the real run did. Four minor bugs:
+
+- `percentile` gave nan for `median([1.0, 2.0, inf])`, inf for two values
+  far apart, and a misleading fault for a nan `p`. Fixed.
+- `rm-field` and `rm-param` refused to drop `some(1)` or a function
+  written in place that holds a call. Fixed.
+- Not fixed: changing a field's type from int to text is refused where an
+  untouched function prints it through another struct (it is stored as
+  `@print_int`, which is not worked out again; resubmitting the function
+  as shown lets the write through); a refused `replace` that adds lines
+  gives line numbers of the new text, not of what is stored.
+
+Asked for and not there: a byte buffer; operators for bit operations;
+list constants; reading a file in parts; a command to change a
+parameter's type.
