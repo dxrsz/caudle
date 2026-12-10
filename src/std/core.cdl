@@ -179,8 +179,11 @@ fn range_step(from: int, to: int, step: int) -> list[int] {
   if step == 0 { fault("range_step: the step cannot be 0") }
   var out: list[int] = []
   var i = from
+  // (The last step is not taken: past the largest int it would wrap round.)
   while (step > 0 && i < to) || (step < 0 && i > to) {
     push(out, i)
+    let gap = if step > 0 { to - i } else { i - to }
+    if gap > 0 && ((step > 0 && gap - step <= 0) || (step < 0 && gap + step <= 0)) { break }
     i += step
   }
   return out

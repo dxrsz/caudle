@@ -92,7 +92,7 @@ fn main() {
 - Comments are kept: the block directly above a definition, and comments
   inside a body. A comment that a blank line sets apart from the definition
   below it (a heading for a group of definitions, say) belongs to none and
-  is not kept; `put` says so. A comment at the end of a line of code is moved to the line above
+  is not kept; `put` says so. The same goes for a comment above a `scope` line or after the last definition. A comment at the end of a line of code is moved to the line above
   it. (Comments inside a struct, an enum, a `match` between its arms, or a
   list written over several lines are not kept.)
 - A write notes any variable that is set but never used.
@@ -945,7 +945,9 @@ continue
   Each `+` copies both sides; to build a long text from many pieces, push them
   to a `list[text]` and `join` once.
 - Bits of ints: `a & b`, `a | b`, `a ^ b`, `a << n`, `a >> n` (`>>` keeps the
-  sign; `ushift_right(a, n)` does not), and `|=`, `&=`, `^=`. Each is the
+  sign; `ushift_right(a, n)` does not), and `|=`, `&=`, `^=`, `<<=`, `>>=`.
+  A shift by 64 or more, or by a negative count, gives 0 (`>>` gives 0 or
+  -1, the sign). Each is the
   built-in `bit_and`, `bit_or`, `bit_xor`, `shift_left`, `shift_right`, and
   `show` prints the operator whichever was written.
 - Precedence, loosest first: `||`, `&&`, comparisons, `|`, `^`, `&`, `<< >>`,

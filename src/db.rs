@@ -626,8 +626,8 @@ impl Db {
             .map(|(id, note)| format!("ok  {} ({note})", stored().sig(&self.defs[id].item)))
             .collect();
         for (line, n) in apart {
-            let which = if n == 1 { format!("the comment on line {line} is") } else { format!("the {n} comments from line {line} are") };
-            report.push(format!("note: {which} set apart from any definition by a blank line, so not kept: a definition's documentation is the comment directly above it"));
+            let which = if n == 1 { format!("the comment on line {line} is") } else { format!("the {n} comment lines from line {line} are") };
+            report.push(format!("note: {which} not directly above a definition (a blank line, a `scope` line or the end of the input comes first), so not kept: a definition's documentation is the comment directly above it"));
         }
         // Remarks from checking what was submitted (not what was merely
         // rechecked, which the submitter did not write).

@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-38";
+pub const VERSION: &str = "cgen-39";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1707,7 +1707,10 @@ impl<'a> Gen<'a> {
         if step == 1 {
             self.line(&format!("for (; {lo} < {hi}; {lo}++) {{"));
         } else {
-            self.line(&format!("for (; {lo} {} {hi}; {lo} = (int64_t)((uint64_t){lo} + (uint64_t)INT64_C({step}))) {{", if step > 0 { "<" } else { ">" }));
+            // (A last step past the end ends the loop: near the largest
+            // int it would wrap round.)
+            let (cmp, gap) = if step > 0 { ("<", format!("(uint64_t){hi} - (uint64_t){lo}")) } else { (">", format!("(uint64_t){lo} - (uint64_t){hi}")) };
+            self.line(&format!("for (; {lo} {cmp} {hi}; {lo} = {gap} > UINT64_C({}) ? (int64_t)((uint64_t){lo} + (uint64_t)INT64_C({step})) : {hi}) {{", step.unsigned_abs()));
         }
         self.scopes.push(Vec::new());
         self.ind += 1;

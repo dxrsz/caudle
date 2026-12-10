@@ -772,7 +772,7 @@ printf 'fn main() { push(primes, 1) }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep 
 printf 'const bad: list[int] = [1, 2 + 3]\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q "or a list of those"; reg $? "a constant list holds literals only"
 
 r4 '// ---- helpers ----\n\n// Doubles.\n// Really.\nfn dbl(x: int) -> int { return x * 2 }\n\nfn main() { print(dbl(2)) }\n' > "$W/apart.txt"
-grep -q 'the comment on line 1 is set apart' "$W/apart.txt" && [ "$("$T" --db "$W/r4.db" show dbl | head -3 | tr '\n' ' ')" = "// Doubles. // Really. fn dbl(x: int) -> int { " ] && both "4 "; reg $? "a comment set apart by a blank line is no definition's documentation"
+grep -q 'the comment on line 1 is not directly above a definition' "$W/apart.txt" && [ "$("$T" --db "$W/r4.db" show dbl | head -3 | tr '\n' ' ')" = "// Doubles. // Really. fn dbl(x: int) -> int { " ] && both "4 "; reg $? "a comment set apart by a blank line is no definition's documentation"
 
 r4 'fn main() {\n  var t = 0\n  for i in range_step(0, 10, 3) { t = t * 10 + i }\n  for i in range_step(5, 0, -2) { t = t * 10 + i }\n  for i in range_step(0, 4, -1) { t = -1 }\n  let st = 4\n  for i in range_step(0, 9, st) { t = t * 10 + i }\n  var xs = [1, 2, 3]\n  let ys = xs\n  swap(xs, 0, 2)\n  print(str(t) + " " + str(sum(range_step(10, 0, -4))) + " " + str(xs[0] * 10 + ys[0]))\n}\n' > /dev/null
 both "369531048 18 31 "; reg $? "range_step counts up and down, with a written or a worked-out step; swap"
@@ -787,5 +787,10 @@ printf 'fn f(users: list[User]) -> int {\n  let u = who(users, 0)?\n  return 1\n
 
 r4 'fn scale(mut out: list[int], a: list[int], from: int, to: int) {\n  for i in range(from, to) { out[i] = a[i] + out[i] }\n}\nfn main() {\n  var out = [0, 0, 0, 0]\n  let kept = out\n  scale(out, [1, 2, 3, 4], 5, 5)\n  scale(out, [1, 2, 3, 4], 0, 4)\n  print(out[3] + kept[3])\n  scale(out, [1, 2, 3, 4], 2, 6)\n}\n' > /dev/null
 "$T" --db "$W/r4.db" build -o "$W/lift2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lift2" > "$W/lift2.out" 2>&1; grep -q '^4$' "$W/lift2.out" && grep -q 'list index 4 is out of range (length 4)' "$W/lift2.out" && grep -q ' 1 values were copied' "$W/lift2.out"; reg $? "a counted loop over lists: one copy, none for an empty range, the fault at the first index outside"
+
+r4 'fn a::f(x: int) -> int {\n  match x & 3 {\n    0 { return 10 }\n    1 { return 11 }\n    else { return x << 1 >> 1 }\n  }\n}\nfn main() {\n  let big = 0x7fffffffffffffff\n  let small = -big - 1\n  var n = 0\n  for i in range_step(big - 3, big, 5) { n += 1 }\n  for i in range_step(big - 20, big, 7) { n += 10 }\n  for i in range_step(small + 3, small, -5) { n += 100 }\n  for i in range_step(small + 20, small, -7) { n += 1000 }\n  let st = 7\n  print(n + len(range_step(big - 20, big, st)) * 10000 + len(range_step(small + 20, small, -st)) * 100000)\n  var m = 3\n  m <<= 4\n  m >>= 1\n  print(m + a::f(4) + a::f(5) + a::f(7))\n  print(sum(range_step(0, 10, 3)) + sum(range_step(5, 0, -2)))\n}\n' > /dev/null
+both "333131 52 27 "; reg $? "range_step ends at the int limits; bit operators in a match subject; <<= and >>="
+r4 '// heads the scope\nscope a\n// kept\nfn f() -> int { return 1 }\nscope\nfn main() { print(a::f()) }\n// the end\n' > "$W/apart.txt"
+[ "$(grep -c '^note: the comment on line' "$W/apart.txt")" = 2 ] && "$T" --db "$W/r4.db" show a::f | grep -q '^// kept'; reg $? "comments above a scope line and at the end of the input are reported, not lost silently"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

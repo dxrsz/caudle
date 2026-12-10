@@ -973,7 +973,8 @@ impl<'a> Machine<'a> {
                             Flow::Ret(v) => return Flow::Ret(v),
                             _ => {}
                         }
-                        i = i.wrapping_add(step);
+                        let gap = if step > 0 { (hi as u64).wrapping_sub(i as u64) } else { (i as u64).wrapping_sub(hi as u64) };
+                        i = if gap > step.unsigned_abs() { i.wrapping_add(step) } else { hi };
                     }
                 }
                 SK::ForEach { slot, list, body, .. } => {

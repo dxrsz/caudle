@@ -1316,3 +1316,24 @@ no index tested, and a list the body is certain to write is made this
 code's own before the loop rather than tested at every store. Measured
 here, `out[i] = a[i] + b[i] * 3` over a million items, 500 times:
 0.27 s to 0.12 s (the same loop in C at -O2: 0.19 s).
+
+## Round twelve (hunter): the newest features
+
+About 5,300 generated programs, each run five to seven ways with leak,
+use-after-free and copy-count checks, against lists in struct fields
+lifted out of loops, bit operators (7,500 expressions against Python's
+precedence and values), constant lists, `range_step` and `swap`, block
+scoping in the interpreter, and detached comments. The two riskiest
+changes, the field lifting and the interpreter ending a block's
+variables, held up completely: no use after free, no leak, no
+disagreement, a built program never copying more than the interpreter.
+
+Seven bugs, mostly small. Fixed: `range_step` never ended when a step
+would pass the largest or smallest int (the value wrapped round);
+`match x & 3 { ... }` was refused as holding a call; a comment above a
+`scope` line was lost without a note; `x <<= 1` was not understood.
+Not fixed: a comment at the end of a one-line definition, inside a call's
+arguments over several lines, after an operator that continues a line,
+or between `}` and `else` is dropped without a note; a bad constant is
+reported a second time against the function that uses it; with several
+files, the note about a detached comment gives a line in neither.

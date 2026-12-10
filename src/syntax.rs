@@ -361,6 +361,7 @@ fn show(t: &Tok) -> String {
 }
 
 const SYMS2: &[&str] = &["->", "..", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "<<", ">>", "|=", "&=", "^="];
+const SYMS3: &[&str] = &["<<=", ">>="];
 const SYMS1: &[&str] = &[
     "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!", "?", "|", "&", "^",
 ];
@@ -548,9 +549,13 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             }
             out.push((Tok::Ident(word.to_string()), line));
         } else {
+            let three = src.get(i..i + 3).and_then(|t| SYMS3.iter().find(|s| **s == t));
             let two = src.get(i..i + 2).and_then(|t| SYMS2.iter().find(|s| **s == t));
             let one = src.get(i..i + 1).and_then(|t| SYMS1.iter().find(|s| **s == t));
-            if let Some(s) = two {
+            if let Some(s) = three {
+                out.push((Tok::Sym(s), line));
+                i += 3;
+            } else if let Some(s) = two {
                 out.push((Tok::Sym(s), line));
                 i += 2;
             } else if let Some(s) = one {
@@ -1312,6 +1317,8 @@ impl Parser {
                     Tok::Sym("|=") => Some(Err("@bit_or")),
                     Tok::Sym("&=") => Some(Err("@bit_and")),
                     Tok::Sym("^=") => Some(Err("@bit_xor")),
+                    Tok::Sym("<<=") => Some(Err("@shift_left")),
+                    Tok::Sym(">>=") => Some(Err("@shift_right")),
                     _ => None,
                 };
                 if let Some(op) = compound {
@@ -1802,6 +1809,8 @@ pub fn ref_id(name: &str) -> Option<usize> {
 
 pub fn has_call(e: &Expr) -> bool {
     match &e.kind {
+        // (A bit operator is a built-in that does nothing but work out a number.)
+        EK::Call(n, args, _) if matches!(n.as_str(), "@bit_and" | "@bit_or" | "@bit_xor" | "@shift_left" | "@shift_right") => args.iter().any(has_call),
         EK::Call(..) => true,
         EK::Field(o, _, _) => has_call(o),
         EK::Index(l, i) => has_call(l) || has_call(i),
@@ -1870,7 +1879,8 @@ pub fn parse_items(src: &str) -> R<Vec<Item>> {
         }
         // Documentation is the comment directly above: one that a blank
         // line sets apart (a heading for a group, say) is nobody's.
-        let mut next = if matches!(p.peek(), Tok::Eof) { u32::MAX } else { p.line() };
+        // (One above a `scope` line heads the scope, not a definition.)
+        let mut next = if matches!(p.peek(), Tok::Eof) { u32::MAX } else if p.is_kw("scope") { 0 } else { p.line() };
         let mut keep = doc.len();
         while keep > 0 && lines[keep - 1] + 1 == next {
             keep -= 1;
