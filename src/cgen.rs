@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-28";
+pub const VERSION: &str = "cgen-30";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -372,6 +372,15 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether an expression reads a variable of this function, or a part of one.
+    fn rooted(&self, x: &Expr) -> bool {
+        match &x.kind {
+            EK::Local(_, slot) => !self.mutp[*slot],
+            EK::Field(o, _, _) => self.rooted(o),
+            _ => false,
+        }
+    }
+
     /// The value as one this code owns and still must hand on (`moved`) or
     /// drop. `ty` is its type.
     fn hold(&mut self, v: Val, ty: &Ty) -> Val {
@@ -582,7 +591,8 @@ impl<'a> Gen<'a> {
         let vals: Vec<String> = parts.iter().map(|x| self.held_word(x)).collect();
         let tys: Vec<&Ty> = parts.iter().map(|x| &x.ty).collect();
         let mask = self.mask(&tys, first);
-        let t = self.temp(&format!("tr_alloc({}, {mask})", parts.len() + first));
+        let raw = if first == 0 || tag.is_some() { "_raw" } else { "" };
+        let t = self.temp(&format!("tr_alloc{raw}({}, {mask})", parts.len() + first));
         if let Some(tag) = tag {
             self.line(&format!("((int64_t *){t})[0] = {tag};"));
         }
@@ -672,7 +682,8 @@ impl<'a> Gen<'a> {
                 let vals: Vec<(usize, String)> = fields.iter().map(|(_, x, idx)| (*idx, self.held_word(x))).collect();
                 let h = handle(self.db);
                 let mask = fields.iter().filter(|(_, x, _)| is_ref(&x.ty, &h)).fold(0u64, |m, (_, _, idx)| m | 1 << idx);
-                let t = self.temp(&format!("tr_alloc({}, UINT64_C({mask}))", fields.len()));
+                let raw = if (0..fields.len()).all(|i| vals.iter().any(|v| v.0 == i)) { "_raw" } else { "" };
+                let t = self.temp(&format!("tr_alloc{raw}({}, UINT64_C({mask}))", fields.len()));
                 for (idx, v) in &vals {
                     self.line(&format!("((int64_t *){t})[{idx}] = {v};"));
                     self.moved(v);
@@ -936,7 +947,11 @@ impl<'a> Gen<'a> {
                     }
                     let v = self.val(x);
                     let v = self.to(v, &x.ty, *p);
-                    a.push(if changes.is_empty() { v } else { self.hold(v, &x.ty) });
+                    // (Read from a variable of this function, which nothing
+                    // in a call that changes no argument can reach, it stays
+                    // as it is for the length of the call.)
+                    let steady = !changes.iter().any(|c| *c) && self.rooted(x);
+                    a.push(if changes.is_empty() || steady { v } else { self.hold(v, &x.ty) });
                 }
                 // Then the places, in order. A local held out of the heap
                 // goes in as a block and comes back out of it.

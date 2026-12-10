@@ -1,0 +1,45 @@
+struct Box { items: list[int], name: text }
+context mut log: list[int] = []
+context mut held: list[Box] = []
+fn total(xs: list[int]) -> int {
+  push(log, len(xs))
+  var t = 0
+  for x in xs { t += x }
+  return t + len(log)
+}
+fn keep(b: Box) -> int {
+  push(held, b)
+  held[0].items[0] = 99
+  return b.items[0] + len(held)
+}
+fn grow(mut xs: list[int]) -> int {
+  push(xs, 7)
+  return len(xs)
+}
+fn both(a: list[int], n: int) -> int { return len(a) * 100 + n }
+fn deep(b: Box, n: int) -> int {
+  if n == 0 { return len(b.items) }
+  var c = b
+  push(c.items, n)
+  return deep(c, n - 1) + len(b.items)
+}
+fn main() {
+  with log = [], held = [] { go() }
+}
+fn go() {
+  let l = log
+  print(total(l))
+  print(total(log))
+  var b = Box { items: [1, 2, 3], name: "b" }
+  print(keep(b))
+  print(b.items[0])
+  b.items[0] = 5
+  print(held[0].items[0])
+  var xs = [1, 2]
+  print(both(xs, grow(xs)))
+  print(deep(b, 4))
+  print(total(b.items))
+  let f = |q: Box| keep(q) + total(q.items)
+  print(f(b))
+  print(len(held))
+}

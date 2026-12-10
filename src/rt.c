@@ -273,6 +273,15 @@ API int64_t tr_alloc(int64_t words, int64_t mask) {
   return (int64_t)p;
 }
 
+/* The same for a block whose every word is about to be written. */
+API int64_t tr_alloc_raw(int64_t words, int64_t mask) {
+  void *p = tr_new((size_t)words * 8, TR_REC, 0);
+  tr_head *h = TR_H(p);
+  h->words = (uint16_t)words;
+  h->mask = (uint64_t)mask;
+  return (int64_t)p;
+}
+
 #ifdef TR_STATIC
 /* A release build keeps a result, and a value of an enum whose variants have
  * at most one field, out of the heap while it is in a local, a parameter or

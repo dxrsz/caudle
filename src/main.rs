@@ -874,7 +874,7 @@ fn add_param(db: &mut Db, rest: &[String]) -> R<()> {
         if names.len() > 6 { format!("{shown}, and {} more", names.len() - 6) } else { shown }
     };
     let ty = print::short().ty(&param.ty);
-    println!("{} function(s) gain `{}: {ty}`: {}", plan.gained.len(), param.name, list(&plan.gained));
+    println!("{} function(s) gain `{}{}: {ty}`: {}", plan.gained.len(), if param.mutable { "mut " } else { "" }, param.name, list(&plan.gained));
     if !plan.sourced.is_empty() {
         let how = &plan.sourced[0].1;
         let names: Vec<String> = plan.sourced.iter().map(|s| s.0.clone()).collect();
@@ -894,6 +894,9 @@ fn add_param(db: &mut Db, rest: &[String]) -> R<()> {
         println!("note: {n}");
     }
     if dry {
+        // (Checked as the write would be, so that what is refused is refused here.)
+        db.dry = true;
+        db.put(&plan.text)?;
         println!("dry run: nothing was changed");
         return Ok(());
     }
@@ -1005,6 +1008,8 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         println!("  ... and {} more definition(s)", defs - sample.len());
     }
     if dry {
+        db.dry = true;
+        db.put(&text)?;
         println!("dry run: nothing was changed");
         return Ok(());
     }

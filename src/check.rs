@@ -200,10 +200,11 @@ pub const RT: &[(&str, usize)] = &[
     ("apply5", 6),
     ("apply6", 7),
     ("text_append", 2),
+    ("alloc_raw", 2),
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 24;
+pub const HIDDEN: usize = 25;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -969,7 +970,13 @@ impl Env {
                 if *constant {
                     self.consts.insert(name.clone());
                 }
-                self.contexts.insert(name, (id, ty.clone(), default.clone()));
+                // (A default that names something is refused where the
+                // context is checked; a use is not given it to follow.)
+                let mut names = Vec::new();
+                free_names(default, &mut names);
+                names.retain(|n| !n.starts_with('@'));
+                let default = if names.is_empty() { default.clone() } else { Expr { kind: EK::Int(0), ty: Ty::Int, line: default.line } };
+                self.contexts.insert(name, (id, ty.clone(), default));
             }
         }
     }

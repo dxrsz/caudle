@@ -42,6 +42,8 @@ pub struct Db {
     pub names: HashMap<String, usize>,
     /// Held for the life of a writing command.
     _lock: std::cell::RefCell<Option<File>>,
+    /// A dry run: a write is checked in full and then not made.
+    pub dry: bool,
 }
 
 pub fn hash(s: &str) -> String {
@@ -181,7 +183,7 @@ impl Db {
             }
             let _ = std::fs::remove_file(&index);
         }
-        let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new(), _lock: std::cell::RefCell::new(None) };
+        let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new(), _lock: std::cell::RefCell::new(None), dry: false };
         match std::fs::read_to_string(&index) {
             Ok(text) => db.read_index(&text)?,
             Err(_) => drop(db.rebuild_index()?),
@@ -396,6 +398,9 @@ impl Db {
     /// in between leaves the journal behind, and the next command to open
     /// the database finishes the job.
     fn commit(&mut self, written: &[usize], deleted: &[usize]) -> R<()> {
+        if self.dry {
+            return Ok(());
+        }
         for id in written {
             let own = self.own_hash(*id);
             self.defs.get_mut(id).unwrap().own = own;

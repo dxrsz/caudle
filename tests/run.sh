@@ -160,6 +160,9 @@ CAUDLE_RC_CHECK=1 check arms /dev/null "$W/want" "one arm for several variants"
 load lamtry
 { cat tests/lamtry.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check lamtry /dev/null "$W/want" "? inside a function written in place"
+load alias
+{ cat tests/alias.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check alias /dev/null "$W/want" "arguments lent from a variable stay as they were"
 load consts
 { cat tests/consts.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check consts /dev/null "$W/want" "constants, and match on them"
@@ -686,5 +689,11 @@ CAUDLE_COPY_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q '
 r4 'fn f() -> int { return 1 }\nconst k: int = 5\nfn main() {\n  let f = |x: int| x + 10\n  let k = 2\n  print(::f() + f(1) + ::k + k)\n}\n' > /dev/null
 both "19 "; reg $? "::f() where a variable holds a function named f reads back"
 "$T" --db "$W/r4.db" mv f g > /dev/null && "$T" --db "$W/r4.db" mv k kk > /dev/null && "$T" --db "$W/r4.db" show main | grep -q '::g() + f(1) + ::kk + k' && both "19 "; reg $? "a rename reaches uses written ::name"
+
+# Round seven.
+r4 '// about a\nconst a: int = a\n\nfn main() {\n  print(a)\n}\n' | grep -q "a constant's value must be a literal"; reg $? "a constant that names itself is refused, not followed"
+r4 'fn helper(x: int) -> int {\n  var tmp = x + 1\n  return tmp\n}\nfn main() {\n  print(helper(1))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" add-param 'tmp: int' helper --default 5 --dry-run 2>&1 | grep -q 'already a parameter' && "$T" --db "$W/r4.db" add-param 'lim: int' helper --default 5 --dry-run | grep -q 'dry run: nothing was changed' && "$T" --db "$W/r4.db" show helper | grep -q '^fn helper(x: int)'; reg $? "add-param --dry-run refuses what the write would, and writes nothing"
+"$T" --db "$W/r4.db" replace 'x + 1' 'x + q' --dry-run 2>&1 | grep -q 'unknown variable'; reg $? "replace --dry-run checks the result"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
