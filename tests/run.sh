@@ -121,6 +121,10 @@ load unit
 { cat tests/unit.out; echo "exit 0"; } > "$W/want"
 check unit /dev/null "$W/want" "a result with no value: ok(), ?, match"
 
+load matchlit
+{ cat tests/matchlit.out; echo "exit 0"; } > "$W/want"
+check matchlit /dev/null "$W/want" "match on numbers and text"
+
 load leave
 { cat tests/leave.out; echo "exit 0"; } > "$W/want"
 check leave /dev/null "$W/want" "return and fault as arms and branches of a value"

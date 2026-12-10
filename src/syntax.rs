@@ -988,6 +988,65 @@ impl Parser {
         }
     }
 
+    /// Whether an arm of a `match` starts here with a number or text (and
+    /// so the `match` compares values, and is not on an enum).
+    fn at_literal(&self) -> bool {
+        matches!(self.peek(), Tok::Int(_) | Tok::Float(_) | Tok::Str(_)) || self.is_sym("-") || self.is_kw("true") || self.is_kw("false")
+    }
+
+    /// The arms of a `match` on numbers or text: `1, 2 { ... }`,
+    /// `"a" { ... }`, `else { ... }`. Each is given as the comparison it
+    /// stands for and its body; the `match` is the `if` chain of them.
+    fn literal_arms<T>(&mut self, subject: &Expr, mut body: impl FnMut(&mut Parser) -> R<T>) -> R<(Vec<(Expr, T, u32)>, Option<T>)> {
+        if has_call(subject) {
+            return Err(format!("line {}: a `match` on numbers or text compares its subject with each arm, so the subject cannot hold a call. Put it in a variable first: `let v = ...` then `match v {{ ... }}`", subject.line));
+        }
+        let (mut arms, mut els) = (Vec::new(), None);
+        loop {
+            self.skip();
+            if self.eat("}") {
+                break;
+            }
+            let line = self.line();
+            if self.is_kw("else") {
+                self.p += 1;
+                if els.is_some() {
+                    return Err(format!("line {line}: this `match` has two `else` arms"));
+                }
+                els = Some(body(self)?);
+                continue;
+            }
+            if els.is_some() {
+                return Err(format!("line {line}: `else` is the last arm"));
+            }
+            let mut cond: Option<Expr> = None;
+            loop {
+                if !self.at_literal() {
+                    return self.err("a number or text to compare with (`1, 2 { ... }`), or `else`");
+                }
+                let neg = self.eat("-");
+                let mut v = self.primary()?;
+                if neg {
+                    v = ex(EK::Neg(Box::new(v)), line);
+                }
+                let same = ex(EK::Bin(Op::Eq, Box::new(subject.clone()), Box::new(v)), line);
+                cond = Some(match cond {
+                    Some(c) => ex(EK::Bin(Op::Or, Box::new(c), Box::new(same)), line),
+                    None => same,
+                });
+                if !self.eat(",") {
+                    break;
+                }
+                self.skip_nl();
+            }
+            if self.eat("=") {
+                return Err(format!("line {line}: an arm is `1, 2 {{ ... }}`, with no `=>`"));
+            }
+            arms.push((cond.unwrap(), body(self)?, line));
+        }
+        Ok((arms, els))
+    }
+
     /// What an arm or branch used as a value holds: an expression, or a
     /// `return`, which leaves the function instead of producing one.
     fn arm_value(&mut self) -> R<Expr> {
@@ -1066,6 +1125,22 @@ impl Parser {
                 }
                 let subject = self.expr()?;
                 self.expect("{")?;
+                self.skip();
+                if self.at_literal() {
+                    if mutable {
+                        return Err(format!("line {line}: `match mut` is for an enum; a `match` on numbers or text changes nothing"));
+                    }
+                    let (arms, els) = self.literal_arms(&subject, |p| p.block())?;
+                    // The `if` chain it stands for.
+                    let mut rest = els.unwrap_or_default();
+                    for (c, body, aline) in arms.into_iter().rev() {
+                        rest = vec![Stmt { kind: SK::If(c, body, rest), line: aline }];
+                    }
+                    return Ok(match rest.pop() {
+                        Some(s) if rest.is_empty() && matches!(s.kind, SK::If(..)) => s,
+                        other => Stmt { kind: SK::If(ex(EK::Bool(true), line), other.into_iter().chain(rest).collect(), Vec::new()), line },
+                    });
+                }
                 let (mut arms, mut els) = (Vec::new(), None);
                 loop {
                     self.skip();
@@ -1366,6 +1441,21 @@ impl Parser {
                     p.p += 1;
                     Ok(vec![Stmt { kind: SK::Expr(v), line }])
                 };
+                self.skip();
+                if self.at_literal() {
+                    let (arms, els) = self.literal_arms(&subject, |p| {
+                        let mut b = one(p)?;
+                        let Some(Stmt { kind: SK::Expr(v), .. }) = b.pop() else { unreachable!() };
+                        Ok(v)
+                    })?;
+                    let Some(mut rest) = els else {
+                        return Err(format!("line {line}: a `match` on numbers or text, used as a value, needs an `else {{ ... }}` arm for every other value"));
+                    };
+                    for (c, v, aline) in arms.into_iter().rev() {
+                        rest = ex(EK::IfElse(Box::new(c), Box::new(v), Box::new(rest)), aline);
+                    }
+                    return Ok(rest);
+                }
                 let (mut arms, mut els) = (Vec::new(), None);
                 loop {
                     self.skip();

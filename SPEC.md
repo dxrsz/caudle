@@ -713,6 +713,28 @@ let n = if len(xs) > 0 { xs[0] } else { return 0 }
 let cfg = match load() { ok(c) { c } err(e) { fault(e) } }
 ```
 
+### `match` on numbers and text
+
+A `match` whose arms start with a number, text, `true` or `false` compares
+its subject with each; an arm may list several values, and `else` takes the
+rest:
+
+```
+match op {
+  "inc" { acc += 1 }
+  "dec" { acc -= 1 }
+  "skip", "pass" { continue }
+  else { return err("unknown op " + op) }
+}
+
+let label = match code { 200 { "ok" } 404 { "missing" } else { "other" } }
+```
+
+As a value it needs an `else`. The subject is compared once per arm, so it
+is a variable or a field, not a call. It is another way to write the `if`
+chain, and that chain is what is stored and what `caudle show` prints:
+`if op == "inc" { ... } else if op == "dec" { ... } ...`.
+
 ## Statements
 
 One statement per line (or separate with `;`). A line may continue after a

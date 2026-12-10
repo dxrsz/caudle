@@ -1,0 +1,61 @@
+struct Tok { kind: text, n: int }
+
+fn name(n: int) -> text {
+  return match n {
+    0 { "zero" }
+    1, 2, 3 { "few" }
+    -1 { "minus one" }
+    else { if n < 0 { "negative" } else { "many" } }
+  }
+}
+
+fn weight(t: Tok) -> int {
+  match t.kind {
+    "+", "-" { return 1 }
+    "*", "/" { return 2 }
+    "(" {
+      if t.n > 0 { return 9 }
+    }
+  }
+  return 0
+}
+
+fn run(ops: list[text]) -> result[int] {
+  var acc = 0
+  for op in ops {
+    match op {
+      "inc" { acc += 1 }
+      "dec" { acc -= 1 }
+      "double" { acc *= 2 }
+      "skip" { continue }
+      "stop" { break }
+      else { return err("unknown op " + op) }
+    }
+  }
+  return ok(acc)
+}
+
+fn grade(score: float, pass: bool) -> text {
+  let label = match pass { true { "pass" } else { "fail" } }
+  return match score {
+    1.0 { "full " + label }
+    0.0 { "none " + label }
+    else { "part " + label }
+  }
+}
+
+fn main() {
+  for n in [0, 2, -1, -7, 40] { print(name(n)) }
+  print(weight(Tok { kind: "*", n: 0 }) + weight(Tok { kind: "(", n: 1 }) + weight(Tok { kind: "(", n: 0 }))
+  match run(["inc", "inc", "double", "skip", "dec", "stop", "inc"]) {
+    ok(v) { print(v) }
+    err(m) { print(m) }
+  }
+  match run(["inc", "fly"]) {
+    ok(v) { print(v) }
+    err(m) { print(m) }
+  }
+  print(grade(1.0, true) + ", " + grade(0.5, false))
+  let codes = map([200, 404, 500, 302], |c| match c { 200 { "ok" } 404 { "missing" } else { if c >= 500 { "broken" } else { "other" } } })
+  print(join(codes, " "))
+}
