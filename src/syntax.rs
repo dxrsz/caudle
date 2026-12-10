@@ -1458,19 +1458,41 @@ impl Parser {
                 let one = |p: &mut Parser| -> R<Vec<Stmt>> {
                     p.expect("{")?;
                     p.skip_nl();
-                    let line = p.line();
-                    let v = p.arm_value()?;
-                    p.skip_nl();
-                    if !p.is_sym("}") {
-                        return Err(format!("line {}: as a value, each arm of `match` is one expression: `match x {{ A(n) {{ n + 1 }} else {{ 0 }} }}`", p.line()));
+                    // `let`s and calls, then the value.
+                    let mut body = Vec::new();
+                    loop {
+                        let line = p.line();
+                        if p.is_kw("let") || p.is_kw("var") {
+                            body.push(p.stmt()?);
+                            p.skip();
+                            continue;
+                        }
+                        for kw in ["if", "for", "while", "with", "break", "continue", "expect"] {
+                            if p.is_kw(kw) && kw != "if" {
+                                return Err(format!("line {line}: in an arm of a `match` used as a value, what comes before the value may be `let` lines and calls, not `{kw}`; do that work before the `match`, or in a function"));
+                            }
+                        }
+                        let v = p.arm_value()?;
+                        p.skip();
+                        body.push(Stmt { kind: SK::Expr(v), line });
+                        if p.is_sym("}") {
+                            break;
+                        }
+                        if !matches!(body.last().map(|s| &s.kind), Some(SK::Expr(Expr { kind: EK::Call(..) | EK::Try(_), .. }))) {
+                            return Err(format!("line {}: in an arm of a `match` used as a value, the last line is the value, and what comes before it may be `let` lines and calls: `A(n) {{ let m = n * 2; m + 1 }}`", p.line()));
+                        }
                     }
                     p.p += 1;
-                    Ok(vec![Stmt { kind: SK::Expr(v), line }])
+                    Ok(body)
                 };
                 self.skip();
                 if self.at_literal() {
                     let (arms, els) = self.literal_arms(&subject, |p| {
+                        let line = p.line();
                         let mut b = one(p)?;
+                        if b.len() > 1 {
+                            return Err(format!("line {line}: an arm of a `match` on numbers or text, used as a value, is one expression; name what you need before the `match`"));
+                        }
                         let Some(Stmt { kind: SK::Expr(v), .. }) = b.pop() else { unreachable!() };
                         Ok(v)
                     })?;

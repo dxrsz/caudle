@@ -1,0 +1,10 @@
+at 0: n4+n4
+error(5): odd 7
+open at 5: n2+n2
+at 4: (at 5: n2+n2)
+error(5): odd 3
+at 1: ABAB
+error(8): end at 2
+22
+44,?
+pre n0 odd 1! pre n1

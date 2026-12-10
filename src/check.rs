@@ -1333,6 +1333,22 @@ impl<'a> Ck<'a> {
         v
     }
 
+    /// An arm of a `match`. Used as a value, its last line is the value
+    /// and the lines before it are ordinary statements.
+    fn arm_body(&mut self, body: &mut [Stmt]) -> R<()> {
+        if !self.arm_value || body.len() < 2 {
+            return self.stmts(body);
+        }
+        let n = body.len() - 1;
+        let want = self.arm_want.take();
+        self.arm_value = false;
+        let before = self.stmts(&mut body[..n]);
+        self.arm_value = true;
+        self.arm_want = want;
+        before?;
+        self.stmts(&mut body[n..])
+    }
+
     fn block(&mut self, body: &mut [Stmt]) -> R<()> {
         self.scopes.push(Vec::new());
         let r = self.stmts(body);
@@ -1852,7 +1868,7 @@ impl<'a> Ck<'a> {
                     if names {
                         self.opened.push((opened, root_of(subject).unwrap_or_default()));
                     }
-                    let r = self.stmts(&mut arms[i].body);
+                    let r = self.arm_body(&mut arms[i].body);
                     if names {
                         self.opened.pop();
                     }
@@ -1860,7 +1876,12 @@ impl<'a> Ck<'a> {
                     r?;
                 }
                 match els {
-                    Some(body) => self.block(body)?,
+                    Some(body) => {
+                        self.scopes.push(Vec::new());
+                        let r = self.arm_body(body);
+                        self.scopes.pop();
+                        r?
+                    }
                     None => {
                         let missing: Vec<&str> =
                             variants.iter().filter(|v| arms.iter().all(|a| a.variant != v.0)).map(|v| v.0.as_str()).collect();
@@ -2610,7 +2631,7 @@ impl<'a> Ck<'a> {
                 let SK::Match { arms, els, .. } = &s.kind else { unreachable!() };
                 let mut ty: Option<Ty> = None;
                 for body in arms.iter().map(|a| &a.body).chain(els.iter()) {
-                    let Some(SK::Expr(v)) = body.first().map(|s| &s.kind) else { unreachable!() };
+                    let Some(SK::Expr(v)) = body.last().map(|s| &s.kind) else { unreachable!() };
                     // (An arm that leaves has no value to agree with.)
                     if diverges(v) {
                         continue;

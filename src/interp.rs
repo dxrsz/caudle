@@ -62,6 +62,8 @@ pub struct Machine<'a> {
     /// The function being run (for one written inside another, the one
     /// around it).
     pub cur_id: std::cell::Cell<usize>,
+    /// What `exec` adds to a line number to say where the program is.
+    pub cur_tag: std::cell::Cell<i64>,
     /// The functions written with `|...|` that have been made so far, by
     /// what their blocks call them.
     pub lifted: std::cell::RefCell<std::collections::HashMap<i64, *const Lifted>>,
@@ -353,6 +355,7 @@ impl<'a> Machine<'a> {
         let tag = ((id as i64) << 24) - base as i64;
         let outer = self.cur.replace(changes);
         let outer_id = self.cur_id.replace(id);
+        let outer_tag = self.cur_tag.replace(tag);
         let mut small = [0i64; SMALL_FRAME];
         let mut large = Vec::new();
         let frame: &mut [i64] = if n <= SMALL_FRAME {
@@ -384,6 +387,7 @@ impl<'a> Machine<'a> {
         };
         self.cur.set(outer);
         self.cur_id.set(outer_id);
+        self.cur_tag.set(outer_tag);
         out
     }
 
@@ -1332,8 +1336,18 @@ impl<'a> Machine<'a> {
             None => els.as_ref(),
         };
         self.unpeek(held);
-        match body.and_then(|b| b.first()).map(|s| &s.kind) {
-            Some(SK::Expr(v)) => self.eval(v, f),
+        let Some((last, before)) = body.and_then(|b| b.split_last()) else { return 0 };
+        // What comes before the value: `let`s and calls. An error met by a
+        // `?` among them leaves as it would from anywhere in an expression.
+        if !before.is_empty() {
+            if let Flow::Ret(r) = self.exec(before, f, self.cur_tag.get()) {
+                self.bail_value.set(r);
+                self.bail.set(true);
+                return 0;
+            }
+        }
+        match &last.kind {
+            SK::Expr(v) => self.eval(v, f),
             _ => 0,
         }
     }

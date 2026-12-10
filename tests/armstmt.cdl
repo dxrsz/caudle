@@ -1,0 +1,71 @@
+enum Tok { Num(v: int), Open, Word(w: text), End }
+
+struct Point { x: int, tags: list[text] }
+
+fn half(n: int) -> result[int] {
+  if n % 2 == 1 { return err("odd " + str(n)) }
+  return ok(n / 2)
+}
+
+fn name(n: int) -> text {
+  return "n" + str(n)
+}
+
+fn step(t: Tok, depth: int) -> result[text] {
+  let label = "at " + str(depth) + ": " + match t {
+    Num(v) {
+      let h = half(v)?
+      let twice = [name(h), name(h)]
+      join(twice, "+")
+    }
+    Open {
+      let inner = step(Tok.Num(depth), depth + 1)?
+      eprint("open " + inner)
+      "(" + inner + ")"
+    }
+    Word(w) { let u = upper(w); u + u }
+    End { return err("end at " + str(depth)) }
+  }
+  return ok(label)
+}
+
+fn show(r: result[text]) -> text {
+  return match r {
+    ok(t) { t }
+    err(m) { let p = Point { x: len(m), tags: [m] }; "error(" + str(p.x) + "): " + p.tags[0] }
+  }
+}
+
+fn total[T](xs: list[T], f: fn(T) -> option[int]) -> int {
+  var sum = 0
+  for x in xs {
+    sum += match f(x) {
+      some(n) { let sq = n * n; let (a, b) = (sq, 1); a + b }
+      none { 0 }
+    }
+  }
+  return sum
+}
+
+fn main() {
+  print(show(step(Tok.Num(8), 0)))
+  print(show(step(Tok.Num(7), 0)))
+  print(show(step(Tok.Open, 4)))
+  print(show(step(Tok.Open, 3)))
+  print(show(step(Tok.Word("ab"), 1)))
+  print(show(step(Tok.End, 2)))
+  print(total([1, 2, 3, 4], |x| if x % 2 == 0 { some(x) } else { none }))
+  let fs = map([Tok.Num(4), Tok.End], |t| match t {
+    Num(v) { let s = str(v); s + s }
+    else { let e = "?"; e }
+  })
+  print(join(fs, ","))
+  var parts: list[text] = []
+  for i in range(0, 3) {
+    push(parts, match half(i) {
+      ok(h) { let t = name(h); push(parts, "pre"); t }
+      err(m) { let t = m + "!"; t }
+    })
+  }
+  print(join(parts, " "))
+}

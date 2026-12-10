@@ -143,6 +143,10 @@ check apply /dev/null "$W/want" "calling what a field, an item or a call gives"
 load append
 { cat tests/append.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check append /dev/null "$W/want" "adding to a text in place leaves other holders alone"
+load armstmt
+{ cat tests/armstmt.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check armstmt /dev/null "$W/want" "lets and calls before the value of a match arm"
+"$T" --db "$W/armstmt.db" show --all | "$T" --db "$W/armstmt2.db" put | grep -q '^checked' && echo "ok   arms with lets read back" || { echo "FAIL arms with lets read back"; fail=1; }
 load infer
 { cat tests/infer.out; echo "exit 0"; } > "$W/want"
 check infer /dev/null "$W/want" "none, [] and err typed by what comes after; character arms"
@@ -618,5 +622,8 @@ r4 'scope old\nfn twice(n: int) -> int { return n * 2 }\nscope\nfn main() { prin
 r4 'fn expect(n: int) -> result { return ok() }\nfn check() -> result {\n  expect(2)?\n  return ok()\n}\nfn main() { }\n' | grep -q 'not a call of a function called `expect`'; reg $? "a function called expect: the message says why the line is refused"
 r4 'fn ready() -> bool { return true }\nfn main() { print(ready()) }\n' > /dev/null
 printf 'fn ready() -> result { return ok() }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q '`print` does not accept (result)'; reg $? "a refused built-in is named as written"
+
+r4 'enum E { A(n: int), B }\nfn f(e: E) -> int {\n  let v = match e {\n    A(n) { for i in range(0, n) { print(i) }\n n }\n    B { 0 }\n  }\n  return v\n}\nfn main() { print(f(E.B)) }\n' | grep -q 'may be `let` lines and calls, not `for`'; reg $? "a loop before an arm's value is refused with the way out"
+r4 'enum E { A(n: int), B }\nfn f(e: E) -> int {\n  let v = match e {\n    A(n) { n + 1\n n }\n    B { 0 }\n  }\n  return v\n}\nfn main() { print(f(E.B)) }\n' | grep -q 'the last line is the value'; reg $? "a stray value before an arm's value is refused"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

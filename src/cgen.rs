@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-25";
+pub const VERSION: &str = "cgen-26";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -132,6 +132,7 @@ struct Gen<'a> {
     /// How many `with` blocks enclose the statement being written, and for
     /// each enclosing loop, how many enclosed it.
     withs: usize,
+    nested: usize,
     loops: Vec<usize>,
     ind: usize,
     /// `id << 24 | -line of fn`, so adding a line gives the runtime's
@@ -705,7 +706,7 @@ impl<'a> Gen<'a> {
                     callees: BTreeSet::new(),
                     tmp: 0,
                     lit: self.lit,
-                    withs: 0,
+                    withs: 0, nested: 0,
                     loops: Vec::new(),
                     ind: 0,
                     tag: self.tag,
@@ -1094,7 +1095,14 @@ impl<'a> Gen<'a> {
             }
             return;
         };
-        let Some(SK::Expr(v)) = body.first().map(|s| &s.kind) else { unreachable!() };
+        let Some((Stmt { kind: SK::Expr(v), .. }, before)) = body.split_last() else { unreachable!() };
+        // What comes before the value: `let`s and calls. (The expression
+        // around the `match` may have values in hand.)
+        self.nested += 1;
+        for st in before {
+            self.stmt(st);
+        }
+        self.nested -= 1;
         let ty = v.ty.clone();
         self.branch(v, &ty, t, r);
     }
@@ -1178,7 +1186,7 @@ impl<'a> Gen<'a> {
             self.loop_scopes.push(self.scopes.len());
         }
         self.stmt_inner(s);
-        debug_assert!(self.live.is_empty(), "a statement left a value neither handed on nor dropped");
+        debug_assert!(self.nested > 0 || self.live.is_empty(), "a statement left a value neither handed on nor dropped");
         if is_loop {
             self.loops.pop();
             self.loop_scopes.pop();
@@ -1497,7 +1505,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), lam: None, lambdas: String::new() };
+    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), lam: None, lambdas: String::new() };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
@@ -1569,7 +1577,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), lam: None, lambdas: String::new() };
+        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), lam: None, lambdas: String::new() };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}{}", db.defs[id].item.name, g.lambdas, g.out));

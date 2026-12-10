@@ -750,8 +750,8 @@ let e = Shape.Empty
 - The names bound by an arm cannot be reassigned. Fields are read only through
   `match`. Enum values are compared with `==` like any other value.
 
-**`match` as a value.** Where each arm is one expression, a `match` is an
-expression itself, like `if ... { a } else { b }`:
+**`match` as a value.** Where each arm ends in an expression, a `match` is
+an expression itself, like `if ... { a } else { b }`:
 
 ```
 let width = match shape { Dot { 1 } Line(n) { n } else { 0 } }
@@ -760,6 +760,24 @@ return match lookup(table, key) { ok(v) { v } err(_) { fallback } }
 
 The arms must all give the same type. It may be written over several lines;
 it is stored on one.
+
+Before its value an arm may have `let` lines and calls (separated by new
+lines or `;`). Loops and other statements go before the `match` or in a
+function:
+
+```
+let total = match parse_row(line) {
+  ok(row) {
+    let net = row.price * row.count
+    log("row " + row.id)
+    net - row.discount
+  }
+  err(e) { return err("line " + str(n) + ": " + e) }
+}
+```
+
+This is for arms that name a variant; an arm of a `match` on numbers or
+text, used as a value, is one expression.
 
 An arm of a `match` used as a value, or a branch of an `if` used as a value,
 may leave instead of giving a value: `return ...` (the enclosing function

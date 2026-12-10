@@ -378,9 +378,15 @@ impl<'a> Pr<'a> {
             EK::FnRef(n, _) => (self.namer)(n),
             EK::Match(s) => {
                 let SK::Match { subject, arms, els, .. } = &s.kind else { unreachable!() };
-                let value = |body: &[Stmt]| match body.first().map(|s| &s.kind) {
-                    Some(SK::Expr(v)) => self.expr(v, 1),
-                    _ => String::new(),
+                // (What comes before an arm's value: `let`s and calls.)
+                let value = |body: &[Stmt]| {
+                    let mut parts = Vec::new();
+                    for st in body {
+                        let mut text = String::new();
+                        self.stmt(st, 0, "", &mut text);
+                        parts.push(text.trim_end().replace('\n', " "));
+                    }
+                    parts.join("; ")
                 };
                 let mut parts: Vec<String> = arms
                     .iter()
