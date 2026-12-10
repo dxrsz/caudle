@@ -37,6 +37,13 @@ pub fn current(dir: &std::path::Path) -> bool {
     std::fs::read_to_string(dir.join("std")).ok().as_deref() == Some(crate::db::hash(&text()).as_str())
 }
 
+/// Set while the library itself is being written: nothing else may write
+/// in the scope `std`.
+pub static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The refusal for a command that would change the library.
+pub const RESERVED: &str = "the scope `std` is the standard library's and cannot be changed; put the definition in a scope of your own (one of the same name there is used in place of the library's)\nnothing was changed";
+
 pub fn ensure(db: &mut Db) -> Result<(), String> {
     let source = text();
     let version = crate::db::hash(&source);
@@ -44,7 +51,10 @@ pub fn ensure(db: &mut Db) -> Result<(), String> {
     if std::fs::read_to_string(&marker).ok().as_deref() == Some(version.as_str()) {
         return Ok(());
     }
-    db.put(&source).map_err(|e| format!("the standard library did not load; this is a bug in caudle, please report it:\n{e}"))?;
+    INSTALLING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let put = db.put(&source);
+    INSTALLING.store(false, std::sync::atomic::Ordering::Relaxed);
+    put.map_err(|e| format!("the standard library did not load; this is a bug in caudle, please report it:\n{e}"))?;
     // Remarks made while checking it are for the library's authors.
     crate::check::NOTES.lock().unwrap().clear();
     std::fs::write(&marker, version).map_err(|e| format!("{}: {e}", marker.display()))

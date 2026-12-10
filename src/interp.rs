@@ -116,7 +116,11 @@ pub fn shapes(db: &crate::db::Db) -> std::collections::HashMap<String, Shape> {
 
 /// A value as text, for a failed `expect`, written the way it would be in
 /// a program. `None` for what cannot be shown (a function, a Rust value).
-fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, out: &mut String) -> Option<()> {
+fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, big: &dyn Fn(i64) -> String, out: &mut String) -> Option<()> {
+    // (A long value is cut short, once.)
+    if out.ends_with("...") {
+        return Some(());
+    }
     if out.len() > 2000 {
         out.push_str("...");
         return Some(());
@@ -125,22 +129,40 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, ou
     let list = |out: &mut String, open: &str, items: &mut dyn Iterator<Item = (i64, &Ty)>, close: &str| -> Option<()> {
         out.push_str(open);
         for (i, (w, t)) in items.enumerate() {
+            if out.ends_with("...") {
+                return Some(());
+            }
             if i > 0 {
                 out.push_str(", ");
             }
-            render(w, t, shapes, out)?;
+            render(w, t, shapes, big, out)?;
         }
-        out.push_str(close);
+        if !out.ends_with("...") {
+            out.push_str(close);
+        }
         Some(())
     };
     match ty {
         Ty::Int => out.push_str(&v.to_string()),
         Ty::Bool => out.push_str(&(v != 0).to_string()),
-        Ty::Float => out.push_str(&format!("{:?}", f64::from_bits(v as u64))),
+        Ty::Float => {
+            let x = f64::from_bits(v as u64);
+            out.push_str(&if x.is_nan() { "nan".to_string() } else if x.is_infinite() { if x > 0.0 { "inf".into() } else { "-inf".into() } } else { format!("{x:?}") });
+        }
+        Ty::Big => out.push_str(&big(v)),
         Ty::Text => unsafe {
             let len = *(v as *const i64) as usize;
             let bytes = std::slice::from_raw_parts((v as *const u8).add(8), len);
-            out.push_str(&format!("{:?}", String::from_utf8_lossy(bytes)));
+            // Text is bytes: what is not UTF-8 is shown byte by byte.
+            out.push('"');
+            for chunk in bytes.utf8_chunks() {
+                let good = format!("{:?}", chunk.valid());
+                out.push_str(&good[1..good.len() - 1]);
+                for b in chunk.invalid() {
+                    out.push_str(&format!("\\x{b:02x}"));
+                }
+            }
+            out.push('"');
         },
         Ty::List(t) => {
             let d = word(2) as *const i64;
@@ -156,15 +178,23 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, ou
                 if ent[3] == 0 {
                     continue;
                 }
+                if out.ends_with("...") {
+                    return Some(());
+                }
                 if !first {
                     out.push_str(", ");
                 }
                 first = false;
-                render(ent[0], k, shapes, out)?;
+                render(ent[0], k, shapes, big, out)?;
+                if out.ends_with("...") {
+                    return Some(());
+                }
                 out.push_str(": ");
-                render(ent[1], val, shapes, out)?;
+                render(ent[1], val, shapes, big, out)?;
             }
-            out.push('}');
+            if !out.ends_with("...") {
+                out.push('}');
+            }
         }
         Ty::Result(t) => match (word(0), &**t) {
             (0, Ty::Unit) => out.push_str("ok()"),
@@ -185,7 +215,10 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, ou
                     }
                     out.push_str(name);
                     out.push_str(": ");
-                    render(word(i), t, shapes, out)?;
+                    render(word(i), t, shapes, big, out)?;
+                    if out.ends_with("...") {
+                        return Some(());
+                    }
                 }
                 out.push_str(" }");
             }
@@ -697,7 +730,32 @@ impl<'a> Machine<'a> {
                     // A comparison has its two sides evaluated once each and
                     // kept, so that a failure can say what they were.
                     let cmp = |op: &Op| matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge);
+                    let text_cmp = |x: &Expr| matches!(&x.kind, EK::Call(n, args, _) if n == "@text_cmp" && args.len() == 2);
                     let (held, sides) = match &c.kind {
+                        // Two texts in order: compared by the runtime, and
+                        // the result compared with 0.
+                        EK::Bin(op, l, r) if cmp(op) && text_cmp(l) && matches!(r.kind, EK::Int(0)) => {
+                            let EK::Call(_, args, Callee::Rt(i)) = &l.kind else { unreachable!() };
+                            let (a, b) = (self.eval(&args[0], f), self.eval(&args[1], f));
+                            stop!(self);
+                            let c = self.rt(*i, &[a, b]);
+                            let held = match op {
+                                Op::Eq => c == 0,
+                                Op::Ne => c != 0,
+                                Op::Lt => c < 0,
+                                Op::Le => c <= 0,
+                                Op::Gt => c > 0,
+                                _ => c >= 0,
+                            };
+                            (held, Some(((a, &args[0].ty), (b, &args[1].ty))))
+                        }
+                        // `a != b` on whole values is "not equal".
+                        EK::Not(inner) if matches!(&inner.kind, EK::Call(_, args, Callee::Rt(i)) if args.len() == 2 && *i != self.sort_by) => {
+                            let EK::Call(_, args, Callee::Rt(i)) = &inner.kind else { unreachable!() };
+                            let (a, b) = (self.eval(&args[0], f), self.eval(&args[1], f));
+                            stop!(self);
+                            (self.rt(*i, &[a, b]) == 0, Some(((a, &args[0].ty), (b, &args[1].ty))))
+                        }
                         EK::Bin(op, l, r) if cmp(op) => {
                             let (a, b) = (self.eval(l, f), self.eval(r, f));
                             stop!(self);
@@ -726,7 +784,13 @@ impl<'a> Machine<'a> {
                         let mut msg = format!("expect failed: {}", crate::print::short().expr(c, 1));
                         if let Some(((a, ta), (b, tb))) = sides {
                             let (mut left, mut right) = (String::new(), String::new());
-                            if render(a, ta, &self.shapes, &mut left).is_some() && render(b, tb, &self.shapes, &mut right).is_some() {
+                            let big = |w: i64| {
+                                let t = self.rt(crate::check::rt_id("big_to_text"), &[w]);
+                                let s = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts((t as *const u8).add(8), *(t as *const i64) as usize)).into_owned() };
+                                self.drop(t);
+                                s
+                            };
+                            if render(a, ta, &self.shapes, &big, &mut left).is_some() && render(b, tb, &self.shapes, &big, &mut right).is_some() {
                                 msg.push_str(&format!("\n  left:  {left}\n  right: {right}"));
                             }
                         }

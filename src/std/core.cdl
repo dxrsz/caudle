@@ -329,6 +329,7 @@ fn percentile(xs: list[float], p: float) -> float {
 
 // The middle number (the average of the two middle ones when there are an even number); faults on an empty list.
 fn median(xs: list[float]) -> float {
+  if len(xs) == 0 { fault("median: the list is empty") }
   return percentile(xs, 50.0)
 }
 
@@ -385,8 +386,9 @@ fn ok_or[T](r: result[T], default: T) -> T {
 // `x` rounded to `places` decimals (half away from zero); `x` itself when it is too large to have any.
 fn round_to(x: float, places: int) -> float {
   let scale = pow(10.0, float(places))
+  if scale == 0.0 { return 0.0 }
   let y = x * scale
-  if abs(y) > 4000000000000000.0 { return x }
+  if !(abs(y) <= 4000000000000000.0) { return x }
   return float(round(y)) / scale
 }
 

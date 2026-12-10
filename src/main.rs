@@ -478,8 +478,14 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
             let called = read_all(seen[0]);
             let mut status = 0i32;
             waitpid(pid, &mut status, 0);
-            let pass = status == 0;
+            // (One that ended by itself said which definitions it ran; one
+            // that called `exit` did not reach its end.)
+            let quit = status == 0 && called.is_empty();
+            let pass = status == 0 && !quit;
             let mut msg = printed.trim_end().to_string();
+            if quit {
+                msg = format!("{msg}\nthe test called `exit` before its end, so what follows was not checked").trim().to_string();
+            }
             if status & 0x7f == 14 {
                 if budget.is_some() {
                     // Out of time for now, not failed: left pending, and
@@ -1313,6 +1319,16 @@ fn bundle_command(db: &mut Db, rest: &[String]) -> R<()> {
 
 fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
     let has = |flag: &str| rest.iter().any(|a| a == flag);
+    // The library is not the program's to change (its tests may be removed).
+    if matches!(cmd, "rm" | "mv" | "add-param" | "rm-param" | "add-field" | "replace") {
+        let lib = |a: &String| {
+            let name = a.trim_start_matches("::").trim_end_matches("::");
+            (name == "std" || name.starts_with("std::")) && !matches!(db.names.get(name).map(|id| &db.defs[id].item.kind), Some(ItemKind::Test(_)))
+        };
+        if rest.iter().any(lib) {
+            return Err(caudle::stdlib::RESERVED.into());
+        }
+    }
     match cmd {
         "put" => {
             let text = PUT_TEXT.get().cloned().ok_or("no input")?;
@@ -1599,7 +1615,14 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                     (_, true) => print::stored(),
                     _ => print::short(),
                 };
-                texts.push(print::Pr { user: &user, ..base }.item(&item));
+                // A full name that would be read, from this scope, as a
+                // nearer definition is written from the top: `::name`.
+                let full = |n: &str| match db.lookup(&scope, n) {
+                    Some(found) if found != n && db.names.contains_key(n) => format!("::{n}"),
+                    _ => n.to_string(),
+                };
+                let namer: &dyn Fn(&str) -> String = if stored && cmd == "show" { &full } else { base.namer };
+                texts.push(print::Pr { user: &user, namer, ..base }.item(&item));
             }
             print!("{}", texts.join("\n"));
         }

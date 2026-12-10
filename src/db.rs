@@ -434,6 +434,9 @@ impl Db {
         if items.is_empty() {
             return Err("no definitions found in the input".into());
         }
+        if !crate::stdlib::INSTALLING.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("CAUDLE_STD_DEV").is_none() && items.iter().any(|i| i.name.starts_with("std::") && !matches!(i.kind, ItemKind::Test(_))) {
+            return Err(crate::stdlib::RESERVED.into());
+        }
         // Names as written are relative to the definition's scope. From here
         // on every name is the full path, which is what the checker, the
         // stored form and every other command work with. This comes first:
@@ -888,7 +891,8 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
     match &mut e.kind {
         EK::Local(n, _) => {
             // A function used as a value is written as a bare name.
-            if let (true, Some(to)) = (values, map(n)) {
+            // (Not `none`, which as a value is the option that holds nothing.)
+            if let (true, Some(to), false) = (values, map(n), n == "none") {
                 *n = to;
             }
         }

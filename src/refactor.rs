@@ -289,6 +289,23 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
                 todo.push(g.clone());
                 Supply::Param
             };
+            // What is passed is named in the function's own scope; a
+            // parameter of a `|...|` with that name would be passed instead.
+            let passed = match &how {
+                Supply::Param => Some(param.name.clone()),
+                Supply::Field(p, _) => Some(p.clone()),
+                Supply::Default => None,
+            };
+            let mut inner: Vec<String> = Vec::new();
+            let mut probe = f.body.clone();
+            each_expr(&mut probe, &mut |e| {
+                if let EK::Lambda(l) = &e.kind {
+                    inner.extend(l.params.iter().map(|p| p.0.clone()));
+                }
+            });
+            if let Some(p) = passed.filter(|p| inner.contains(p)) {
+                problems.push(format!("`{g}` has a `|...|` with a parameter called `{p}`, which would be passed there instead of `{g}`'s own; rename that parameter first"));
+            }
             supply.insert(g, how);
         }
     }
@@ -518,14 +535,16 @@ pub fn rm_param(db: &mut Db, target: &str, name: &str) -> R<(String, usize)> {
             EK::Call(n, args, _) if n == target && args.len() > at => {
                 let gone = args.remove(at);
                 let mut holder = vec![Stmt { kind: SK::Expr(gone), line: 0 }];
+                // (A call may do anything; an index or a division may stop
+                // the program.)
                 let mut has_call = false;
                 each_expr(&mut holder, &mut |k| {
-                    if matches!(k.kind, EK::Call(..)) {
+                    if matches!(k.kind, EK::Call(..) | EK::Index(..) | EK::Try(_) | EK::Bin(Op::Div | Op::Mod, _, _)) {
                         has_call = true;
                     }
                 });
                 if has_call {
-                    problems.push(format!("in `{uname}`, the argument that would go is a call, which would then not happen; change that call by hand first"));
+                    problems.push(format!("in `{uname}`, the argument that would go is a call, an index or a division, which would then not happen; change it by hand first"));
                 }
                 here += 1;
             }

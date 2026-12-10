@@ -254,7 +254,8 @@ fn entry(db: &Db, unbox: bool, id: usize) -> String {
 
 impl<'a> Gen<'a> {
     fn line(&mut self, s: &str) {
-        for _ in 0..self.ind {
+        // (A long `else if` chain nests as deep as it is long.)
+        for _ in 0..self.ind.min(24) {
             self.out.push_str("  ");
         }
         self.out.push_str(s);

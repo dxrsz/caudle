@@ -1,0 +1,31 @@
+fn same[T](a: T, b: T) -> bool {
+  return a == b
+}
+
+fn kind(c: int) -> text {
+  return match c {
+    'a', 'e' { "vowel" }
+    ' ' { "space" }
+    else { "other" }
+  }
+}
+
+fn pick(c: bool) -> option[int] {
+  let p = if c { none } else { some(1) }
+  return p
+}
+
+fn main() {
+  print(same(none, some(3)))
+  print(same(some(3), none))
+  let xs = [none, some(1), none]
+  print(count(xs, |x| is_none(x)))
+  print(is_none(pick(true)) && is_some(pick(false)))
+  let rs = [err("no"), ok(2)]
+  print(count(rs, |r| is_ok(r)))
+  print(contains([some("a")], none))
+  print(kind('a') + " " + kind(' ') + " " + kind('z'))
+  print(value_or(none, 5))
+  let e = if len(xs) > 9 { [] } else { [1, 2] }
+  print(len(e))
+}

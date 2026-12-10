@@ -140,6 +140,9 @@ check fixes3 /dev/null "$W/want" "recursion from a function written in place, ar
 load apply
 { cat tests/apply.out; echo "exit 0"; } > "$W/want"
 check apply /dev/null "$W/want" "calling what a field, an item or a call gives"
+load infer
+{ cat tests/infer.out; echo "exit 0"; } > "$W/want"
+check infer /dev/null "$W/want" "none, [] and err typed by what comes after; character arms"
 
 load leave
 { cat tests/leave.out; echo "exit 0"; } > "$W/want"
@@ -152,7 +155,7 @@ unset CAUDLE_RC_CHECK
 
 # The library's modules, each with the tests its author wrote for it.
 for m in core fmt date random json csv; do
-  out=$("$T" --db "$W/lib_$m.db" put "tests/std/$m.cdl" 2>&1)
+  out=$(CAUDLE_STD_DEV=1 "$T" --db "$W/lib_$m.db" put "tests/std/$m.cdl" 2>&1)
   echo "$out" | grep -q '^tests: .* pass$' && ! echo "$out" | grep -q 'FAIL\|^error' && echo "ok   std::$m passes its tests" || { echo "FAIL std::$m"; echo "$out" | grep 'FAIL\|^error' | head -3; fail=1; }
 done
 
@@ -584,5 +587,27 @@ for big in quiver depot; do
   out=$("$T" --db "$W/big_$big.db" put "eval/$big/built/$big.cdl" 2>&1)
   echo "$out" | grep -q '^checked ' && ! echo "$out" | grep -q 'FAIL\|^error\|^syntax'; reg $? "the $big program loads and passes its tests"
 done
+
+# Round four.
+r4() { rm -rf "$W/r4.db"; printf '%b' "$1" | "$T" --db "$W/r4.db" put 2>&1; }
+r4 'fn helper(x: int) -> int { return x + 1 }\nfn s::helper(x: int) -> int { return x * 100 }\nfn s::f(x: int) -> int { return ::helper(x) }\nfn main() { print(s::f(1)) }\n' > /dev/null
+"$T" --db "$W/r4.db" show s::f --stored | "$T" --db "$W/r4.db" put > /dev/null; [ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 2 ]; reg $? "the stored form keeps a name written from the top"
+r4 'fn none() -> int { return 1 }\nfn main() { print(value_or(find_first([1], |x| x > 0), 0) + none()) }\n' > /dev/null
+"$T" --db "$W/r4.db" check 2>&1 | grep -q '^ok: all' && [ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 2 ]; reg $? "a function called none does not change what none means as a value"
+r4 'fn f(x: int) -> option[int] {\n  if x > 100 { return none }\n  return some(x)\n}\nfn s::none() -> int { return 7 }\nfn main() { print(value_or(f(1), -9)) }\n' > /dev/null
+"$T" --db "$W/r4.db" mv f s:: > /dev/null && "$T" --db "$W/r4.db" show s::f | "$T" --db "$W/r4.db" put | grep -q '^checked'; reg $? "a moved definition that uses none reads back"
+r4 'struct Cfg { tag: text, n: int }\nfn helper(x: int) -> int { return x + 1 }\nfn user2(c: Cfg, d: Cfg) -> int {\n  let g = |c: Cfg| helper(c.n)\n  return g(d)\n}\nfn main() { print(user2(Cfg { tag: "a", n: 1 }, Cfg { tag: "b", n: 5 })) }\n' > /dev/null
+"$T" --db "$W/r4.db" add-param 'tag: text' helper --from Cfg.tag 2>&1 | grep -q 'would be passed there instead'; reg $? "add-param refuses where an in-place function's parameter would be passed"
+r4 'fn g(a: int, b: int) -> int { return a }\nfn main() {\n  let z = 0\n  print(g(1, 5 / z))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" rm-param g b 2>&1 | grep -q 'would then not happen'; reg $? "rm-param refuses to drop an argument that could stop the program"
+r4 'fn std::first(xs: list[int]) -> int { return 1 }\n' | grep -q 'cannot be changed'; reg $? "put refuses a definition in std"
+r4 'fn dbl(x: int) -> int { return x * 2 }\nfn main() { print(dbl(1)) }\n' > /dev/null
+"$T" --db "$W/r4.db" mv dbl std::dbl 2>&1 | grep -q 'cannot be changed' && "$T" --db "$W/r4.db" rm std::first 2>&1 | grep -q 'cannot be changed'; reg $? "mv and rm refuse to change std"
+r4 'fn nada() { }\nfn main() {\n  let ys = map([1], |x| nada())\n  print(len(ys))\n}\n' | grep -q 'gives nothing'; reg $? "a type parameter cannot be nothing"
+out=$(r4 'test a { expect "b" < "a" }\ntest b { expect [big(10) * big(10)] == [big(99)] }\ntest c { expect [1] != [1] }\ntest d { expect (chr(200) + "x", 0.0 / 0.0) == ("", 1.0) }\ntest e { expect repeat(7, 1000) == [] }\ntest f { exit(0)\n expect false }\nfn main() { }\n')
+echo "$out" | grep -q 'left:  "b"' && echo "$out" | grep -q 'left:  \[100\]' && echo "$out" | grep -q 'right: \[1\]' && printf '%s\n' "$out" | grep -q 'xc8x", nan)' && [ "$(echo "$out" | grep -o '\.\.\.' | wc -l)" -le 2 ] && echo "$out" | grep -q 'FAIL f: the test called `exit`'; reg $? "a failed expect shows texts in order, bigs, bytes, nan, one cut; exit fails a test"
+r4 'fn main() {\n  print(round_to(1.0, -400))\n  print(round_to(0.0 / 0.0, 2))\n}\n' > /dev/null; [ "$("$T" --db "$W/r4.db" run --interp --no-warm | tr '\n' ' ')" = "0.0 nan " ]; reg $? "round_to at the edges"
+python3 -c "print('fn f(x: int) -> int {\n  var r = 0\n  match x {' + ' '.join('%d { r = %d }' % (i, 2*i) for i in range(3000)) + ' else { r = -1 } }\n  return r\n}\nfn main() { print(f(2999)) }')" > "$W/deep.cdl"
+rm -rf "$W/r4.db"; "$T" --db "$W/r4.db" put "$W/deep.cdl" > /dev/null && "$T" --db "$W/r4.db" warm > /dev/null && [ "$(ls -l "$W"/r4.db/c/*.c 2>/dev/null | awk '{s+=$5} END {print (s < 20000000) ? "small" : "big"}')" != big ] && [ "$("$T" --db "$W/r4.db" run)" = 5998 ]; reg $? "a 3000-arm match compiles to C of a sensible size"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

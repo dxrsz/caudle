@@ -382,6 +382,19 @@ fn retag(e: &mut Expr, at: &[usize]) {
     }
 }
 
+/// Whether an expression has no type of its own and takes one from where
+/// it is used: an empty `[]` or `{}`, `none`, `err(...)`.
+fn untyped(a: &Expr) -> bool {
+    match &a.kind {
+        EK::ListLit(x) => x.is_empty(),
+        EK::MapLit(x) => x.is_empty(),
+        EK::Local(n, _) => n == "none",
+        EK::Variant(en, v, _, _) => en == "option" && v == "None",
+        EK::Call(n, _, _) => matches!(n.as_str(), "err" | "@err"),
+        _ => false,
+    }
+}
+
 /// The names an expression uses, in the order met, each once: variables
 /// read and functions called. (For an expression not yet checked.)
 fn free_names(e: &Expr, out: &mut Vec<String>) {
@@ -2168,7 +2181,8 @@ impl<'a> Ck<'a> {
         }
         // A name that is not a local but is a function is that function as a value.
         if let EK::Local(name, _) | EK::FnRef(name, _) = &x.kind {
-            if self.lookup(name).is_none() {
+            // (`none`, as a value, is the option that holds nothing.)
+            if self.lookup(name).is_none() && name != "none" {
                 if let Some((id, params, ret)) = self.env.fns.get(name) {
                     if self.env.generic.contains_key(name) {
                         return e(x.line, format!("`{name}` has type parameters, and a function used as a value cannot have them: wrap it where it is used, `|x| {name}(x)`"));
@@ -2215,7 +2229,7 @@ impl<'a> Ck<'a> {
                 self.expr(&mut args[0], inner.as_ref())?;
                 let t = inner.unwrap_or_else(|| args[0].ty.clone());
                 if args[0].ty != t || t == Ty::Unit {
-                    return e(line, format!("this `some` must hold {t}, found {}", args[0].ty));
+                    return e(line, format!("this `some` must hold {}, found {}", if t == Ty::Unit { "a value".to_string() } else { t.to_string() }, if args[0].ty == Ty::Unit { "nothing (a call that returns no value)".to_string() } else { args[0].ty.to_string() }));
                 }
                 let EK::Call(_, args, _) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
                 x.kind = EK::Variant("option".into(), "Some".into(), args, 0);
@@ -2225,10 +2239,9 @@ impl<'a> Ck<'a> {
         }
         // `none` is the option with nothing in it; which option comes from
         // where it is used.
-        // (A variable called `none` hides it; so does a function or context
-        // of that name, except where an option is wanted.)
-        let other = self.env.fns.contains_key("none") || self.env.contexts.contains_key("none");
-        if matches!(&x.kind, EK::Local(n, _) if n == "none") && self.lookup("none").is_none() && (matches!(want, Some(Ty::Opt(_))) || !other) {
+        // (A variable called `none` hides it; a function of that name can
+        // be called, but as a value `none` is the option.)
+        if matches!(&x.kind, EK::Local(n, _) if n == "none") && self.lookup("none").is_none() {
             let Some(Ty::Opt(t)) = want else {
                 return e(line, "cannot tell which option type this `none` is; use it where one is expected (a `return`, an argument, beside `==`), or write `let x: option[int] = none`".into());
             };
@@ -2449,7 +2462,7 @@ impl<'a> Ck<'a> {
                 };
                 // An empty `[]` or `{}` among the items takes its type from
                 // the first item that has one, wherever that is.
-                let bare = |it: &Expr| matches!(&it.kind, EK::ListLit(v) if v.is_empty()) || matches!(&it.kind, EK::MapLit(v) if v.is_empty());
+                let bare = |it: &Expr| untyped(it);
                 let mut done = usize::MAX;
                 if elem.is_none() && items.first().map_or(false, |it| bare(it)) {
                     if let Some(k) = items.iter().position(|it| !bare(it)) {
@@ -2528,6 +2541,15 @@ impl<'a> Ck<'a> {
             }
             EK::IfElse(c, a, b) => {
                 self.want(c, &Ty::Bool, "an `if` condition")?;
+                // (A first branch that is `none`, `[]` or `err(...)` takes
+                // its type from the second.)
+                if want.is_none() && untyped(a) && !untyped(b) && !diverges(b) {
+                    self.expr(b, None)?;
+                    let t = b.ty.clone();
+                    self.want(a, &t, "the first branch")?;
+                    x.ty = t;
+                    return Ok(());
+                }
                 self.expr(a, want)?;
                 // A branch that leaves (`return`, `fault`) has no value, and
                 // the other says what the `if` is.
@@ -2698,7 +2720,7 @@ impl<'a> Ck<'a> {
             let mut chosen: Vec<Option<Ty>> = vec![None; names.map_or(0, |n| n.len())];
             // An empty `[]` or `{}` says nothing about its type, so it waits
             // until the other arguments have had their say.
-            let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty());
+            let empty = |a: &Expr| untyped(a);
             // A function written in place takes its parameters' types from
             // the other arguments, so it waits for them too.
             let turn = |a: &Expr| match &a.kind {
@@ -2735,6 +2757,9 @@ impl<'a> Ck<'a> {
             }
             if let Some(i) = chosen.iter().position(|c| c.is_none()) {
                 return e(line, format!("nothing given to `{name}` says what `{}` is; it must appear in a parameter's type", names.unwrap()[i]));
+            }
+            if let Some(i) = chosen.iter().position(|c| matches!(c, Some(Ty::Unit))) {
+                return e(line, format!("`{name}` needs a value for `{}`, and what it is given here gives nothing (a function that returns no value)", names.unwrap()[i]));
             }
             let ret = &subst(ret, &chosen);
             if let Some(muts) = env.muts.get(name.as_str()) {
@@ -2816,6 +2841,7 @@ impl<'a> Ck<'a> {
             // What the first argument says about this one, so `[]` and `{}` can be typed.
             let elem = match (name.as_str(), i, args.first().map(|a| &a.ty)) {
                 ("push", 1, Some(Ty::List(t))) | ("insert", 2, Some(Ty::List(t))) => Some(t.as_ref().clone()),
+                ("contains" | "index_of" | "repeat" | "list_contains" | "list_index_of", 1, Some(Ty::List(t))) if untyped(&args[i]) => Some(t.as_ref().clone()),
                 ("has" | "map_has" | "get" | "map_get_or" | "remove" | "map_remove" | "map_get" | "map_set", 1, Some(Ty::Map(k, _))) => {
                     Some(k.as_ref().clone())
                 }

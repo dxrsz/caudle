@@ -1004,7 +1004,7 @@ impl Parser {
     /// Whether an arm of a `match` starts here with a number or text (and
     /// so the `match` compares values, and is not on an enum).
     fn at_literal(&self) -> bool {
-        matches!(self.peek(), Tok::Int(_) | Tok::Float(_) | Tok::Str(_)) || self.is_sym("-") || self.is_kw("true") || self.is_kw("false")
+        matches!(self.peek(), Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Char(_)) || self.is_sym("-") || self.is_kw("true") || self.is_kw("false")
     }
 
     /// The arms of a `match` on numbers or text: `1, 2 { ... }`,
