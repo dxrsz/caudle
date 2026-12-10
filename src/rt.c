@@ -221,6 +221,7 @@ static int tr_mem_ready, tr_check_asked;
 static void tr_mem_report(void) {
   /* A program stopped by a fault frees nothing on its way out. */
   if (tr_dying_of_fault) return;
+  fflush(stdout); /* (after what the program printed, when both go to one place) */
   fprintf(stderr, "[rc] %zu blocks made, %zu never freed\n", tr_made, tr_made - tr_freed - tr_forevers);
 }
 
@@ -228,6 +229,7 @@ static void tr_mem_report(void) {
  * changed was also held somewhere else. */
 static size_t tr_copies, tr_copied;
 static void tr_copy_report(void) {
+  fflush(stdout);
   fprintf(stderr, "[copies] %zu values were copied before a change because something else held them too: %zu items in all (%.1f MB)\n",
           tr_copies, tr_copied, (double)tr_copied * 8 / 1e6);
 }
