@@ -13,6 +13,11 @@ rather than for a person to organise in files.
 - **Three renderings.** The model writes a short form. The database stores an
   explicit form (every binding typed, every built-in operation named). A
   person reads a Python-like view with those details removed.
+- **Every value is its own.** A list, map or struct given another name,
+  passed or stored is a separate value; nothing changes behind a name. A
+  function changes its caller's value only through a parameter it declares
+  `mut`. So what a call can change is read off its signature, memory needs
+  no collector, and no value can refer to itself.
 - **Interpreted and compiled, mixed per definition.** After an edit, `tern run`
   runs the edited definition in an interpreter and everything else as native
   code. A background step then compiles the edit. `tern build` makes an
@@ -540,8 +545,15 @@ There is no collector, and nothing pauses.
 - `TERN_RC_STATS=1` reports at exit how many blocks were made and how many
   were never freed. `TERN_RC_CHECK=1` never reuses a freed block and stops
   the program if one is touched again; the tests run every mode under it.
-- Values that refer to each other in a ring are never freed. Nothing in the
-  tests or the two large programs builds one.
+- Counting frees everything, because values are their own (see SPEC.md,
+  "Values, and changing them"): a value cannot come to hold itself, so there
+  is no ring of references for counting to miss.
+- Sharing is what makes a copy cheap. Another name for a list is the same
+  block with its count raised; the block is copied when it is changed while
+  the count is above one, and changed where it is otherwise. Compiled code
+  and the interpreter reach what they change through the address of the
+  word that holds it, making each block on the way their own first. A `mut`
+  parameter is such an address.
 
 Compiled code allocates as little as it can around that:
 
@@ -569,9 +581,12 @@ wrote for the same tickets, built with `cargo build --release`):
 - Recursion depth differs between ways of running. Each reports running out
   of stack as a fault, but a program that just fits in one may not in another,
   and interpreted code in a browser stops at 1,000 calls.
-- Memory is counted, not collected (see "Memory" above), so values that
-  refer to each other in a ring are never freed. A struct has at most 64
-  fields, since each block's record of its references is one word.
+- A struct has at most 64 fields, since each block's record of its
+  references is one word.
+- Changing a value that something else still shares copies it, one level.
+  Taking a large list out of a struct into a `var`, changing it and putting
+  it back therefore copies the list; changing it by its path
+  (`push(book.pages, p)`) does not.
 - `rust type` values are never freed, nor is any Tern value handed to Rust as
   `tern::Any`.
 - There are no closures, user generics or concurrency. `match` is a

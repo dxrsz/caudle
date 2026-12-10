@@ -578,10 +578,14 @@ impl Db {
         let notes: Vec<(String, String)> = std::mem::take(&mut *crate::check::NOTES.lock().unwrap());
         for (id, _) in &submitted {
             let name = &self.defs[id].item.name;
+            // A definition is checked as submitted and again as stored, and
+            // the two count lines differently: one remark, the first.
+            let mut said: Vec<String> = Vec::new();
             for (_, note) in notes.iter().filter(|(n, _)| n == name) {
-                let line = format!("note: in `{name}`, {note}");
-                if !report.contains(&line) {
-                    report.push(line);
+                let same: String = note.chars().filter(|c| !c.is_ascii_digit()).collect();
+                if !said.contains(&same) {
+                    said.push(same);
+                    report.push(format!("note: in `{name}`, {note}"));
                 }
             }
         }
