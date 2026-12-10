@@ -1046,6 +1046,11 @@ why, and two of the causes were the compiler's, not the program's:
   writes of numbers to fields of the same thing now share one check:
   n-body 0.55 s to 0.41 s.
 
+- Making and freeing a small record now takes from and returns to its
+  free list in line, without a call: the first version of the ray tracer
+  0.59 s to 0.51 s, for an executable about 15 to 30% larger and a build
+  about 20% slower (the round-six SQL engine: 3.0 s to 3.6 s).
+
 After these, measured here: ray tracer 0.53 s, n-body 0.41 s, against C at
 0.22 s for both (the agent's figure), so about 2.4 and 1.9 times C. What
 remains is allocation of small structs (a three-float vector is a heap

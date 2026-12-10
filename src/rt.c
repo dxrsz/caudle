@@ -245,7 +245,18 @@ HOT int64_t tr_drop(int64_t w) {
     tr_head *h = TR_H(w);
     if (h->rc != TR_FOREVER) {
       if (tr_check && h->kind == TR_DEAD) tr_misused();
-      if (--h->rc == 0) tr_dead(w);
+      if (--h->rc == 0) {
+#ifndef __wasm__
+        /* (A small record that refers to nothing goes straight back on its list.) */
+        if (h->kind == TR_REC && h->mask == 0 && h->words <= 16 && !tr_check) {
+          size_t c = tr_class((size_t)h->words * 8);
+          tr_freed++;
+          *(void **)h = tr_spare[c];
+          tr_spare[c] = h;
+        } else
+#endif
+          tr_dead(w);
+      }
     }
   }
   return 0;
@@ -274,7 +285,22 @@ API int64_t tr_alloc(int64_t words, int64_t mask) {
 }
 
 /* The same for a block whose every word is about to be written. */
-API int64_t tr_alloc_raw(int64_t words, int64_t mask) {
+HOT int64_t tr_alloc_raw(int64_t words, int64_t mask) {
+#ifndef __wasm__
+  /* (Usually there is a freed block of the size to take.) */
+  size_t c = tr_class((size_t)words * 8);
+  if (c < TR_CLASSES && tr_spare[c]) {
+    tr_head *h = tr_spare[c];
+    tr_spare[c] = *(void **)h;
+    h->rc = 1;
+    h->kind = TR_REC;
+    h->refs = 0;
+    h->words = (uint16_t)words;
+    h->mask = (uint64_t)mask;
+    tr_made++;
+    return (int64_t)((char *)h + TR_HEAD);
+  }
+#endif
   void *p = tr_new((size_t)words * 8, TR_REC, 0);
   tr_head *h = TR_H(p);
   h->words = (uint16_t)words;
