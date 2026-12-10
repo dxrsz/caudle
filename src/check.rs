@@ -199,10 +199,11 @@ pub const RT: &[(&str, usize)] = &[
     ("apply4", 5),
     ("apply5", 6),
     ("apply6", 7),
+    ("text_append", 2),
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 23;
+pub const HIDDEN: usize = 24;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -397,7 +398,7 @@ fn untyped(a: &Expr) -> bool {
 
 /// The names an expression uses, in the order met, each once: variables
 /// read and functions called. (For an expression not yet checked.)
-fn free_names(e: &Expr, out: &mut Vec<String>) {
+pub fn free_names(e: &Expr, out: &mut Vec<String>) {
     let add = |n: &String, out: &mut Vec<String>| {
         if !out.contains(n) {
             out.push(n.clone());
@@ -1718,7 +1719,8 @@ impl<'a> Ck<'a> {
             SK::Comment(_) => {}
             SK::Expect(c) => {
                 if !self.in_test {
-                    return e(line, "`expect` belongs in a test (`test name { ... }`); in a function, use `if` and `fault`".into());
+                    let named = if self.env.fns.keys().any(|n| crate::syntax::leaf(n) == "expect") { ". (A line that starts with `expect` is that statement, not a call of a function called `expect`: give the function another name, or write `let _ = expect(...)`)" } else { "" };
+                    return e(line, format!("`expect` belongs in a test (`test name {{ ... }}`); in a function, use `if` and `fault`{named}"));
                 }
                 self.want(c, &Ty::Bool, "what `expect` checks")?;
             }
@@ -2999,6 +3001,9 @@ impl<'a> Ck<'a> {
             ("slice", [List(t), Int, Int]) => ("slice", List(t.clone())),
             _ => {
                 let got: Vec<String> = tys.iter().map(|t| t.to_string()).collect();
+                // (The stored form names the built-in by what it was given;
+                // the message uses the name as written.)
+                let name = crate::print::short_name(name).unwrap_or(name);
                 return e(line, format!("`{name}` does not accept ({}); it is {}", got.join(", "), usage(name)));
             }
         };

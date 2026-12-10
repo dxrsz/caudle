@@ -81,7 +81,13 @@ fn main() {
 - A definition may have the same name as a built-in function and then takes
   its place in calls. Write `@name(...)` to call the built-in regardless. This
   includes the stored names listed at the end, such as `sort_ints`; `caudle ls`
-  marks every definition that does this.
+  marks every definition that does this. Two exceptions: `none` as a value
+  is always the option that holds nothing (a function called `none` can
+  still be called, `none()`), and a line that starts with `expect` is the
+  statement, so a function should not be called `expect`.
+- The scope `std` belongs to the library: `put`, `mv`, `rm` and the other
+  commands refuse to change it. To replace a library function, define one
+  of the same name in your own scope.
 - Comments are kept: the block above a definition, and comments inside a
   body. A comment at the end of a line of code is moved to the line above
   it. (Comments inside a struct, an enum, a `match` between its arms, or a
@@ -561,6 +567,9 @@ let age = value_or(u.age, 0)
 - `some(v)` holds `v`; `none` holds nothing. Which option a `none` is comes
   from where it is used: a `return`, an argument, a field, the other side of
   `==`, or a written type (`var best: option[User] = none`).
+  Beside another value of known type it takes that type whichever comes
+  first: `[none, some(1)]`, `if c { none } else { some(1) }`,
+  `same(none, some(3))`. The same holds for `[]`, `{}` and `err(...)`.
 - A variable may be called `none`; where it is in scope, the name means
   the variable.
 - `match` on an option has the arms `some(value)` and `none` (printed
@@ -780,8 +789,10 @@ match op {
 let label = match code { 200 { "ok" } 404 { "missing" } else { "other" } }
 ```
 
-As a value it needs an `else`. The subject is compared once per arm, so it
-is a variable or a field, not a call. It is another way to write the `if`
+As a value it needs an `else`. An arm may be a character, `'a'`, which is
+its number. The subject is compared once per arm, so it may be any
+expression that holds no call (`x`, `p.kind`, `xs[0]`, `x % 3`); for a call,
+name its result first: `let n = len(xs)`. It is another way to write the `if`
 chain, and that chain is what is stored and what `caudle show` prints:
 `if op == "inc" { ... } else if op == "dec" { ... } ...`.
 

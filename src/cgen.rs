@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-24";
+pub const VERSION: &str = "cgen-25";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1197,6 +1197,20 @@ impl<'a> Gen<'a> {
                 self.init(*slot, &v);
             }
             SK::Assign(target, value) => match &target.kind {
+                // `s = s + more` on a text adds to it where it is, when
+                // nothing else holds it. (`more` may not name `s`: it is
+                // worked out first here.)
+                EK::Local(name, slot)
+                    if matches!(&value.kind, EK::Call(n, args, _) if n == "@text_concat" && args.len() == 2
+                        && matches!(&args[0].kind, EK::Local(_, s) if s == slot)
+                        && { let mut used = Vec::new(); crate::check::free_names(&args[1], &mut used); !used.contains(name) }) =>
+                {
+                    let EK::Call(_, args, _) = &value.kind else { unreachable!() };
+                    let more = self.word(&args[1]);
+                    let at = if self.mutp[*slot] { format!("*(int64_t *)v{slot}") } else { format!("v{slot}") };
+                    self.line(&format!("{at} = tr_text_append({at}, {});", more.c));
+                    self.done(&more);
+                }
                 EK::Local(_, slot) => {
                     let v = self.val(value);
                     let v = self.own(v, &value.ty, self.slots[*slot]);

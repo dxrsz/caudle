@@ -140,6 +140,9 @@ check fixes3 /dev/null "$W/want" "recursion from a function written in place, ar
 load apply
 { cat tests/apply.out; echo "exit 0"; } > "$W/want"
 check apply /dev/null "$W/want" "calling what a field, an item or a call gives"
+load append
+{ cat tests/append.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check append /dev/null "$W/want" "adding to a text in place leaves other holders alone"
 load infer
 { cat tests/infer.out; echo "exit 0"; } > "$W/want"
 check infer /dev/null "$W/want" "none, [] and err typed by what comes after; character arms"
@@ -609,5 +612,11 @@ echo "$out" | grep -q 'left:  "b"' && echo "$out" | grep -q 'left:  \[100\]' && 
 r4 'fn main() {\n  print(round_to(1.0, -400))\n  print(round_to(0.0 / 0.0, 2))\n}\n' > /dev/null; [ "$("$T" --db "$W/r4.db" run --interp --no-warm | tr '\n' ' ')" = "0.0 nan " ]; reg $? "round_to at the edges"
 python3 -c "print('fn f(x: int) -> int {\n  var r = 0\n  match x {' + ' '.join('%d { r = %d }' % (i, 2*i) for i in range(3000)) + ' else { r = -1 } }\n  return r\n}\nfn main() { print(f(2999)) }')" > "$W/deep.cdl"
 rm -rf "$W/r4.db"; "$T" --db "$W/r4.db" put "$W/deep.cdl" > /dev/null && "$T" --db "$W/r4.db" warm > /dev/null && [ "$(ls -l "$W"/r4.db/c/*.c 2>/dev/null | awk '{s+=$5} END {print (s < 20000000) ? "small" : "big"}')" != big ] && [ "$("$T" --db "$W/r4.db" run)" = 5998 ]; reg $? "a 3000-arm match compiles to C of a sensible size"
+
+r4 'scope old\nfn twice(n: int) -> int { return n * 2 }\nscope\nfn main() { print(old::twice(4)) }\n' > /dev/null
+"$T" --db "$W/r4.db" mv old:: new:: --dry-run | grep -q '`old::twice` would become `new::twice`' && "$T" --db "$W/r4.db" mv old::twice :: --dry-run | grep -q 'would become `twice`' && "$T" --db "$W/r4.db" mv old::twice :: | grep -q 'into the top level: twice'; reg $? "mv --dry-run for scopes says the new names"
+r4 'fn expect(n: int) -> result { return ok() }\nfn check() -> result {\n  expect(2)?\n  return ok()\n}\nfn main() { }\n' | grep -q 'not a call of a function called `expect`'; reg $? "a function called expect: the message says why the line is refused"
+r4 'fn ready() -> bool { return true }\nfn main() { print(ready()) }\n' > /dev/null
+printf 'fn ready() -> result { return ok() }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q '`print` does not accept (result)'; reg $? "a refused built-in is named as written"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

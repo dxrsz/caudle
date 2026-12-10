@@ -1,0 +1,43 @@
+struct Box { t: text }
+
+fn add(mut s: text, n: int) {
+  for i in range(0, n) { s += "ab" }
+}
+
+fn main() {
+  var s = ""
+  for i in range(0, 200000) { s += str(i % 10) }
+  print(len(s))
+  var a = "start"
+  let keep = a
+  a += "-more"
+  print(keep)
+  print(a)
+  var long = repeat("x", 1)[0]
+  for i in range(0, 3000) { long += "y" }
+  let held = long
+  long += "z"
+  print(len(held))
+  print(len(long))
+  var d = "q"
+  for i in range(0, 12) { d = d + d }
+  print(len(d))
+  var b = Box { t: "in" }
+  var u = b.t
+  for i in range(0, 2000) { u += "!" }
+  print(len(b.t) + len(u))
+  var m = ""
+  add(m, 5000)
+  print(len(m))
+  var xs = [""]
+  var w = ""
+  for i in range(0, 2000) {
+    w += "ww"
+    if i % 500 == 0 { push(xs, w) }
+  }
+  print(len(xs[1]) + len(xs[4]) + len(w))
+  var e = "e"
+  e = e + e + "f"
+  e += e
+  print(e)
+}

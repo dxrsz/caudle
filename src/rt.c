@@ -659,6 +659,30 @@ API int64_t tr_text_concat(int64_t aw, int64_t bw) {
   return (int64_t)t;
 }
 
+/* `a = a + b` for a variable: takes over the variable's hold on `a` and
+ * gives back what it should now hold. A text nothing else holds is added
+ * to where it is, with room left for the next addition. */
+API int64_t tr_text_append(int64_t aw, int64_t bw) {
+  tr_text *a = (tr_text *)aw, *b = (tr_text *)bw;
+  tr_head *h = TR_H(a);
+  size_t need = sizeof(tr_text) + (size_t)(a->len + b->len);
+  if (h->rc == 1 && a != b && h->kind == TR_RAW && tr_class(need) >= TR_CLASSES) {
+    if (h->mask < need) {
+      size_t room = need + need / 2;
+      h = realloc(h, TR_HEAD + room);
+      if (!h) tr_die("out of memory");
+      h->mask = room;
+      a = (tr_text *)((char *)h + TR_HEAD);
+    }
+    memcpy(a->d + a->len, b->d, (size_t)b->len);
+    a->len += b->len;
+    return (int64_t)a;
+  }
+  int64_t t = tr_text_concat(aw, bw);
+  tr_drop(aw);
+  return t;
+}
+
 API int64_t tr_text_eq(int64_t aw, int64_t bw) {
   tr_text *a = (tr_text *)aw, *b = (tr_text *)bw;
   return a->len == b->len && memcmp(a->d, b->d, (size_t)a->len) == 0;

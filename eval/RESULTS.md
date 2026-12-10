@@ -803,3 +803,70 @@ What round three found, and what was done:
   (`|(k, v)| ...`) or in a nested `for`; calling what a call or a field
   gives without naming it first (`table[name](x)`); built-in functions as
   values; a map whose key type is a type parameter; default arguments.
+
+## Round four: a bytecode VM, and a hunt through the newest features
+
+Two agents again, on the build that had options, results with no value,
+`match` on numbers and text, and functions written in place.
+
+The builder wrote a dynamically typed scripting language: lexer, parser,
+compiler to 57 bytecode instructions, a VM with closures and `try`/`catch`,
+46 native functions, 94 tests. It then profiled and optimised it against
+CPython 3.9 (wall seconds, best of 7; the larger sizes are the fairer
+comparison because CPython takes about 15 ms to start and this about 3):
+
+| benchmark | first version | after optimising | CPython | at 10x size: VM / CPython |
+|---|---|---|---|---|
+| fib(27) | 0.104 | 0.074 | 0.052 | 0.61 / 0.26 |
+| loop, 3M | 0.386 | 0.149 | 0.187 | 1.26 / 1.53 |
+| sieve, 200k | 0.110 | 0.072 | 0.048 | 1.15 / 0.33 |
+| sort, 100k | 0.050 | 0.041 | 0.049 | 0.28 / 0.25 |
+| string building | 0.392 | 0.076 | 0.073 | 0.58 / 0.46 |
+| word counting | 0.211 | 0.130 | 0.114 | 1.15 / 0.83 |
+
+So an interpreter written in Caudle is about level with CPython on some
+work and 2 to 3.5 times slower on calls and list indexing. This is the
+least favourable result so far. Where the time goes in the sieve: about 40%
+reference counting on values moved around the VM's stack, 25% the dispatch
+loop, 14% bounds-checked list access, 6% allocation. Every enum value with
+fields is a counted block, so a boxed `Value.Int(n)` costs an allocation;
+the agent could not write an unboxed tagged value. That is the ceiling.
+
+The hunter ran about 640 programs every way a program can run, with
+reference-count checking on. No two ways of running disagreed, nothing
+leaked, nothing was used after being freed.
+
+What round four found, and what was done:
+
+- Nineteen bugs between the two agents. One could give a wrong result:
+  `show --stored` wrote a name without its leading `::`, and putting that
+  text back could bind the call to a nearer definition of the same name.
+  One broke a database: a function called `none` made the library fail its
+  own checks. Two refactorings could change behaviour: `add-param` passed
+  the parameter of a function written in place when it had the same name
+  as the outer one, and `rm-param` dropped an argument that would have
+  stopped the program. All four are fixed.
+- The scope `std` could be written to, and `show --all` leaves it out, so a
+  program could not be rebuilt from its own listing. `std` is now the
+  library's alone.
+- A test that called `exit(0)` passed. It now fails.
+- A failed `expect` now shows two texts compared for order, bigs, both
+  sides of `!=`, bytes that are not UTF-8, `nan`, and cuts a long value
+  once.
+- `none`, `[]` and `err(...)` take their type from a later item of a list,
+  the other branch of an `if`, or a later argument. Character literals work
+  as arms of `match`.
+- Adding to a text variable (`s += more`) copied the whole text each time.
+  It now adds in place when nothing else holds the text: 200,000 additions
+  took 0.6 s; 2,000,000 now take 0.09 s.
+- Also fixed: a type parameter could be bound to nothing; `round_to` at the
+  edges; a 20,000-arm `match` generated gigabytes of C; `mv --dry-run` for
+  scopes; three messages.
+- Not fixed: only the first unread result in a function gets a note;
+  `min`/`max` of floats with `nan` depend on order; a `match` on a subject
+  that holds a call is refused.
+- Asked for and not there: an arm of a value `match` with statements before
+  its value (asked for in three rounds now); `?` and `mut` parameters in
+  functions written in place; a type parameter that appears only in the
+  result (`fn fail[T](...) -> result[T]`); named constants; unboxed enum
+  values.

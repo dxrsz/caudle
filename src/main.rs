@@ -1483,6 +1483,49 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         }
         "find" => find(db, rest)?,
         // `caudle mv a::b:: c::` moves a scope: every definition in it.
+        "mv" if has("--dry-run") && rest.iter().filter(|a| *a != "--dry-run").last().is_some_and(|a| a.ends_with("::")) => {
+            // Into a scope, or a whole scope: say what each would be called.
+            let plain: Vec<&String> = rest.iter().filter(|a| *a != "--dry-run").collect();
+            let to = plain[plain.len() - 1].trim_end_matches("::");
+            let join = |tail: &str| if to.is_empty() { tail.to_string() } else { format!("{to}::{tail}") };
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            if plain.len() == 2 && plain[0].ends_with("::") {
+                let from = plain[0].trim_end_matches("::");
+                let prefix = format!("{from}::");
+                pairs.extend(db.names.keys().filter(|n| n.starts_with(&prefix)).map(|n| (n.clone(), join(&n[prefix.len()..]))));
+                if pairs.is_empty() {
+                    return Err(format!("no definitions in scope `{from}`"));
+                }
+            } else {
+                for n in &plain[..plain.len() - 1] {
+                    db.get(n)?;
+                    pairs.push((n.to_string(), join(syntax::leaf(n))));
+                }
+            }
+            pairs.sort();
+            for (old, new) in &pairs {
+                let taken = if db.names.contains_key(new) && !pairs.iter().any(|p| p.0 == *new) { "  (that name is taken: the move would be refused)" } else { "" };
+                println!("`{old}` would become `{new}`; {} definition(s) use it{taken}", db.dependents(old).len());
+            }
+            println!("dry run: nothing was changed");
+        }
+        "mv" if has("--dry-run") => {
+            let plain: Vec<&String> = rest.iter().filter(|a| *a != "--dry-run").collect();
+            let [old, new] = plain.as_slice() else { return Err("usage: caudle mv OLD NEW --dry-run  (one definition)".into()) };
+            let d = db.get(old)?;
+            if db.names.contains_key(new.as_str()) {
+                return Err(format!("the name `{new}` is taken"));
+            }
+            let users = db.dependents(old);
+            println!("{} `{old}` would become `{new}`; {} definition(s) use it:", d.item.kind_word(), users.len());
+            for id in users.iter().take(20) {
+                println!("  {}", db.defs[id].item.name);
+            }
+            if users.len() > 20 {
+                println!("  ... and {} more", users.len() - 20);
+            }
+            println!("dry run: nothing was changed");
+        }
         "mv" if rest.len() == 2 && rest[0].ends_with("::") => {
             let (from, to) = (rest[0].trim_end_matches("::"), rest[1].trim_end_matches("::"));
             if !rest[1].ends_with("::") {
@@ -1521,7 +1564,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                     .collect();
                 std::fs::write(db.dir.join("bundles"), text).map_err(|e| e.to_string())?;
             }
-            println!("moved scope `{from}` to `{}`: {n} definitions renamed, recompiled none", if to.is_empty() { "the top level" } else { to });
+            println!("moved scope `{from}` to {}: {n} definitions renamed, recompiled none", if to.is_empty() { "the top level".to_string() } else { format!("`{to}`") });
         }
         // `caudle mv a b c dest::` moves definitions into a scope, names kept.
         "mv" if rest.len() >= 2 && rest[rest.len() - 1].ends_with("::") && !rest[0].ends_with("::") => {
@@ -1534,24 +1577,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 .map(|n| (n.clone(), if to.is_empty() { syntax::leaf(n).to_string() } else { format!("{to}::{}", syntax::leaf(n)) }))
                 .collect();
             let n = db.mv_many(&pairs)?;
-            println!("moved {n} definition(s) into `{}`: {}", if to.is_empty() { "the top level" } else { to }, pairs.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
-        }
-        "mv" if has("--dry-run") => {
-            let plain: Vec<&String> = rest.iter().filter(|a| *a != "--dry-run").collect();
-            let [old, new] = plain.as_slice() else { return Err("usage: caudle mv OLD NEW --dry-run  (one definition)".into()) };
-            let d = db.get(old)?;
-            if db.names.contains_key(new.as_str()) {
-                return Err(format!("the name `{new}` is taken"));
-            }
-            let users = db.dependents(old);
-            println!("{} `{old}` would become `{new}`; {} definition(s) use it:", d.item.kind_word(), users.len());
-            for id in users.iter().take(20) {
-                println!("  {}", db.defs[id].item.name);
-            }
-            if users.len() > 20 {
-                println!("  ... and {} more", users.len() - 20);
-            }
-            println!("dry run: nothing was changed");
+            println!("moved {n} definition(s) into {}: {}", if to.is_empty() { "the top level".to_string() } else { format!("`{to}`") }, pairs.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
         }
         "mv" if rest.len() == 2 && rest[0] == rest[1] => return Err(format!("`{}` is already called that", rest[0])),
         "mv" => {

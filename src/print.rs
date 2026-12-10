@@ -90,7 +90,7 @@ pub fn reading() -> Pr<'static> {
     Pr { namer: &same, py: true, doc: true, sugar: true, user: &nobody }
 }
 
-fn short_name(n: &str) -> Option<&'static str> {
+pub fn short_name(n: &str) -> Option<&'static str> {
     Some(match n {
         "print_int" | "print_text" | "print_bool" => "print",
         "list_len" | "text_len" | "map_len" => "len",
