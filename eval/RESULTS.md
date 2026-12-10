@@ -877,3 +877,66 @@ What round four found, and what was done:
   that holds a call is refused.
 - Asked for and not there: `?` and `mut` parameters in functions written
   in place; named constants; unboxed enum values.
+
+## Round five: a text toolkit, and a hunt through the commands
+
+The builder wrote a regular-expression engine (parser, backtracking VM,
+search, find-all, replace with groups), a Markdown-to-HTML converter, a
+Myers diff with unified output, and a command line over them, with 45
+tests. About 1,000 random patterns were checked against Python's `re`.
+Timings against Python 3.9 on a 40 MB text, a 12 MB Markdown file and two
+40 MB files to diff (seconds, best of 2):
+
+| case | first version | after optimising | Python |
+|---|---|---|---|
+| grep, a literal word | 0.92 | 0.09 | 0.14 |
+| grep `\b\w+@\w+\.com\b` | 1.54 | 0.34 | 0.36 |
+| grep `\d{4}-\d{2}-\d{2}` | 0.96 | 0.15 | 0.33 |
+| grep `(foo\|bar)baz` | 2.28 | 0.19 | 0.25 |
+| grep `^[a-z ]+$` | 1.10 | 0.17 | 0.27 |
+| grep -o `[0-9]+` | 1.22 | 0.22 | 0.59 |
+| replace `(\w+)@(\w+)\.com` | 4.58 | 0.52 | 1.00 |
+| Markdown (against a Python port) | 0.16 | 0.17 | 1.32 |
+| diff (against difflib) | 0.45 | 0.23 | 3.21 |
+
+The first version of the regex engine lost every case to Python's C engine
+by 2 to 7 times. It wins them after the agent added prefilters and a
+single-instruction greedy loop: algorithmic work, not a faster language.
+The agent's build did not yet inline the runtime's hot functions, which it
+named as half of the remaining regex time. Markdown and diff were ahead
+from the start, but those compare against Python code, not C.
+
+The hunter ran about 850 programs, 220 of them through random sequences of
+`mv`, `add-param`, `add-field` and `replace`, checking output and
+read-back after each.
+
+What round five found, and what was done:
+
+- Twelve bugs between the two agents. The serious one gave wrong results:
+  inside a scope, a variable anywhere in a function with the same name as
+  a definition sent every other use of that name in the function to the
+  top-level definition instead of the nearest. Names now follow where the
+  variable is actually in scope.
+- `add-param` accepted a parameter name that hid a built-in the function
+  calls, changing what the program printed. `rm ::` deleted the library.
+  Both are refused.
+- `none` and `[]` were typed by a neighbour only at the top level and only
+  on the right of `==`. They now are one level down (`[[none], [some(1)]]`),
+  in map literals, and on either side.
+- Adding to a text was still quadratic in the interpreter, and in compiled
+  code for `s = s + a + b`. Both add in place now: a million additions in
+  the interpreter went from about 9 s to 0.24 s.
+- `exit` made the leak report count everything still live. A failed
+  `expect` wrote escapes and floats that are not valid in a program. A test
+  calling `exit(3)` "stopped without saying why". `rm-param` counted an
+  in-place function's own parameter as a use. `mv` refused the names
+  `map`, `list` and `text`. All fixed.
+- Added because of round five: one arm for several variants
+  (`Add(a, _), Sub(a, _) { ... }`).
+- Held up with nothing found: adding to text with every kind of other
+  holder; `mv` in all its forms; `add-field`; `replace`; `match` on values
+  with 600 arms; contexts; which tests rerun; every way of running.
+- Asked for and not there: named constants (asked for twice); `?` on an
+  option; `break` in an arm of a value `match`; `rm-field`; `add-param`
+  stopping partway up a chain of callers or crossing a function used as a
+  value; where a fault happened, in a built executable.

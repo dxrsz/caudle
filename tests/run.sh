@@ -153,6 +153,10 @@ CAUDLE_RC_CHECK=1 check retparam /dev/null "$W/want" "a type parameter settled b
 load rangeloop
 { cat tests/rangeloop.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check rangeloop /dev/null "$W/want" "a loop over range counts without making a list"
+load arms
+{ cat tests/arms.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check arms /dev/null "$W/want" "one arm for several variants"
+"$T" --db "$W/arms.db" show kind | grep -q 'Add(_, _), Sub(_, _) {' && echo "ok   arms with the same body are shown as one" || { echo "FAIL arms shown as one"; fail=1; }
 load infer
 { cat tests/infer.out; echo "exit 0"; } > "$W/want"
 check infer /dev/null "$W/want" "none, [] and err typed by what comes after; character arms"

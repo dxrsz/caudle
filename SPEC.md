@@ -749,6 +749,9 @@ let e = Shape.Empty
   names no field (`Leaf(_)`, a variant without fields, or `else`) may
   replace the whole value; an arm that needs a field's value to build the
   replacement belongs in an ordinary `match`, whose names are copies.
+- One arm may serve several variants: `Add(a, _), Sub(a, _) { ... }` or
+  `Nop, Halt { ... }`. The body must make sense for each. It is stored as
+  an arm per variant, and shown together again.
 - The names bound by an arm cannot be reassigned. Fields are read only through
   `match`. Enum values are compared with `==` like any other value.
 

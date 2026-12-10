@@ -388,14 +388,19 @@ impl<'a> Pr<'a> {
                     }
                     parts.join("; ")
                 };
-                let mut parts: Vec<String> = arms
-                    .iter()
-                    .map(|arm| {
-                        let names: Vec<&str> = arm.binds.iter().map(|b| b.0.as_str()).collect();
-                        let binds = if names.is_empty() { String::new() } else { format!("({})", names.join(", ")) };
-                        format!("{}{binds} {{ {} }}", arm.variant, value(&arm.body))
-                    })
-                    .collect();
+                let mut parts: Vec<String> = Vec::new();
+                let mut heads: Vec<String> = Vec::new();
+                for (i, arm) in arms.iter().enumerate() {
+                    let names: Vec<&str> = arm.binds.iter().map(|b| b.0.as_str()).collect();
+                    let binds = if names.is_empty() { String::new() } else { format!("({})", names.join(", ")) };
+                    heads.push(format!("{}{binds}", arm.variant));
+                    let body = value(&arm.body);
+                    if self.sugar && !self.py && arms.get(i + 1).is_some_and(|next| value(&next.body) == body) {
+                        continue;
+                    }
+                    parts.push(format!("{} {{ {body} }}", heads.join(", ")));
+                    heads.clear();
+                }
                 if let Some(body) = els {
                     parts.push(format!("else {{ {} }}", value(body)));
                 }
@@ -515,11 +520,28 @@ impl<'a> Pr<'a> {
             SK::Match { subject, arms, els, mutable } => {
                 let inner = if py { "    " } else { "  " }.repeat(ind + 1);
                 out.push_str(&format!("{pad}match {}{}{open}\n", if *mutable { "mut " } else { "" }, self.expr(subject, 1)));
-                for arm in arms {
+                // Arms next to each other with the same body are written
+                // as one: `A, B(x) { ... }`.
+                let mut heads: Vec<String> = Vec::new();
+                for (i, arm) in arms.iter().enumerate() {
                     let names: Vec<&str> = arm.binds.iter().map(|b| b.0.as_str()).collect();
                     let binds = if names.is_empty() { String::new() } else { format!("({})", names.join(", ")) };
-                    out.push_str(&if py { format!("{inner}case {}{binds}:\n", arm.variant) } else { format!("{inner}{}{binds} {{\n", arm.variant) });
-                    self.block(&arm.body, ind + 2, out);
+                    heads.push(format!("{}{binds}", arm.variant));
+                    let mut body = String::new();
+                    self.block(&arm.body, ind + 2, &mut body);
+                    if self.sugar && !py {
+                        if let Some(next) = arms.get(i + 1) {
+                            let mut after = String::new();
+                            self.block(&next.body, ind + 2, &mut after);
+                            if after == body {
+                                continue;
+                            }
+                        }
+                    }
+                    let head = heads.join(", ");
+                    heads.clear();
+                    out.push_str(&if py { format!("{inner}case {head}:\n") } else { format!("{inner}{head} {{\n") });
+                    out.push_str(&body);
                     if !py {
                         out.push_str(&format!("{inner}}}\n"));
                     }

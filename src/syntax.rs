@@ -1177,10 +1177,32 @@ impl Parser {
                         }
                         self.expect(")")?;
                     }
+                    // `A, B(x) { ... }`: one body for several variants, stored
+                    // as an arm each.
+                    let mut also: Vec<(String, Vec<(String, usize)>)> = Vec::new();
+                    while self.eat(",") {
+                        self.skip_nl();
+                        let v = self.ident("another variant name")?;
+                        let mut b = Vec::new();
+                        if self.eat("(") {
+                            while !self.is_sym(")") {
+                                b.push((self.ident("a name for the field")?, 0));
+                                if !self.eat(",") {
+                                    break;
+                                }
+                            }
+                            self.expect(")")?;
+                        }
+                        also.push((v, b));
+                    }
                     if self.eat("=") {
                         return Err(format!("line {line}: an arm is `Variant(a, b) {{ ... }}`, with no `=>`"));
                     }
-                    arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: self.block()?, line });
+                    let body = self.block()?;
+                    arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: body.clone(), line });
+                    for (variant, binds) in also {
+                        arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: body.clone(), line });
+                    }
                 }
                 SK::Match { subject, arms, els, mutable }
             }
@@ -1527,7 +1549,29 @@ impl Parser {
                         }
                         self.expect(")")?;
                     }
-                    arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: one(self)?, line: aline });
+                    // `A, B(x) { ... }`: one body for several variants, stored
+                    // as an arm each.
+                    let mut also: Vec<(String, Vec<(String, usize)>)> = Vec::new();
+                    while self.eat(",") {
+                        self.skip_nl();
+                        let v = self.ident("another variant name")?;
+                        let mut b = Vec::new();
+                        if self.eat("(") {
+                            while !self.is_sym(")") {
+                                b.push((self.ident("a name for the field")?, 0));
+                                if !self.eat(",") {
+                                    break;
+                                }
+                            }
+                            self.expect(")")?;
+                        }
+                        also.push((v, b));
+                    }
+                    let body = one(self)?;
+                    arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: body.clone(), line: aline });
+                    for (variant, binds) in also {
+                        arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: body.clone(), line: aline });
+                    }
                 }
                 Ok(ex(EK::Match(Box::new(Stmt { kind: SK::Match { subject, arms, els, mutable: false }, line })), line))
             }

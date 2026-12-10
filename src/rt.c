@@ -622,29 +622,31 @@ HOT int64_t tr_list_set(int64_t lw, int64_t i, int64_t v) {
 }
 
 /* Adds a value, taking over the caller's reference if it is one. */
-API int64_t tr_push_own(int64_t lw, int64_t v) {
+static void tr_list_more(tr_list *l) {
+  l->cap *= 2;
+  if (l->d == tr_list_own(l)) {
+    int64_t *d = tr_mem_bytes((size_t)l->cap * 8);
+    memcpy(d, l->d, (size_t)l->len * 8);
+    l->d = d;
+  } else {
+    l->d = tr_grow(l->d, (size_t)l->cap * 8);
+  }
+}
+
+HOT int64_t tr_push_own(int64_t lw, int64_t v) {
   tr_list *l = (tr_list *)lw;
   TR_USE(lw);
-  if (l->len == l->cap) {
-    l->cap *= 2;
-    if (l->d == tr_list_own(l)) {
-      int64_t *d = tr_mem_bytes((size_t)l->cap * 8);
-      memcpy(d, l->d, (size_t)l->len * 8);
-      l->d = d;
-    } else {
-      l->d = tr_grow(l->d, (size_t)l->cap * 8);
-    }
-  }
+  if (l->len == l->cap) tr_list_more(l);
   l->d[l->len++] = v;
   return 0;
 }
 
-API int64_t tr_push(int64_t lw, int64_t v) {
+HOT int64_t tr_push(int64_t lw, int64_t v) {
   if (TR_H(lw)->refs) tr_retain(v);
   return tr_push_own(lw, v);
 }
 
-API int64_t tr_pop(int64_t lw) {
+HOT int64_t tr_pop(int64_t lw) {
   tr_list *l = (tr_list *)lw;
   if (l->len == 0) tr_die("pop from an empty list");
   return l->d[--l->len];

@@ -1,0 +1,20 @@
+enum Op { Add(a: int, b: int), Sub(a: int, b: int), Neg(a: int), Nop, Halt }
+
+fn kind(o: Op) -> text {
+  match o {
+    Add(_, _), Sub(_, _) { return "binary" }
+    Neg(_) { return "unary" }
+    Nop,
+    Halt { return "none" }
+  }
+}
+
+fn first(o: Op) -> int {
+  return match o { Add(a, _), Sub(a, _), Neg(a) { let d = a * 2; d + 1 } Nop, Halt { 0 } }
+}
+
+fn main() {
+  for o in [Op.Add(1, 2), Op.Sub(5, 3), Op.Neg(4), Op.Nop, Op.Halt] {
+    print(kind(o) + " " + str(first(o)))
+  }
+}
