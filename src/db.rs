@@ -583,9 +583,19 @@ impl Db {
             let name = &self.defs[id].item.name;
             // A definition is checked as submitted and again as stored, and
             // the two count lines differently: one remark, the first.
+            let mine: Vec<&String> = notes.iter().filter(|(n, _)| n == name).map(|(_, note)| note).collect();
+            let plain = |note: &String| -> String { note.chars().filter(|c| !c.is_ascii_digit()).collect() };
+            let half = mine.len() / 2;
+            if mine.len() % 2 == 0 && (0..half).all(|i| plain(mine[i]) == plain(mine[half + i])) {
+                // Said twice over: each remark of the first check, once.
+                for note in &mine[..half] {
+                    report.push(format!("note: in `{name}`, {note}"));
+                }
+                continue;
+            }
             let mut said: Vec<String> = Vec::new();
-            for (_, note) in notes.iter().filter(|(n, _)| n == name) {
-                let same: String = note.chars().filter(|c| !c.is_ascii_digit()).collect();
+            for note in mine {
+                let same = plain(note);
                 if !said.contains(&same) {
                     said.push(same);
                     report.push(format!("note: in `{name}`, {note}"));

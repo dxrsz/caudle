@@ -832,6 +832,13 @@ loop, 14% bounds-checked list access, 6% allocation. Every enum value with
 fields is a counted block, so a boxed `Value.Int(n)` costs an allocation;
 the agent could not write an unboxed tagged value. That is the ceiling.
 
+After the round, release builds were changed to put the hottest runtime
+functions (reference counting, list indexing) into the code that calls
+them. The same VM, rebuilt, at the 10x sizes: fib 0.47 s (CPython 0.26),
+sieve 0.92 (0.33), loop 0.89 (1.59), word counting 0.80 (0.82). So level
+or ahead on two and still 1.8 to 2.8 times behind on calls and list
+indexing, where each boxed value costs an allocation.
+
 The hunter ran about 640 programs every way a program can run, with
 reference-count checking on. No two ways of running disagreed, nothing
 leaked, nothing was used after being freed.
@@ -862,11 +869,11 @@ What round four found, and what was done:
 - Also fixed: a type parameter could be bound to nothing; `round_to` at the
   edges; a 20,000-arm `match` generated gigabytes of C; `mv --dry-run` for
   scopes; three messages.
-- Not fixed: only the first unread result in a function gets a note;
-  `min`/`max` of floats with `nan` depend on order; a `match` on a subject
+- Done after the round: an arm of a value `match` may have `let` lines and
+  calls before its value; a type parameter that only the result mentions
+  (`fn fail[T](...) -> result[T]`); every unread result gets its note;
+  compiled loops over `range(a, b)` count instead of building a list.
+- Not fixed: `min`/`max` of floats with `nan` depend on order; a `match` on a subject
   that holds a call is refused.
-- Asked for and not there: an arm of a value `match` with statements before
-  its value (asked for in three rounds now); `?` and `mut` parameters in
-  functions written in place; a type parameter that appears only in the
-  result (`fn fail[T](...) -> result[T]`); named constants; unboxed enum
-  values.
+- Asked for and not there: `?` and `mut` parameters in functions written
+  in place; named constants; unboxed enum values.
