@@ -1285,7 +1285,7 @@ HOT int64_t tr_own(int64_t at) {
   if (TR_H(w)->rc == 1) return w;
   int64_t c = tr_clone(w);
   tr_copies++;
-  tr_copied += TR_H(w)->kind == TR_LIST ? (size_t)((tr_list *)w)->len : TR_H(w)->kind == TR_REC ? TR_H(w)->words : 16;
+  tr_copied += TR_H(w)->kind == TR_LIST ? (size_t)((tr_list *)w)->len : TR_H(w)->kind == TR_REC ? TR_H(w)->words : TR_H(w)->kind == TR_MAP ? (size_t)((tr_map *)w)->used * 2 : 2;
   tr_drop(w);
   *slot = c;
   return c;

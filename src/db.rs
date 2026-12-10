@@ -962,7 +962,7 @@ fn rename_ty(t: &mut Ty, map: Map) {
     }
 }
 
-fn rename_expr(e: &mut Expr, map: Map, values: bool) {
+pub fn rename_expr(e: &mut Expr, map: Map, values: bool) {
     rename_ty(&mut e.ty, map);
     match &mut e.kind {
         EK::Local(n, _) => {
@@ -1216,7 +1216,7 @@ fn rename_stmts(body: &mut [Stmt], map: Map, values: bool) {
             }
             SK::Expect(c) => rename_expr(c, map, values),
             SK::With { name, value, body, .. } => {
-                if let Some(to) = map(name) {
+                if let Some(to) = map_value(map, name) {
                     *name = to;
                 }
                 rename_expr(value, map, values);

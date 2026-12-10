@@ -235,11 +235,36 @@ pub fn kids(e: &Expr) -> Vec<&Expr> {
     }
 }
 
+thread_local! {
+    /// While `stored_at` is inside an `if` or `match`: the last line of that
+    /// statement. And for each local stored inside one, that line: only a
+    /// change after it certainly follows the storing.
+    static FLOOR: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static FLOORS: std::cell::RefCell<HashMap<usize, u32>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The last line any statement of a block is on.
+fn last_line(body: &[Stmt]) -> u32 {
+    body.iter().map(|s| match &s.kind {
+        SK::If(_, a, b) => s.line.max(last_line(a)).max(last_line(b)),
+        SK::While(_, b) | SK::For { body: b, .. } | SK::ForEach { body: b, .. } | SK::With { body: b, .. } => s.line.max(last_line(b)),
+        SK::Match { arms, els, .. } => arms.iter().map(|a| last_line(&a.body)).chain(els.iter().map(|b| last_line(b))).fold(s.line, u32::max),
+        _ => s.line,
+    }).max().unwrap_or(0)
+}
+
+/// Whether a block leaves the function or the loop from its own lines.
+fn leaves(body: &[Stmt]) -> bool {
+    body.iter().any(|s| matches!(s.kind, SK::Return(_) | SK::Break | SK::Continue))
+}
+
 /// For each local, the last line on which it is put, whole, into something
 /// else: a field, an item, a map, a struct, list, map, tuple or enum value.
 fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
     fn mark(e: &Expr, line: u32, out: &mut HashMap<usize, u32>) {
         if let EK::Local(_, slot) = &e.kind {
+            let floor = FLOOR.with(|f| f.get());
+            FLOORS.with(|f| { let mut f = f.borrow_mut(); let at = f.entry(*slot).or_insert(0); *at = (*at).max(floor); });
             let at = out.entry(*slot).or_insert(0);
             *at = (*at).max(line);
         }
@@ -286,30 +311,35 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
                 expr(target, s.line, out);
                 expr(value, s.line, out);
             }
+            // What a branch stores and then leaves with, or stores while
+            // another branch changes it, was not changed after it was stored.
             SK::If(c, a, b) => {
                 expr(c, s.line, out);
-                stored_at(a, out);
-                stored_at(b, out);
+                let outer = FLOOR.with(|f| f.replace(f.get().max(last_line(std::slice::from_ref(s)))));
+                for branch in [a, b] {
+                    if !leaves(branch) {
+                        stored_at(branch, out);
+                    }
+                }
+                FLOOR.with(|f| f.set(outer));
             }
-            SK::While(c, body) => {
-                expr(c, s.line, out);
-                stored_at(body, out);
-            }
-            SK::For { lo, hi, body, .. } => {
+            // What a loop stores it may store again on its next turn, with
+            // the change in it: not looked at.
+            SK::While(c, _) => expr(c, s.line, out),
+            SK::For { lo, hi, .. } => {
                 expr(lo, s.line, out);
                 expr(hi, s.line, out);
-                stored_at(body, out);
             }
-            SK::ForEach { list, body, .. } => {
-                expr(list, s.line, out);
-                stored_at(body, out);
-            }
+            SK::ForEach { list, .. } => expr(list, s.line, out),
             SK::Match { subject, arms, els, .. } => {
                 expr(subject, s.line, out);
-                arms.iter().for_each(|a| stored_at(&a.body, out));
-                if let Some(body) = els {
-                    stored_at(body, out);
+                let outer = FLOOR.with(|f| f.replace(f.get().max(last_line(std::slice::from_ref(s)))));
+                for body in arms.iter().map(|a| &a.body).chain(els.iter()) {
+                    if !leaves(body) {
+                        stored_at(body, out);
+                    }
                 }
+                FLOOR.with(|f| f.set(outer));
             }
             SK::With { value, body, .. } => {
                 expr(value, s.line, out);
@@ -394,6 +424,8 @@ fn untyped(a: &Expr) -> bool {
         EK::Tuple(parts) => parts.iter().any(untyped),
         EK::Local(n, _) => n == "none",
         EK::Variant(en, v, _, _) => en == "option" && v == "None",
+        // (`ok([])` and `some(none)` say no more than what they hold.)
+        EK::Call(n, args, _) if matches!(n.as_str(), "ok" | "some") && args.len() == 1 => untyped(&args[0]),
         EK::Call(n, _, _) => matches!(n.as_str(), "err" | "@err") || LATE.with(|l| l.borrow().contains(n.trim_start_matches("::"))),
         _ => false,
     }
@@ -1155,9 +1187,11 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             }
             // Stored, then changed: what was stored is the value as it was.
             let mut stored = HashMap::new();
+            FLOORS.with(|f| f.borrow_mut().clear());
             stored_at(&f.body, &mut stored);
             for (slot, name, _) in &ck.lets {
-                if let (Some(put), Some(changed)) = (stored.get(slot), changes.get(slot)) {
+                let floor = FLOORS.with(|f| f.borrow().get(slot).copied().unwrap_or(0));
+                if let (Some(put), Some(changed)) = (stored.get(slot), changes.get(slot).filter(|c| **c > floor)) {
                     // (A value changed again and then used is a value being
                     // worked on, with an earlier state of it kept on purpose.)
                     // (One given a fresh value after being stored, `cur = []`,
@@ -1222,9 +1256,11 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             }
             // Stored, then changed: what was stored is the value as it was.
             let mut stored = HashMap::new();
+            FLOORS.with(|f| f.borrow_mut().clear());
             stored_at(&f.body, &mut stored);
             for (slot, name, _) in &ck.lets {
-                if let (Some(put), Some(changed)) = (stored.get(slot), changes.get(slot)) {
+                let floor = FLOORS.with(|f| f.borrow().get(slot).copied().unwrap_or(0));
+                if let (Some(put), Some(changed)) = (stored.get(slot), changes.get(slot).filter(|c| **c > floor)) {
                     // (A value changed again and then used is a value being
                     // worked on, with an earlier state of it kept on purpose.)
                     // (One given a fresh value after being stored, `cur = []`,
@@ -1629,7 +1665,7 @@ impl<'a> Ck<'a> {
                 e(x.line, msg + &why)
             }
             EK::Context(name, _, _) => {
-                if self.env.mut_contexts.contains(name) {
+                if self.env.mut_contexts.contains(name.trim_start_matches("::")) {
                     return Ok(());
                 }
                 e(x.line, format!("`{name}` is a context that code only reads. To let code change it (inside a `with` that sets it), declare it `context mut {name}: ...`"))
@@ -1814,8 +1850,11 @@ impl<'a> Ck<'a> {
             }
             SK::With { name, id, value, body } => {
                 if self.lookup(leaf(name)).is_some() && !name.contains("::") {
-                    return e(line, format!("`{name}` here is a variable, which hides any context of that name; rename the variable to set the context"));
+                    return e(line, format!("`{name}` here is a variable, which hides any context of that name; write `with ::{name} = ...` for the context at the top level, or rename the variable"));
                 }
+                // (`::name` is the top-level context where a variable has the name; the mark stays.)
+                let marked = name.clone();
+                let name = &marked.trim_start_matches("::").to_string();
                 if self.env.consts.contains(name.as_str()) {
                     return e(line, format!("`{name}` is a constant, which is never set; for a value that `with` sets, declare `context {name}: type = default`"));
                 }
@@ -1881,7 +1920,15 @@ impl<'a> Ck<'a> {
                         of_result = vec![("Some".to_string(), vec![("value".to_string(), (**t).clone())]), ("None".to_string(), Vec::new())];
                         &of_result
                     }
-                    t => return e(line, format!("`match` needs an enum value, found {t}")),
+                    t => {
+                        // (An arm naming a constant compares; one named like a variable does not.)
+                        let named = arms.iter().find(|a| a.binds.is_empty() && self.env.consts.contains(a.variant.as_str()));
+                        let hint = match named {
+                            Some(a) => format!("; the arm `{0}` would be the constant `{0}`, but this function has a variable `{0}`, which hides it: rename the variable, or compare with `if`", a.variant),
+                            None => String::new(),
+                        };
+                        return e(line, format!("`match` needs an enum value, found {t}{hint}"));
+                    }
                 };
                 if matches!(subject.ty, Ty::Opt(_)) {
                     for arm in arms.iter_mut() {

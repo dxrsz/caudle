@@ -418,7 +418,11 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
 /// one is made. Returns the text to `put`, how many definitions make one,
 /// and how many literals were changed.
 pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>) -> R<(String, usize, usize)> {
-    let default_expr = default.map(parse_expr).transpose()?;
+    let mut default_expr = default.map(parse_expr).transpose()?;
+    // (A default's names are read from the top level, so `::name` there is `name`.)
+    if let Some(d) = &mut default_expr {
+        crate::db::rename_expr(d, &|n| n.strip_prefix("::").map(str::to_string), true);
+    }
     if let Some(d) = &default_expr {
         let mut holder = vec![Stmt { kind: SK::Expr(d.clone()), line: 0 }];
         let mut makes_one = false;

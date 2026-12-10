@@ -1012,3 +1012,68 @@ What round six found, and what was done:
   statements other than `let` and calls before an arm's value;
   multi-line text literals; a name with a reserved word as a part
   (`ty::int`).
+
+## Round seven: a path tracer and n-body run, and a hunt through round six's changes
+
+The builder wrote a path tracer (spheres, planes, triangles; diffuse,
+mirror and glass; a bounding-volume hierarchy; its own random numbers; PPM
+output) and a five-body leapfrog simulation, with 12 tests. Every way of
+running gave byte-identical output, which also matched its Python and C
+(`-O2 -ffp-contract=off`) versions bit for bit; nothing leaked. Times as
+the agent measured them (ray tracer 200x150 at 32 samples; n-body 5,000,000
+steps):
+
+| version | ray tracer | n-body |
+|---|---:|---:|
+| Python 3.9 | 53.25 s | 41.84 s |
+| Caudle, as first written | 1.19 s | 0.66 s |
+| Caudle, optimised by hand | 0.56 s | 0.55 s |
+| C -O2 | 0.22 s | 0.22 s |
+
+So 75 to 95 times faster than Python and 2.5 times slower than C, and the
+straightforward version was 5.4 times slower than C until the agent
+rewrote vector code as scalars by reading disassembly. Its profile showed
+why, and two of the causes were the compiler's, not the program's:
+
+- Every call counted each argument up and down again, even when nothing
+  in the call could change it. An argument read from one of the function's
+  own variables is now lent as it is. Measured here on the agent's
+  *first* version of the ray tracer: 1.15 s before, 0.59 s after, with no
+  change to the program; its hand-optimised version went from 0.62 s to
+  0.53 s.
+- A record written in full was zeroed first (about 5%).
+- `x.a = ...; x.b = ...` checked ownership of `x` for each line. Adjacent
+  writes of numbers to fields of the same thing now share one check:
+  n-body 0.55 s to 0.41 s.
+
+After these, measured here: ray tracer 0.53 s, n-body 0.41 s, against C at
+0.22 s for both (the agent's figure), so about 2.4 and 1.9 times C. What
+remains is allocation of small structs (a three-float vector is a heap
+block) and bounds and ownership checks inside loops.
+
+The hunter ran about 1,650 programs, 1,500 generated with an oracle for
+the expected output. `?` inside functions written in place, result-only
+type parameters and range loops held up with no wrong result and no leak.
+
+What round seven found, and what was done:
+
+- Fifteen bugs between the two agents. The one wrong result (`::f()`
+  calling a variable `f`) had been fixed between the build the agent was
+  given and its report.
+- Fixed: a constant naming itself crashed `put`; `add-param --dry-run` and
+  `replace --dry-run` did not check the write they described; a context
+  hidden by a variable could not be set or changed as `::name`;
+  `add-field --default '::name'`; `[]` inside `ok(...)` or `some(...)` not
+  typed by a neighbour; the copy report counted a map as 16 items; false
+  stored-then-changed notes in loops, before `return`, and across
+  branches; the message for an arm a variable keeps from being a constant.
+- Not fixed: the interpreter keeps a `let` of a finished block alive until
+  the function returns, so a later change to what it copied is a real
+  copy there and not in compiled code (speed only); no note for a value
+  captured by a function written in place and changed afterwards, or for
+  a field path stored and then changed; the copy report is not printed
+  by a built program that allocates nothing; `min` and `max` with nan
+  depend on argument order.
+- Asked for and not there: small structs held without a heap block; a
+  body of several lines for a function written in place; `clear` for
+  lists; `--from` reading a field of a struct held in a variable.

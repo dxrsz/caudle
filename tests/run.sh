@@ -696,4 +696,14 @@ r4 'fn helper(x: int) -> int {\n  var tmp = x + 1\n  return tmp\n}\nfn main() {\
 "$T" --db "$W/r4.db" add-param 'tmp: int' helper --default 5 --dry-run 2>&1 | grep -q 'already a parameter' && "$T" --db "$W/r4.db" add-param 'lim: int' helper --default 5 --dry-run | grep -q 'dry run: nothing was changed' && "$T" --db "$W/r4.db" show helper | grep -q '^fn helper(x: int)'; reg $? "add-param --dry-run refuses what the write would, and writes nothing"
 "$T" --db "$W/r4.db" replace 'x + 1' 'x + q' --dry-run 2>&1 | grep -q 'unknown variable'; reg $? "replace --dry-run checks the result"
 
+r4 'context mut cnt: int = 0\ncontext zone: text = "UTC"\nfn f(zone: text) {\n  with ::zone = "Z" { print(zone + ::zone) }\n}\nfn main() {\n  with cnt = 0 {\n    let cnt = 7\n    ::cnt = 3\n    print(::cnt + cnt)\n  }\n  f("p")\n}\n' > /dev/null
+both "10 pZ "; reg $? "a context hidden by a variable is set and changed as ::name"
+r4 'fn main() {\n  let c = true\n  let x = if c { ok([]) } else { ok([1]) }\n  let y = [some([]), some([2])]\n  print(is_ok(x) && len(y) == 2)\n}\n' > /dev/null
+both "true "; reg $? "[] inside ok(...) or some(...) takes its type from a neighbour"
+r4 'fn main() {\n  var xs: list[list[int]] = []\n  var row = [0]\n  for i in range(1, 5) {\n    push(xs, row)\n    push(row, i)\n  }\n  print(len(xs))\n}\nfn f(c: bool) -> list[list[int]] {\n  var xs: list[list[int]] = []\n  var row = [1]\n  if c {\n    push(xs, row)\n    return xs\n  }\n  push(row, 1)\n  return xs\n}\n' | grep -q 'is stored here'; [ $? = 1 ]; reg $? "no stored-then-changed note in a loop, or before a return"
+r4 'fn f() -> list[list[int]] {\n  var xs: list[list[int]] = []\n  var row = [1]\n  push(xs, row)\n  push(row, 1)\n  return xs\n}\n' | grep -q 'is stored here'; reg $? "the stored-then-changed note is still given in a straight line"
+r4 'const a: int = 1\nfn main() {\n  let n = 1\n  if true {\n    let a = 5\n    print(a)\n  }\n  match n {\n    a { print(1) }\n    else { print(3) }\n  }\n}\n' | grep -q 'which hides it'; reg $? "an arm that a variable keeps from being a constant: the message says so"
+r4 'struct B { x: float, y: float, n: int }\nfn main() {\n  var bs = [B { x: 1.0, y: 2.0, n: 0 }, B { x: 3.0, y: 4.0, n: 0 }]\n  let keep = bs\n  for j in 0..2 {\n    bs[j].x = bs[j].x + 1.5\n    bs[j].y = bs[j].y * bs[j].x\n    bs[j].n = j + 7\n  }\n  var b = bs[0]\n  b.x = 9.0\n  if b.x > 1.0 { b.y = 1.0 }\n  b.n = 3\n  print(str(bs[0].x) + " " + str(bs[1].y) + " " + str(bs[1].n) + " " + str(keep[1].y) + " " + str(b.y) + " " + str(b.n) + " " + str(bs[0].n))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" build -o "$W/r4p" > /dev/null && [ "$(CAUDLE_RC_CHECK=1 "$W/r4p")" = "2.5 18.0 8 4.0 1.0 3 7" ] && both "2.5 18.0 8 4.0 1.0 3 7 "; reg $? "adjacent field writes sharing one ownership check"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
