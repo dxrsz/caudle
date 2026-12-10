@@ -311,9 +311,17 @@ fn hold(x: &mut Expr) {
 pub const MUTATORS: &[&str] =
     &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop"];
 
+/// An expression without the checker's "hold this" mark, if it has one.
+pub fn unheld(x: &Expr) -> &Expr {
+    match &x.kind {
+        EK::Call(n, args, _) if n == "@held" && args.len() == 1 => unheld(&args[0]),
+        _ => x,
+    }
+}
+
 /// The context a changeable expression starts from, if it starts from one.
 pub fn context_root(x: &Expr) -> Option<usize> {
-    match &x.kind {
+    match &unheld(x).kind {
         EK::Context(_, id, _) => Some(*id),
         EK::Field(o, _, _) => context_root(o),
         EK::Index(l, _) => context_root(l),
@@ -324,7 +332,7 @@ pub fn context_root(x: &Expr) -> Option<usize> {
 
 /// The variable a changeable expression starts from: `g` in `g.nodes[i].name`.
 pub fn root_of(x: &Expr) -> Option<String> {
-    match &x.kind {
+    match &unheld(x).kind {
         EK::Local(name, _) | EK::Context(name, _, _) => Some(name.clone()),
         EK::Field(o, _, _) => root_of(o),
         EK::Index(l, _) => root_of(l),
@@ -1081,6 +1089,7 @@ impl<'a> Ck<'a> {
     /// is: a `var`, a `mut` parameter, or a field, item or map entry of one.
     /// Everything else is a value, and a change to it would be lost.
     fn changeable(&self, x: &Expr, what: &str) -> R<()> {
+        let x = unheld(x);
         match &x.kind {
             EK::Local(name, slot) => {
                 let Some(v) = self.scopes.iter().flatten().find(|v| v.0 == *name) else { return Ok(()) };
@@ -1149,7 +1158,7 @@ impl<'a> Ck<'a> {
     /// Whether an expression names something that can be changed where it
     /// is, without saying anything if not (see `changeable`).
     fn can_change(&self, x: &Expr) -> bool {
-        match &x.kind {
+        match &unheld(x).kind {
             EK::Local(name, _) => self.scopes.iter().flatten().find(|v| v.0 == *name).map_or(false, |v| v.3),
             EK::Context(name, _, _) => self.env.mut_contexts.contains(name),
             EK::Field(o, _, _) | EK::Index(o, _) => self.can_change(o),
@@ -1470,6 +1479,42 @@ impl<'a> Ck<'a> {
     /// held: the caller takes a reference of its own before going on. The
     /// same for a list that is indexed by something that changes it.
     fn hold_earlier(&self, x: &mut Expr) {
+        // Which arguments are themselves what the call changes: those are
+        // places, never values to hold.
+        let places: Vec<bool> = match &x.kind {
+            EK::Call(name, args, callee) => {
+                let shown = args.iter().filter(|a| !matches!(a.kind, EK::Flag(_))).count();
+                let hidden = args.len() - shown;
+                let mut ps = vec![false; args.len()];
+                match callee {
+                    Callee::Rt(i) => {
+                        if MUTATORS.contains(&RT[*i].0) && !ps.is_empty() {
+                            ps[0] = true;
+                        }
+                    }
+                    Callee::Fn(_) => {
+                        if let Some(m) = self.env.muts.get(name.as_str()) {
+                            for (i, is) in m.iter().enumerate() {
+                                if *is && hidden + i < ps.len() {
+                                    ps[hidden + i] = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some((_, _, Ty::Fn(params, _), _)) = self.scopes.iter().flatten().find(|v| v.0 == *name) {
+                            for (i, p) in params.iter().enumerate() {
+                                if matches!(p, Ty::Mut(_)) && i < ps.len() {
+                                    ps[i] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                ps
+            }
+            _ => Vec::new(),
+        };
         let operands: &mut [Expr] = match &mut x.kind {
             EK::Call(_, args, _) => args,
             EK::Index(l, i) => {
@@ -1483,7 +1528,7 @@ impl<'a> Ck<'a> {
             _ => return,
         };
         for i in 0..operands.len() {
-            if !matches!(operands[i].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) || !is_ref(&operands[i].ty, &|n| self.env.opaque.contains(n)) {
+            if places[i] || !matches!(operands[i].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) || !is_ref(&operands[i].ty, &|n| self.env.opaque.contains(n)) {
                 continue;
             }
             let Some(root) = root_of(&operands[i]) else { continue };

@@ -293,7 +293,7 @@ impl<'a> Machine<'a> {
     /// Evaluates, in the order written, the indexes and keys on the way to
     /// what an expression names. `place` then uses them.
     fn keys(&self, e: &Expr, f: &mut [i64], out: &mut Vec<(i64, bool)>) {
-        match &e.kind {
+        match &unheld(e).kind {
             EK::Field(o, _, _) => self.keys(o, f, out),
             EK::Index(l, i) => {
                 self.keys(l, f, out);
@@ -312,7 +312,7 @@ impl<'a> Machine<'a> {
     /// here: `keys` did that, and this comes after everything else a
     /// statement evaluates.
     fn place(&self, e: &Expr, f: &mut [i64], keys: &mut std::vec::IntoIter<(i64, bool)>) -> *mut i64 {
-        match &e.kind {
+        match &unheld(e).kind {
             EK::Local(_, slot) if self.is_mut(*slot) => f[*slot] as *mut i64,
             EK::Local(_, slot) => unsafe { f.as_mut_ptr().add(*slot) },
             EK::Context(_, id, _) => self.rt(self.ctx + 3, &[*id as i64]) as *mut i64,

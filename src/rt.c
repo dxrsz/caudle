@@ -590,6 +590,15 @@ API int64_t tr_list_get(int64_t lw, int64_t i) {
   return TR_H(lw)->refs ? tr_retain(l->d[i]) : l->d[i];
 }
 
+/* An item to read and no more: no reference is taken. For compiled code
+ * reading through one of its own locals, which keeps the list alive. */
+API int64_t tr_list_at(int64_t lw, int64_t i) {
+  tr_list *l = (tr_list *)lw;
+  TR_USE(lw);
+  if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
+  return l->d[i];
+}
+
 API int64_t tr_list_set(int64_t lw, int64_t i, int64_t v) {
   tr_list *l = (tr_list *)lw;
   TR_USE(lw);
@@ -1114,6 +1123,14 @@ API int64_t tr_map_get(int64_t mw, int64_t k) {
     tr_die(buf);
   }
   return TR_H(mw)->refs & TR_VALUES ? tr_retain(m->e[at].val) : m->e[at].val;
+}
+
+/* A map's value to read and no more (see tr_list_at). */
+API int64_t tr_map_at(int64_t mw, int64_t k) {
+  tr_map *m = (tr_map *)mw;
+  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  if (at < 0) return tr_drop(tr_map_get(mw, k)); /* faults, saying which key */
+  return m->e[at].val;
 }
 
 API int64_t tr_map_remove(int64_t mw, int64_t k) {

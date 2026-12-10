@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-17";
+pub const VERSION: &str = "cgen-18";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -452,7 +452,7 @@ impl<'a> Gen<'a> {
     /// Evaluates, in the order written, the indexes and keys on the way to
     /// what an expression names. `place` then uses them.
     fn keys(&mut self, e: &Expr, out: &mut Vec<Val>) {
-        match &e.kind {
+        match &unheld(e).kind {
             EK::Field(o, _, _) => self.keys(o, out),
             EK::Index(l, i) => {
                 self.keys(l, out);
@@ -474,7 +474,7 @@ impl<'a> Gen<'a> {
     /// after everything else a statement evaluates, so that nothing can move
     /// what the address points into.
     fn place(&mut self, e: &Expr, keys: &mut std::vec::IntoIter<Val>) -> String {
-        let at = match &e.kind {
+        let at = match &unheld(e).kind {
             EK::Local(_, slot) if self.mutp[*slot] => return format!("(int64_t *)v{slot}"),
             EK::Local(_, slot) => return format!("&v{slot}"),
             EK::Context(_, id, _) => format!("(int64_t *)tr_ctx_slot(INT64_C({id}))"),
@@ -656,11 +656,13 @@ impl<'a> Gen<'a> {
                 }
                 let made = self.fresh(t.clone(), Repr::W, true);
                 for (k, v) in entries {
-                    let k = self.word(k);
+                    // Held: the value is evaluated after the key.
+                    let key = self.word(k);
+                    let key = self.hold(key, &k.ty);
                     let v = self.word(v);
-                    self.line(&format!("tr_map_set({t}, {}, {});", k.c, v.c));
+                    self.line(&format!("tr_map_set({t}, {}, {});", key.c, v.c));
                     self.done(&v);
-                    self.done(&k);
+                    self.done(&key);
                 }
                 made
             }
@@ -750,6 +752,20 @@ impl<'a> Gen<'a> {
                 }
                 let v = self.fresh(t, Repr::W, owned);
                 self.done(&d);
+                v
+            }
+            EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "map_get" && matches!(args[0].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) => {
+                let m = self.word(&args[0]);
+                let k = self.word(&args[1]);
+                if !m.owned {
+                    let t = self.temp(&format!("tr_map_at({}, {})", m.c, k.c));
+                    self.done(&k);
+                    return Val { c: t, r: self.wrepr(&e.ty), owned: false };
+                }
+                let t = self.temp(&format!("tr_map_get({}, {})", m.c, k.c));
+                let v = self.fresh(t, self.wrepr(&e.ty), self.counted(&e.ty));
+                self.done(&k);
+                self.done(&m);
                 v
             }
             // `sort_by` hands the runtime the address of the comparing function.
@@ -880,8 +896,17 @@ impl<'a> Gen<'a> {
                 }
                 v
             }
+            // What is read through one of this function's own locals is
+            // lent by it: the local keeps the whole alive, and nothing can
+            // change the local before this statement is done with the part
+            // (the checker has marked any argument that a later one could
+            // change under it, to be held). So no reference is taken.
             EK::Field(o, _, idx) => {
                 let o = self.word(o);
+                if !o.owned {
+                    let t = self.temp(&format!("((int64_t *){})[{idx}]", o.c));
+                    return Val { c: t, r: self.wrepr(&e.ty), owned: false };
+                }
                 let t = self.temp(&self.kept(&e.ty, &format!("((int64_t *){})[{idx}]", o.c)));
                 let v = self.fresh(t, self.wrepr(&e.ty), self.counted(&e.ty));
                 self.done(&o);
@@ -890,6 +915,10 @@ impl<'a> Gen<'a> {
             EK::Index(l, i) => {
                 let l = self.word(l);
                 let i = self.expr(i);
+                if !l.owned {
+                    let t = self.temp(&format!("tr_list_at({}, {i})", l.c));
+                    return Val { c: t, r: self.wrepr(&e.ty), owned: false };
+                }
                 let t = self.temp(&format!("tr_list_get({}, {i})", l.c));
                 let v = self.fresh(t, self.wrepr(&e.ty), self.counted(&e.ty));
                 self.done(&l);
@@ -1303,7 +1332,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
-    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
+    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_list_at(int64_t, int64_t);\nextern int64_t tr_map_at(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
     c.push_str(&rt_protos());
     c.push_str(&g.statics);
     for callee in &g.callees {
