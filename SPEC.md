@@ -1293,8 +1293,9 @@ is made for each struct, enum value with fields, tuple, list, map and text
 built, and a line that makes one per item of a long loop is where to look
 first. (A built program makes fewer: none for a struct, a tuple or an
 enum value that holds only numbers, while it is in a variable, a
-parameter, a result or a list of its own kind; a block again when it is
-put in a field, a map or an option.)
+parameter or a result, or, for a struct or an enum, in a list of them; a
+block again when it is put in a field, a map or an option, and for each
+tuple in a list.)
 
 A value held in two places is copied when one of them is changed. That is
 what makes `let before = table` safe, and it is also the usual cause of a
