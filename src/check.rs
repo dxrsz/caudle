@@ -2171,7 +2171,7 @@ impl<'a> Ck<'a> {
             if self.lookup(name).is_none() {
                 if let Some((id, params, ret)) = self.env.fns.get(name) {
                     if self.env.generic.contains_key(name) {
-                        return e(x.line, format!("`{name}` has type parameters, and a function used as a value cannot have them: write a function for the one type you need and pass that"));
+                        return e(x.line, format!("`{name}` has type parameters, and a function used as a value cannot have them: wrap it where it is used, `|x| {name}(x)`"));
                     }
                     let params = match self.env.muts.get(name) {
                         Some(muts) => params.iter().zip(muts).map(|(t, m)| if *m { Ty::Mut(Box::new(t.clone())) } else { t.clone() }).collect(),
@@ -2357,7 +2357,7 @@ impl<'a> Ck<'a> {
                         return Ok(());
                     }
                     None if RT[..RT.len() - HIDDEN].iter().any(|r| r.0 == name.as_str()) || SUGAR.contains(&name.as_str()) => {
-                        return e(line, format!("`{name}` is built in, and a built-in can be called but is not a value to pass: wrap it in a function of your own, `fn my_{name}(...) {{ return {name}(...) }}`, and pass that"))
+                        return e(line, format!("`{name}` is built in, and a built-in can be called but is not a value to pass: wrap it where it is used, `|x| {name}(x)`"))
                     }
                     None => return e(line, format!("unknown variable `{name}`")),
                 },
