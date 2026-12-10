@@ -683,4 +683,8 @@ r4 'fn chunks_of(xs: list[int]) -> list[list[int]] {\n  var out: list[list[int]]
 r4 'struct Db { rows: list[int] }\nfn main() {\n  var db = Db { rows: [] }\n  for i in 0..300 {\n    let t = db\n    push(db.rows, i + len(t.rows))\n  }\n  print(len(db.rows))\n}\n' > /dev/null
 CAUDLE_COPY_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q '^\[copies\] 600 values'; reg $? "CAUDLE_COPY_STATS reports what was copied before a change"
 
+r4 'fn f() -> int { return 1 }\nconst k: int = 5\nfn main() {\n  let f = |x: int| x + 10\n  let k = 2\n  print(::f() + f(1) + ::k + k)\n}\n' > /dev/null
+both "19 "; reg $? "::f() where a variable holds a function named f reads back"
+"$T" --db "$W/r4.db" mv f g > /dev/null && "$T" --db "$W/r4.db" mv k kk > /dev/null && "$T" --db "$W/r4.db" show main | grep -q '::g() + f(1) + ::kk + k' && both "19 "; reg $? "a rename reaches uses written ::name"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

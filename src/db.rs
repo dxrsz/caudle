@@ -735,9 +735,15 @@ impl Db {
         // A function with a variable that has a definition's old name means
         // the variable by it. Only a name at the top level can be one.
         let skip = pairs.iter().map(|(old, _)| old.as_str()).find(|old| !old.contains("::"));
+        // (A use written `::name` holds the name itself, so its file changes too.)
+        let mut marked = Vec::new();
         for t in &touched {
             let d = self.defs.get_mut(t).unwrap();
+            MARKED.with(|m| m.set(false));
             map_names(&mut d.item, &rename, true, skip);
+            if MARKED.with(|m| m.get()) && !ids.contains(t) {
+                marked.push(*t);
+            }
             for (old, new) in pairs {
                 if d.deps.remove(old) {
                     d.deps.insert(new.clone());
@@ -757,7 +763,8 @@ impl Db {
             self.defs.get_mut(id).unwrap().resolved = false;
         }
         self.resolve(&ids)?;
-        self.commit(&ids, &[])?;
+        let written: Vec<usize> = ids.iter().chain(&marked).copied().collect();
+        self.commit(&written, &[])?;
         Ok(ids.len())
     }
 
@@ -911,11 +918,19 @@ pub fn explicit(all: &std::collections::HashSet<String>, item: &Item) -> Item {
 /// From a name to what replaces it, if anything does.
 type Map<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+thread_local! {
+    /// Whether a name carrying the mark `::` has been given a new name.
+    static MARKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// `map` for a value's name, which may carry the mark `::` of a top-level
 /// definition hidden by a variable.
 fn map_value(map: Map, n: &str) -> Option<String> {
     match n.strip_prefix("::") {
-        Some(top) if map(n).is_none() => map(top).map(|to| format!("::{to}")),
+        Some(top) if map(n).is_none() => map(top).map(|to| {
+            MARKED.with(|m| m.set(true));
+            format!("::{to}")
+        }),
         _ => map(n),
     }
 }
@@ -948,12 +963,12 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
         EK::Local(n, _) => {
             // A function used as a value is written as a bare name.
             // (Not `none`, which as a value is the option that holds nothing.)
-            if let (true, Some(to), false) = (values, map_value(map, n), n == "none") {
+            if let (true, Some(to), false) = (values || n.starts_with("::"), map_value(map, n), n == "none") {
                 *n = to;
             }
         }
         EK::Call(n, args, _) => {
-            if let (true, Some(to)) = (values, map(n)) {
+            if let (true, Some(to)) = (values || n.starts_with("::"), map_value(map, n)) {
                 *n = to;
             }
             args.iter_mut().for_each(|a| rename_expr(a, map, values));
@@ -992,7 +1007,7 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
         }
         EK::Match(s) => rename_block(std::slice::from_mut(&mut **s), map, values),
         EK::FnRef(n, _) => {
-            if let (true, Some(to)) = (values, map_value(map, n)) {
+            if let (true, Some(to)) = (values || n.starts_with("::"), map_value(map, n)) {
                 *n = to;
             }
         }
@@ -1018,7 +1033,7 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
             unbind(outer);
         }
         EK::Context(n, _, _) => {
-            if let (true, Some(to)) = (values, map_value(map, n)) {
+            if let (true, Some(to)) = (values || n.starts_with("::"), map_value(map, n)) {
                 *n = to;
             }
         }

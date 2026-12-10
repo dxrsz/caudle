@@ -1002,10 +1002,13 @@ What round six found, and what was done:
   after being stored.
 - Not changed: `exit` prints no reference-count report (it did, and
   counted everything live as leaked; neither is right, and freeing on
-  `exit` is not done). `::f()` where a variable holding a function has the
-  name `f` is still written back without its `::`.
+  `exit` is not done).
+- Done after the round: `?` inside a function written in place (asked for
+  in four rounds) returns the error from it; `::f()` beside a variable `f`
+  holding a function reads back, and a rename reaches uses written
+  `::name`.
 - Asked for and not there: generic structs; constant lists and maps;
-  moving a value out of a field; `?` in functions written in place;
+  moving a value out of a field;
   statements other than `let` and calls before an arm's value;
   multi-line text literals; a name with a reserved word as a part
   (`ty::int`).

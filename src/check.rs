@@ -2496,7 +2496,12 @@ impl<'a> Ck<'a> {
             },
             EK::Call(name, args, callee) => {
                 self.call_want = want.cloned();
+                let top = name.starts_with("::");
                 let ty = self.call(name, args, callee, line);
+                // (The mark stays where a variable has the name, so that it is written back.)
+                if top && matches!(callee, Callee::Fn(_)) && self.scopes.iter().flatten().any(|v| v.0 == *name) {
+                    name.insert_str(0, "::");
+                }
                 self.call_want = None;
                 ty?
             }
