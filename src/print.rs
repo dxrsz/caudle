@@ -315,6 +315,8 @@ impl<'a> Pr<'a> {
                 format!("({})", a.join(", "))
             }
             EK::Try(v) => format!("{}?", self.expr(v, 7)),
+            EK::Leave(Some(v)) => format!("return {}", self.expr(v, 1)),
+            EK::Leave(None) => "return".to_string(),
             // A result is built with `ok(v)` or `err(message)`.
             EK::Variant(en, v, args, _) if en == "result" => {
                 let name = if v == "Ok" { "ok" } else { "err" };

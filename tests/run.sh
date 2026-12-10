@@ -113,6 +113,10 @@ load order
 export CAUDLE_RC_CHECK=1
 check order /dev/null "$W/want" "an argument keeps its value when a later one changes its variable"
 
+load leave
+{ cat tests/leave.out; echo "exit 0"; } > "$W/want"
+check leave /dev/null "$W/want" "return and fault as arms and branches of a value"
+
 load open
 { cat tests/open.out; echo "exit 0"; } > "$W/want"
 check open /dev/null "$W/want" "match mut changes a variant's fields where they are"

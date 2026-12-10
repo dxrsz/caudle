@@ -60,6 +60,11 @@ fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
         match &mut e.kind {
             EK::Call(_, args, _) | EK::ListLit(args) | EK::Tuple(args) | EK::Variant(_, _, args, _) => args.iter_mut().for_each(|a| walk(a, f)),
             EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) => walk(o, f),
+            EK::Leave(o) => {
+                if let Some(o) = o {
+                    walk(o, f)
+                }
+            }
             EK::Index(a, b) | EK::Bin(_, a, b) => {
                 walk(a, f);
                 walk(b, f);

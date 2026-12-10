@@ -938,6 +938,11 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
         }
         EK::Tuple(parts) => parts.iter_mut().for_each(|a| rename_expr(a, map, values)),
         EK::Try(v) => rename_expr(v, map, values),
+        EK::Leave(v) => {
+            if let Some(v) = v {
+                rename_expr(v, map, values)
+            }
+        }
         EK::Context(n, _, _) => {
             if let (true, Some(to)) = (values, map(n)) {
                 *n = to;

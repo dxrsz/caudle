@@ -211,6 +211,7 @@ pub fn kids(e: &Expr) -> Vec<&Expr> {
         EK::Call(_, args, _) | EK::ListLit(args) | EK::Tuple(args) | EK::Variant(_, _, args, _) => args.iter().collect(),
         EK::StructLit(_, fields) => fields.iter().map(|f| &f.1).collect(),
         EK::MapLit(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+        EK::Leave(o) => o.iter().map(|o| &**o).collect(),
         EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Context(_, _, o) => vec![&**o],
         EK::Index(a, b) | EK::Bin(_, a, b) => vec![&**a, &**b],
         EK::IfElse(a, b, c) => vec![&**a, &**b, &**c],
@@ -247,7 +248,8 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
                 entries.iter().for_each(|(_, v)| mark(v, line, out));
                 entries.iter().flat_map(|(k, v)| [k, v]).collect()
             }
-            EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Context(_, _, o) => vec![&**o],
+            EK::Leave(o) => o.iter().map(|o| &**o).collect(),
+        EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Context(_, _, o) => vec![&**o],
             EK::Index(a, b) | EK::Bin(_, a, b) => vec![&**a, &**b],
             EK::IfElse(a, b, c) => vec![&**a, &**b, &**c],
             _ => Vec::new(),
@@ -298,6 +300,16 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
             SK::Return(Some(v)) | SK::Expr(v) | SK::Expect(v) => expr(v, s.line, out),
             _ => {}
         }
+    }
+}
+
+/// Whether an expression leaves instead of producing a value: a `return`
+/// where a value was expected, or a call to `fault`.
+pub fn diverges(x: &Expr) -> bool {
+    match &x.kind {
+        EK::Leave(_) => true,
+        EK::Call(n, _, Callee::Rt(_)) => n.trim_start_matches('@') == "fault",
+        _ => false,
     }
 }
 
@@ -658,6 +670,8 @@ struct Ck<'a> {
     tparams: Vec<String>,
     /// What the arms of the `match` being checked as a value are to give.
     arm_want: Option<Ty>,
+    /// Whether what is being checked is an arm of a `match` used as a value.
+    arm_value: bool,
     /// Remarks made along the way, to go out with the notes.
     remarks: Vec<String>,
     at: std::cell::Cell<u32>,
@@ -775,6 +789,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         taken: Vec::new(),
         tparams: Vec::new(),
         arm_want: None,
+        arm_value: false,
         remarks: Vec::new(),
         at: std::cell::Cell::new(0),
         last_use: Default::default(),
@@ -1553,7 +1568,12 @@ impl<'a> Ck<'a> {
             }
             SK::Expr(x) => {
                 let want = self.arm_want.clone();
-                self.value(x, want.as_ref())?
+                self.value(x, want.as_ref())?;
+                // The first arm of a `match` used as a value says what the
+                // later ones are, so an empty `[]` there has a type.
+                if self.arm_value && want.is_none() && !diverges(x) && x.ty != Ty::Unit {
+                    self.arm_want = Some(x.ty.clone());
+                }
             }
             SK::LetTuple { names, mutable, init } => {
                 self.value(init, None)?;
@@ -2088,33 +2108,70 @@ impl<'a> Ck<'a> {
             EK::IfElse(c, a, b) => {
                 self.want(c, &Ty::Bool, "an `if` condition")?;
                 self.expr(a, want)?;
-                let t = a.ty.clone();
-                if t == Ty::Unit {
-                    return e(line, "the branches of an `if` used as a value must produce a value".into());
+                // A branch that leaves (`return`, `fault`) has no value, and
+                // the other says what the `if` is.
+                if diverges(a) {
+                    self.expr(b, want)?;
+                    if b.ty == Ty::Unit {
+                        return e(line, "one branch of an `if` used as a value must produce a value".into());
+                    }
+                    b.ty.clone()
+                } else {
+                    let t = a.ty.clone();
+                    if t == Ty::Unit {
+                        return e(line, "the branches of an `if` used as a value must produce a value (or leave: `return ...`, `fault(...)`)".into());
+                    }
+                    if matches!(b.kind, EK::Leave(_)) || matches!(&b.kind, EK::Call(n, _, _) if n.trim_start_matches('@') == "fault") {
+                        self.expr(b, None)?;
+                    } else {
+                        self.want(b, &t, "the `else` branch")?;
+                    }
+                    t
                 }
-                self.want(b, &t, "the `else` branch")?;
-                t
+            }
+            EK::Leave(v) => {
+                let ret = self.ret.clone();
+                match v {
+                    Some(x) => {
+                        if ret == Ty::Unit {
+                            return e(line, "this function returns nothing; add `-> type` to its signature".into());
+                        }
+                        self.want(x, &ret, "the returned value")?;
+                    }
+                    None if ret != Ty::Unit => return e(line, format!("`return` needs a value of type {ret}")),
+                    None => {}
+                }
+                Ty::Unit
             }
             // Checked as the statement it is, then every arm must have
             // produced a value of one type.
             EK::Match(s) => {
                 let outer = std::mem::replace(&mut self.arm_want, want.cloned());
+                let outer_value = std::mem::replace(&mut self.arm_value, true);
                 let checked = self.stmt(s);
                 self.arm_want = outer;
+                self.arm_value = outer_value;
                 checked?;
                 let SK::Match { arms, els, .. } = &s.kind else { unreachable!() };
                 let mut ty: Option<Ty> = None;
                 for body in arms.iter().map(|a| &a.body).chain(els.iter()) {
                     let Some(SK::Expr(v)) = body.first().map(|s| &s.kind) else { unreachable!() };
+                    // (An arm that leaves has no value to agree with.)
+                    if diverges(v) {
+                        continue;
+                    }
                     if v.ty == Ty::Unit {
-                        return e(v.line, "each arm of a `match` used as a value must produce a value".into());
+                        return e(v.line, "each arm of a `match` used as a value must produce a value (or leave: `return ...`, `fault(...)`)".into());
                     }
                     match &ty {
                         Some(t) if *t != v.ty => return e(v.line, format!("the arms of this `match` must all be {t}; this one is {}", v.ty)),
                         _ => ty = Some(v.ty.clone()),
                     }
                 }
-                ty.unwrap()
+                match ty {
+                    Some(t) => t,
+                    None => return e(line, "at least one arm of a `match` used as a value must produce a value".into()),
+                }
             }
             EK::FnRef(n, _) => return e(line, format!("unknown function `{n}`")),
             EK::Float(_) => Ty::Float,

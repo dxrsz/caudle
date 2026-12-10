@@ -666,21 +666,31 @@ impl<'a> Gen<'a> {
                 }
                 made
             }
+            // `return` where a value was expected. What the expression
+            // around it has in hand goes, as for an error met by `?`.
+            EK::Leave(v) => {
+                if let Some(v) = v {
+                    let x = self.val(v);
+                    let x = self.own(x, &v.ty, self.ret);
+                    self.line(&format!("res = {x};"));
+                }
+                for (x, xr) in self.live.clone() {
+                    self.line(&format!("{};", xr.free(&x)));
+                }
+                self.exit(None);
+                Val { c: "0".into(), r: Repr::W, owned: false }
+            }
             EK::IfElse(c, a, b) => {
                 let r = self.repr(&e.ty);
                 let c = self.expr(c);
                 let t = self.temp_as(r, r.zero());
                 self.line(&format!("if ({c}) {{"));
                 self.ind += 1;
-                let v = self.val(a);
-                let v = self.own(v, &e.ty, r);
-                self.line(&format!("{t} = {v};"));
+                self.branch(a, &e.ty, &t, r);
                 self.ind -= 1;
                 self.line("} else {");
                 self.ind += 1;
-                let v = self.val(b);
-                let v = self.own(v, &e.ty, r);
-                self.line(&format!("{t} = {v};"));
+                self.branch(b, &e.ty, &t, r);
                 self.ind -= 1;
                 self.line("}");
                 let owned = self.tracked(r, &e.ty);
@@ -1002,8 +1012,19 @@ impl<'a> Gen<'a> {
             return;
         };
         let Some(SK::Expr(v)) = body.first().map(|s| &s.kind) else { unreachable!() };
+        let ty = v.ty.clone();
+        self.branch(v, &ty, t, r);
+    }
+
+    /// One branch of an `if` or arm of a `match` used as a value: its value
+    /// goes into `t`, unless it leaves instead.
+    fn branch(&mut self, v: &Expr, ty: &Ty, t: &str, r: Repr) {
         let x = self.val(v);
-        let x = self.own(x, &v.ty, r);
+        if crate::check::diverges(v) {
+            self.done(&x);
+            return;
+        }
+        let x = self.own(x, ty, r);
         self.line(&format!("{t} = {x};"));
     }
 

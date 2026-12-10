@@ -132,6 +132,10 @@ pub enum EK {
     /// `expr?`: the value of a `result`, or return its error from the
     /// function. Only valid as the whole right-hand side of a statement.
     Try(Box<Expr>),
+    /// `return v` (or `return`) where a value was expected: as an arm of a
+    /// `match` or a branch of an `if` used as a value. It leaves the
+    /// function, so it has no value of its own.
+    Leave(Option<Box<Expr>>),
     /// The current value of a `context`: its name, id, and its default,
     /// which is what it reads as outside every `with`.
     Context(String, usize, Box<Expr>),
@@ -950,6 +954,19 @@ impl Parser {
         }
     }
 
+    /// What an arm or branch used as a value holds: an expression, or a
+    /// `return`, which leaves the function instead of producing one.
+    fn arm_value(&mut self) -> R<Expr> {
+        if !self.is_kw("return") {
+            return self.expr();
+        }
+        let line = self.line();
+        self.p += 1;
+        self.skip_nl();
+        let v = if self.is_sym("}") { None } else { Some(Box::new(self.expr()?)) };
+        Ok(ex(EK::Leave(v), line))
+    }
+
     fn stmt(&mut self) -> R<Stmt> {
         let line = self.line();
         let kw = match self.peek() {
@@ -1265,7 +1282,7 @@ impl Parser {
                 let branch = |p: &mut Parser| -> R<Expr> {
                     p.expect("{")?;
                     p.skip_nl();
-                    let v = p.expr()?;
+                    let v = p.arm_value()?;
                     p.skip_nl();
                     if !p.is_sym("}") {
                         return Err(format!("line {}: as a value, each branch of `if` is one expression: `if c {{ a }} else {{ b }}`", p.line()));
@@ -1289,7 +1306,7 @@ impl Parser {
                     p.expect("{")?;
                     p.skip_nl();
                     let line = p.line();
-                    let v = p.expr()?;
+                    let v = p.arm_value()?;
                     p.skip_nl();
                     if !p.is_sym("}") {
                         return Err(format!("line {}: as a value, each arm of `match` is one expression: `match x {{ A(n) {{ n + 1 }} else {{ 0 }} }}`", p.line()));
@@ -1510,7 +1527,7 @@ fn has_call(e: &Expr) -> bool {
         EK::Variant(_, _, args, _) => args.iter().any(has_call),
         EK::StructLit(_, fields) => fields.iter().any(|f| has_call(&f.1)),
         EK::MapLit(entries) => entries.iter().any(|(k, v)| has_call(k) || has_call(v)),
-        EK::Try(_) => true,
+        EK::Try(_) | EK::Leave(_) => true,
         _ => false,
     }
 }

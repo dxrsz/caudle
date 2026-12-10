@@ -1,0 +1,37 @@
+enum Op { Add(n: int), Stop, Bad(why: text) }
+fn load(t: text) -> result[list[int]] {
+  if t == "" { return err("empty") }
+  return ok([len(t), 2])
+}
+fn first(t: text) -> int {
+  let xs = match load(t) { ok(v) { v } err(_) { [] } }
+  let ys = match load(t) { ok(v) { v } err(_) { return -1 } }
+  let n = if len(ys) > 1 { ys[1] } else { return -2 }
+  return len(xs) * 100 + ys[0] * 10 + n
+}
+fn run(ops: list[Op]) -> text {
+  var total = 0
+  var log: list[text] = []
+  for op in ops {
+    let step = [str(total)] + [match op { Add(n) { str(n) } Stop { return join(log, ",") + " stopped" } Bad(why) { fault(why) } }]
+    push(log, join(step, "+"))
+    total += match op { Add(n) { n } else { 0 } }
+  }
+  return join(log, ",")
+}
+fn quiet(xs: list[int]) {
+  let n = if len(xs) > 0 { xs[0] } else { return }
+  print(n)
+}
+fn pick(c: bool) -> int {
+  return if c { 1 } else { fault("no") }
+}
+fn main() {
+  print(first("abc"))
+  print(first(""))
+  print(run([Op.Add(1), Op.Add(2)]))
+  print(run([Op.Add(1), Op.Stop, Op.Add(2)]))
+  quiet([])
+  quiet([7])
+  print(pick(true))
+}

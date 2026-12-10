@@ -758,6 +758,17 @@ impl<'a> Machine<'a> {
                 }
                 self.made(p)
             }
+            // `return` where a value was expected: the function's result is
+            // set, and everything on the way out lets go of what it holds,
+            // as for an error met by `?`.
+            EK::Leave(v) => {
+                let r = v.as_ref().map_or(0, |v| self.eval(v, f));
+                if !self.bail.get() {
+                    self.bail_value.set(r);
+                    self.bail.set(true);
+                }
+                0
+            }
             EK::IfElse(c, a, b) => {
                 if self.eval(c, f) != 0 {
                     self.eval(a, f)

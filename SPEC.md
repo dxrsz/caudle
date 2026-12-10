@@ -643,6 +643,17 @@ return match lookup(table, key) { ok(v) { v } err(_) { fallback } }
 The arms must all give the same type. It may be written over several lines;
 it is stored on one.
 
+An arm of a `match` used as a value, or a branch of an `if` used as a value,
+may leave instead of giving a value: `return ...` (the enclosing function
+returns) or a call to `fault`. That is how to take the value out of a
+`result` or stop:
+
+```
+let rows = match csv::parse(input) { ok(r) { r } err(e) { return err("bad input: " + e) } }
+let n = if len(xs) > 0 { xs[0] } else { return 0 }
+let cfg = match load() { ok(c) { c } err(e) { fault(e) } }
+```
+
 ## Statements
 
 One statement per line (or separate with `;`). A line may continue after a
