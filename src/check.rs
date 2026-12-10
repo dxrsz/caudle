@@ -818,6 +818,22 @@ pub fn local_types<'b>(f: &'b FnDef) -> Vec<Option<&'b Ty>> {
     types
 }
 
+/// Whether a local is somewhere given a whole new value that does not
+/// come from its old one.
+fn renewed(body: &[Stmt], slot: usize) -> bool {
+    body.iter().any(|s| match &s.kind {
+        SK::Assign(Expr { kind: EK::Local(name, at), .. }, v) if *at == slot => {
+            let mut used = Vec::new();
+            free_names(v, &mut used);
+            !used.contains(name)
+        }
+        SK::If(_, a, b) => renewed(a, slot) || renewed(b, slot),
+        SK::While(_, body) | SK::For { body, .. } | SK::ForEach { body, .. } | SK::With { body, .. } => renewed(body, slot),
+        SK::Match { arms, els, .. } => arms.iter().any(|a| renewed(&a.body, slot)) || els.as_ref().is_some_and(|b| renewed(b, slot)),
+        _ => false,
+    })
+}
+
 /// The locals a function assigns to after they are first given a value.
 pub fn assigned(body: &[Stmt], to: &mut Vec<bool>) {
     for s in body {
@@ -1134,7 +1150,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 if let (Some(put), Some(changed)) = (stored.get(slot), changes.get(slot)) {
                     // (A value changed again and then used is a value being
                     // worked on, with an earlier state of it kept on purpose.)
-                    if changed > put && uses.get(slot).map_or(true, |u| u <= changed) {
+                    // (One given a fresh value after being stored, `cur = []`,
+                    // is being started again, not changed.)
+                    if changed > put && uses.get(slot).map_or(true, |u| u <= changed) && !renewed(&f.body, *slot) {
                         notes.push((
                             item.name.clone(),
                             format!("line {put}: `{name}` is stored here, and what is stored is the value as it is at that moment: the changes made to `{name}` after it (line {changed}) are not in what was stored. Store it after changing it, or change it where it was stored"),
@@ -1199,7 +1217,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 if let (Some(put), Some(changed)) = (stored.get(slot), changes.get(slot)) {
                     // (A value changed again and then used is a value being
                     // worked on, with an earlier state of it kept on purpose.)
-                    if changed > put && uses.get(slot).map_or(true, |u| u <= changed) {
+                    // (One given a fresh value after being stored, `cur = []`,
+                    // is being started again, not changed.)
+                    if changed > put && uses.get(slot).map_or(true, |u| u <= changed) && !renewed(&f.body, *slot) {
                         notes.push((
                             item.name.clone(),
                             format!("line {put}: `{name}` is stored here, and what is stored is the value as it is at that moment: the changes made to `{name}` after it (line {changed}) are not in what was stored. Store it after changing it, or change it where it was stored"),
@@ -2863,7 +2883,10 @@ impl<'a> Ck<'a> {
             if let Some(i) = chosen.iter().position(|c| c.is_none()) {
                 return e(line, format!("nothing here says what `{}` is for `{name}`: no argument does, so use the call where its type is known (a `return`, an argument, `let x: TYPE = {}(...)`)", names.unwrap()[i], leaf(name)));
             }
-            if let Some(i) = chosen.iter().position(|c| matches!(c, Some(Ty::Unit))) {
+            // (A plain `result` is a result of nothing: `fail[T]() -> result[T]`
+            // may be one, when nothing else mentions `T`.)
+            let plain = |i: usize| matches!(ret, Ty::Result(t) if matches!(&**t, Ty::Var(_, k) if *k == i)) && !params.iter().any(|p| mentions(p, i));
+            if let Some(i) = chosen.iter().position(|c| matches!(c, Some(Ty::Unit))).filter(|i| !plain(*i)) {
                 return e(line, format!("`{name}` needs a value for `{}`, and what it is given here gives nothing (a function that returns no value)", names.unwrap()[i]));
             }
             let ret = &subst(ret, &chosen);

@@ -674,4 +674,10 @@ both "false 0 false 3 "; reg $? "a call typed only by its result waits for a nei
 r4 'fn main() {\n  var n = 0\n  for i in range(0, 9000000000000000000) {\n    n += 1\n    if n == 5 { break }\n  }\n  print(n)\n}\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 5 ]; reg $? "the interpreter counts a loop over range"
 
+r4 'fn fail[T](msg: text) -> result[T] {\n  return err("oops: " + msg)\n}\nfn check(n: int) -> result {\n  if n < 0 { return fail("negative") }\n  return ok()\n}\nfn main() { print(is_ok(check(1)) && !is_ok(check(-1))) }\n' > /dev/null
+both "true "; reg $? "a result-only type parameter may be nothing, for a plain result"
+r4 'fn chunks_of(xs: list[int]) -> list[list[int]] {\n  var out: list[list[int]] = []\n  var cur: list[int] = []\n  for x in xs {\n    if x == 0 {\n      push(out, cur)\n      cur = []\n    } else {\n      push(cur, x)\n    }\n  }\n  return out\n}\nfn main() { print(len(chunks_of([1, 0, 2, 0]))) }\n' | grep -q 'is stored here'; [ $? = 1 ]; reg $? "no stored-then-changed note for a variable started again"
+r4 'struct Db { rows: list[int] }\nfn main() {\n  var db = Db { rows: [] }\n  for i in 0..300 {\n    let t = db\n    push(db.rows, i + len(t.rows))\n  }\n  print(len(db.rows))\n}\n' > /dev/null
+CAUDLE_COPY_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q '^\[copies\] 600 values'; reg $? "CAUDLE_COPY_STATS reports what was copied before a change"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

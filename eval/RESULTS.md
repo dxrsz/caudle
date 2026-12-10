@@ -834,9 +834,9 @@ the agent could not write an unboxed tagged value. That is the ceiling.
 
 After the round, release builds were changed to put the hottest runtime
 functions (reference counting, list indexing) into the code that calls
-them. The same VM, rebuilt, at the 10x sizes: fib 0.47 s (CPython 0.26),
+them. The same VM, rebuilt, at the 10x sizes: fib 0.36 s (CPython 0.26),
 sieve 0.92 (0.33), loop 0.89 (1.59), word counting 0.80 (0.82). So level
-or ahead on two and still 1.8 to 2.8 times behind on calls and list
+or ahead on two and still 1.4 to 2.8 times behind on calls and list
 indexing, where each boxed value costs an allocation.
 
 The hunter ran about 640 programs every way a program can run, with
@@ -940,3 +940,72 @@ What round five found, and what was done:
   option; `break` in an arm of a value `match`; `rm-field`; `add-param`
   stopping partway up a chain of callers or crossing a function used as a
   value; where a fault happened, in a built executable.
+
+## Round six: a SQL database engine, and a hunt through the newest features
+
+The builder wrote a relational engine: typed tables with NULL, a B+ tree
+index, a parser for a SQL subset (joins, GROUP BY and HAVING, ORDER BY,
+LIMIT, UPDATE, DELETE, DISTINCT), a planner with predicate pushdown, index
+use and hash joins, an executor, save and load, and 37 tests. Results match
+sqlite3 on every benchmark query. Timings on 300,000 users and 300,000
+orders, release build, against Python's `sqlite3` in memory and, for three
+queries, plain Python with lists and dicts (ms, median of 3; the machine
+was noisy, about 30% on runs under 20 ms):
+
+| statement | first version | after optimising | sqlite3 | plain Python |
+|---|---:|---:|---:|---:|
+| load, 600 INSERTs of 1000 rows | 352,200 | 170 | 220 | |
+| CREATE INDEX | 47 | 15 | 34 | |
+| 1000 point lookups | 9.2 | 3.8 | 3.2 | |
+| COUNT/AVG with a WHERE | 35 | 17 | 7.8 | 17.6 |
+| GROUP BY city with HAVING | 39 | 36 | 65 | 56 |
+| JOIN, filter, ORDER BY, LIMIT 10 | 30 | 12 | 4.9 | 74 |
+| JOIN with COUNT/SUM | 85 | 42 | 129 | |
+| LIKE '%77%' | 32 | 20 | 9.1 | |
+| ORDER BY ... DESC LIMIT 5 | 177 | 13 | 7.7 | |
+| LEFT JOIN ... IS NULL | 217 | 146 | 132 | |
+| UPDATE | 52 | 5.7 | 4.4 | |
+| DELETE | 39 | 19 to 34 | 8.5 | |
+
+So against sqlite, a C engine, this is 1.5 to 3 times slower on scans and
+filters and faster on hash aggregation and the large join; against plain
+Python it is level on a filtered count and ahead on the other two. About
+30% of the remaining time is allocation and freeing.
+
+The first version took 352 seconds to load. The cause was the language's
+own semantics working as designed: a copy of the table was held while rows
+were pushed onto the original, so every push copied every row. Nothing
+warned. The agent found it with a profiler. `CAUDLE_COPY_STATS=1` now
+reports how much was copied this way, and the reference says what to look
+for.
+
+The hunter ran about 1,330 programs, 1,080 of them generated, every way a
+program can run. Nothing differed between ways of running and nothing
+leaked.
+
+What round six found, and what was done:
+
+- Fourteen bugs between the two agents, all fixed. Two gave wrong results.
+  A function written in place did not copy in a variable read only by a
+  `let` line of an arm, so the name fell through to a definition of the
+  same name (new with arm `let` lines, added after round four). And `::name`
+  for a top-level constant or context read a variable of that name
+  instead; `show` and `show --stored` also dropped the `::`, so a listing
+  could put back as a different program.
+- The reference's own example of constants was refused: an arm could not
+  name a constant in another scope. An arm naming a variable that hid a
+  constant was compared with the variable.
+- The interpreter still built the whole list for a loop over `range`.
+- A call typed only by its result did not wait for a neighbour's type as
+  `none` and `[]` do, and could not stand for a plain `result`.
+- A false note about a stored value for a variable given a fresh value
+  after being stored.
+- Not changed: `exit` prints no reference-count report (it did, and
+  counted everything live as leaked; neither is right, and freeing on
+  `exit` is not done). `::f()` where a variable holding a function has the
+  name `f` is still written back without its `::`.
+- Asked for and not there: generic structs; constant lists and maps;
+  moving a value out of a field; `?` in functions written in place;
+  statements other than `let` and calls before an arm's value;
+  multi-line text literals; a name with a reserved word as a part
+  (`ty::int`).

@@ -135,11 +135,20 @@ static void tr_mem_report(void) {
   fprintf(stderr, "[rc] %zu blocks made, %zu never freed\n", tr_made, tr_made - tr_freed - tr_forevers);
 }
 
+/* CAUDLE_COPY_STATS=1: how much was copied because a value about to be
+ * changed was also held somewhere else. */
+static size_t tr_copies, tr_copied;
+static void tr_copy_report(void) {
+  fprintf(stderr, "[copies] %zu values were copied before a change because something else held them too: %zu items in all (%.1f MB)\n",
+          tr_copies, tr_copied, (double)tr_copied * 8 / 1e6);
+}
+
 static void tr_mem_init(void) {
   tr_mem_ready = 1;
 #ifndef __wasm__
   if (getenv("CAUDLE_RC_CHECK")) tr_check = 1;
   if (getenv("CAUDLE_RC_STATS")) atexit(tr_mem_report);
+  if (getenv("CAUDLE_COPY_STATS")) atexit(tr_copy_report);
 #endif
 }
 
@@ -1266,6 +1275,8 @@ HOT int64_t tr_own(int64_t at) {
   int64_t *slot = (int64_t *)at, w = *slot;
   if (TR_H(w)->rc == 1) return w;
   int64_t c = tr_clone(w);
+  tr_copies++;
+  tr_copied += TR_H(w)->kind == TR_LIST ? (size_t)((tr_list *)w)->len : TR_H(w)->kind == TR_REC ? TR_H(w)->words : 16;
   tr_drop(w);
   *slot = c;
   return c;
