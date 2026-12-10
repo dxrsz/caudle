@@ -1,0 +1,192 @@
+scope std::random
+
+// A random number generator's whole state, as a plain value: copy it to replay
+// a sequence. Make one with `rng(seed)`; every drawing function takes it `mut`.
+// The generator is xoshiro256** (Blackman and Vigna, 2018), seeded by running
+// SplitMix64 from the seed, as its authors recommend.
+struct Rng { s0: int, s1: int, s2: int, s3: int }
+
+// A generator whose sequence is fixed by `seed`: the same seed always gives the same numbers.
+fn rng(seed: int) -> Rng {
+  var x = seed
+  let a = _splitmix(x)
+  let b = _splitmix(x)
+  let c = _splitmix(x)
+  let d = _splitmix(x)
+  return Rng { s0: a, s1: b, s2: c, s3: d }
+}
+
+// The next 64 random bits as an int (any int, negative included), advancing the generator.
+fn bits(mut r: Rng) -> int {
+  let out = _rotl(r.s1 * 5, 7) * 9
+  let t = shift_left(r.s1, 17)
+  r.s2 = bit_xor(r.s2, r.s0)
+  r.s3 = bit_xor(r.s3, r.s1)
+  r.s1 = bit_xor(r.s1, r.s2)
+  r.s0 = bit_xor(r.s0, r.s3)
+  r.s2 = bit_xor(r.s2, t)
+  r.s3 = _rotl(r.s3, 45)
+  return out
+}
+
+// A whole number from 0 up to but not including n, every value equally likely; 0 when n <= 0.
+fn below(mut r: Rng, n: int) -> int {
+  if n <= 1 { return 0 }
+  let most = 9223372036854775807
+  while true {
+    let x = _lsr(bits(r), 1)
+    let rem = x % n
+    if x - rem <= most - (n - 1) { return rem }
+  }
+  return 0
+}
+
+// A whole number from lo to hi, both included, every value equally likely (lo and hi may come in either order).
+fn randint(mut r: Rng, lo: int, hi: int) -> int {
+  let a = min(lo, hi)
+  let b = max(lo, hi)
+  let span = b - a + 1
+  if span > 0 { return a + below(r, span) }
+  // the range holds more than 2^63 values: draw until one falls inside
+  while true {
+    let x = bits(r)
+    if x >= a && x <= b { return x }
+  }
+  return a
+}
+
+// A float in [0, 1): one of the 2^53 evenly spaced values, every one equally likely.
+fn random(mut r: Rng) -> float {
+  return float(_lsr(bits(r), 11)) * 1.1102230246251565e-16
+}
+
+// A float in [lo, hi) (or (hi, lo] if hi < lo), evenly spread.
+fn uniform(mut r: Rng, lo: float, hi: float) -> float {
+  return lo + (hi - lo) * random(r)
+}
+
+// true with probability p (p <= 0 is never, p >= 1 is always).
+fn chance(mut r: Rng, p: float) -> bool {
+  return random(r) < p
+}
+
+// A normally distributed float with mean mu and standard deviation sigma (Marsaglia's polar method).
+fn gauss(mut r: Rng, mu: float, sigma: float) -> float {
+  while true {
+    let u = 2.0 * random(r) - 1.0
+    let v = 2.0 * random(r) - 1.0
+    let s = u * u + v * v
+    if s > 0.0 && s < 1.0 {
+      return mu + sigma * u * sqrt(-2.0 * _ln(s) / s)
+    }
+  }
+  return mu
+}
+
+// One item of xs, each equally likely; an error if xs is empty.
+fn choice[T](mut r: Rng, xs: list[T]) -> result[T] {
+  if len(xs) == 0 { return err("choice: the list is empty, so there is nothing to choose") }
+  return ok(xs[below(r, len(xs))])
+}
+
+// One item of xs, picked with probability proportional to its weight; an error if the weights do not fit.
+fn weighted_choice[T](mut r: Rng, xs: list[T], weights: list[float]) -> result[T] {
+  if len(xs) != len(weights) {
+    return err("weighted_choice: " + str(len(xs)) + " items but " + str(len(weights)) + " weights; give one weight per item")
+  }
+  var total = 0.0
+  var last = -1
+  for i in 0..len(weights) {
+    let w = weights[i]
+    if !(w >= 0.0) || w > 1.0e300 {
+      return err("weighted_choice: weight " + str(i) + " is " + str(w) + "; weights must be finite and not negative")
+    }
+    if w > 0.0 { last = i }
+    total += w
+  }
+  if last < 0 { return err("weighted_choice: every weight is zero (or there are no items), so nothing can be chosen") }
+  let u = random(r) * total
+  var acc = 0.0
+  for i in 0..len(weights) {
+    acc += weights[i]
+    if weights[i] > 0.0 && u < acc { return ok(xs[i]) }
+  }
+  return ok(xs[last])
+}
+
+// Puts the items of xs in a random order, every order equally likely (Fisher-Yates).
+fn shuffle[T](mut r: Rng, mut xs: list[T]) {
+  var i = len(xs) - 1
+  while i > 0 {
+    let j = below(r, i + 1)
+    let tmp = xs[i]
+    xs[i] = xs[j]
+    xs[j] = tmp
+    i -= 1
+  }
+}
+
+// k different items of xs (different positions), in random order; an error if k is negative or more than len(xs).
+fn sample[T](mut r: Rng, xs: list[T], k: int) -> result[list[T]] {
+  if k < 0 || k > len(xs) {
+    return err("sample: cannot take " + str(k) + " items from a list of " + str(len(xs)))
+  }
+  var pool = xs
+  var out: list[T] = []
+  for i in 0..k {
+    let j = i + below(r, len(pool) - i)
+    let tmp = pool[i]
+    pool[i] = pool[j]
+    pool[j] = tmp
+    push(out, pool[i])
+  }
+  return ok(out)
+}
+
+// (internal) The next SplitMix64 output, advancing x.
+fn _splitmix(mut x: int) -> int {
+  x = x - 7046029254386353131
+  var z = x
+  z = bit_xor(z, _lsr(z, 30)) * -4658895280553007687
+  z = bit_xor(z, _lsr(z, 27)) * -7723592293110705685
+  return bit_xor(z, _lsr(z, 31))
+}
+
+// (internal) x shifted right by n (1 to 63) places, filling with zeros.
+fn _lsr(x: int, n: int) -> int {
+  return bit_and(shift_right(x, n), shift_left(1, 64 - n) - 1)
+}
+
+// (internal) x rotated left by k (1 to 63) places.
+fn _rotl(x: int, k: int) -> int {
+  return bit_or(shift_left(x, k), _lsr(x, 64 - k))
+}
+
+// (internal) The natural logarithm of x > 0.
+fn _ln(x: float) -> float {
+  var m = x
+  var e = 0
+  while m >= 2.0 {
+    m = m / 2.0
+    e += 1
+  }
+  while m < 1.0 {
+    m = m * 2.0
+    e -= 1
+  }
+  if m > 1.4142135623730951 {
+    m = m / 2.0
+    e += 1
+  }
+  let u = (m - 1.0) / (m + 1.0)
+  let u2 = u * u
+  var term = u
+  var sum = 0.0
+  var k = 1
+  while k < 60 {
+    sum += term / float(k)
+    term = term * u2
+    k += 2
+  }
+  return 2.0 * sum + float(e) * 0.6931471805599453
+}

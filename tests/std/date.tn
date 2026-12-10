@@ -1,0 +1,391 @@
+scope std::date
+test days_agree_with_an_independent_calendar {
+  // about two thousand days, through century and 400-year rules
+  expect _test_walk(1600, 400)? == 400
+  expect _test_walk(1899, 500)? == 500
+  expect _test_walk(1969, 400)? == 400
+  expect _test_walk(1999, 400)? == 400
+  expect _test_walk(2099, 400)? == 400
+  expect _test_walk(2400, 70)? == 70
+  expect _test_walk(9999, 400)? == 400
+  expect _test_walk(-1, 400)? == 400
+  expect _test_walk(-401, 400)? == 400
+}
+
+test known_days {
+  expect date(1970, 1, 1)?.days == 0
+  expect date(2026, 3, 9)?.days == 20521
+  expect date(1900, 1, 1)?.days == -25567
+  expect date(1, 1, 1)?.days == -719162
+  expect date(2000, 1, 1)?.days == 10957
+  expect date(1582, 10, 15)?.days == -141427
+  let d = date(2026, 12, 9)?
+  expect year(d) == 2026 && month(d) == 12 && day(d) == 9
+  let far = date(999999, 12, 31)?
+  expect year(far) == 999999 && month(far) == 12 && day(far) == 31
+  let early = date(-999999, 1, 1)?
+  expect year(early) == -999999 && month(early) == 1 && day(early) == 1
+}
+
+test date_refuses_impossible_days {
+  expect !is_ok(date(2026, 2, 29))
+  expect is_ok(date(2024, 2, 29))
+  expect !is_ok(date(1900, 2, 29))
+  expect is_ok(date(2000, 2, 29))
+  expect !is_ok(date(2026, 4, 31))
+  expect !is_ok(date(2026, 13, 1))
+  expect !is_ok(date(2026, 0, 1))
+  expect !is_ok(date(2026, 1, 0))
+  expect !is_ok(date(2026, 1, -1))
+  expect !is_ok(date(1000000, 1, 1))
+  match date(2026, 2, 30) {
+    ok(d) { expect false }
+    err(m) { expect m == "date: day 30 is not in February 2026, which has days 1 to 28" }
+  }
+  match date(2026, 13, 1) {
+    ok(d) { expect false }
+    err(m) { expect m == "date: month 13 is not a month; months are 1 to 12" }
+  }
+}
+
+test leap_years_and_month_lengths {
+  expect is_leap(2024)
+  expect !is_leap(2026)
+  expect !is_leap(1900)
+  expect is_leap(2000)
+  expect !is_leap(2100)
+  expect is_leap(2400)
+  expect is_leap(0)
+  expect is_leap(-4)
+  expect !is_leap(-100)
+  expect is_leap(-400)
+  expect days_in_month(2024, 2) == 29
+  expect days_in_month(2026, 2) == 28
+  expect days_in_month(2026, 1) == 31
+  expect days_in_month(2026, 4) == 30
+  expect days_in_month(2026, 12) == 31
+  expect days_in_month(2026, 0) == 0
+  expect days_in_month(2026, 13) == 0
+  for y in 1890..2110 {
+    for m in 1..13 { expect days_in_month(y, m) == _test_month_len(y, m) }
+  }
+}
+
+test weekdays_and_names {
+  expect weekday(date(1970, 1, 1)?) == 3
+  expect weekday(date(2026, 3, 9)?) == 0
+  expect weekday(date(2026, 12, 9)?) == 2
+  expect weekday(date(1969, 12, 28)?) == 6
+  expect weekday(date(1, 1, 1)?) == 0
+  expect weekday(date(-1, 12, 31)?) == 4
+  expect weekday_name(date(2026, 12, 9)?) == "Wednesday"
+  expect weekday_name(date(2026, 3, 8)?) == "Sunday"
+  expect month_name(1) == "January"
+  expect month_name(12) == "December"
+  expect month_name(0) == ""
+  expect month_name(13) == ""
+}
+
+test day_of_year_counts {
+  expect day_of_year(date(2026, 1, 1)?) == 1
+  expect day_of_year(date(2026, 12, 31)?) == 365
+  expect day_of_year(date(2024, 12, 31)?) == 366
+  expect day_of_year(date(2026, 3, 9)?) == 68
+  expect day_of_year(date(2024, 3, 1)?) == 61
+  expect day_of_year(date(-5, 12, 31)?) == 365
+}
+
+test iso_weeks {
+  expect iso_week(date(2026, 1, 1)?) == (2026, 1)
+  expect iso_week(date(2027, 1, 1)?) == (2026, 53)
+  expect iso_week(date(2008, 12, 29)?) == (2009, 1)
+  expect iso_week(date(2010, 1, 3)?) == (2009, 53)
+  expect iso_week(date(2020, 12, 31)?) == (2020, 53)
+  expect iso_week(date(2021, 1, 3)?) == (2020, 53)
+  expect iso_week(date(2021, 1, 4)?) == (2021, 1)
+  expect iso_week(date(2026, 12, 9)?) == (2026, 50)
+  expect iso_week(date(2000, 1, 1)?) == (1999, 52)
+  expect iso_week(date(2024, 12, 30)?) == (2025, 1)
+  expect iso_week(date(1, 1, 1)?) == (1, 1)
+  // every Monday starts a new week, and weeks run 1 to 52 or 53
+  var d = date(1999, 1, 4)?
+  for i in 0..1500 {
+    let (wy, w) = iso_week(d)
+    let (py, pw) = iso_week(add_days(d, -1))
+    if weekday(d) == 0 {
+      expect wy == py && w == pw + 1 || wy == py + 1 && w == 1 && (pw == 52 || pw == 53)
+    } else {
+      expect wy == py && w == pw
+    }
+    d = add_days(d, 1)
+  }
+}
+
+test adding_days_and_between {
+  let d = date(2026, 3, 9)?
+  expect iso(add_days(d, 1)) == "2026-03-10"
+  expect iso(add_days(d, -9)) == "2026-02-28"
+  expect iso(add_days(d, 365)) == "2027-03-09"
+  expect iso(add_days(date(2024, 2, 28)?, 1)) == "2024-02-29"
+  expect iso(add_days(date(1969, 12, 31)?, 1)) == "1970-01-01"
+  expect add_days(d, 0) == d
+  expect days_between(date(2026, 1, 1)?, date(2027, 1, 1)?) == 365
+  expect days_between(date(2024, 1, 1)?, date(2025, 1, 1)?) == 366
+  expect days_between(date(2027, 1, 1)?, date(2026, 1, 1)?) == -365
+  expect days_between(date(1, 1, 1)?, date(2001, 1, 1)?) == 730485
+  expect days_between(d, d) == 0
+}
+
+test adding_months_clamps_the_day {
+  expect iso(add_months(date(2026, 1, 31)?, 1)) == "2026-02-28"
+  expect iso(add_months(date(2024, 1, 31)?, 1)) == "2024-02-29"
+  expect iso(add_months(date(2026, 3, 31)?, 1)) == "2026-04-30"
+  expect iso(add_months(date(2026, 3, 31)?, -1)) == "2026-02-28"
+  expect iso(add_months(date(2026, 11, 15)?, 3)) == "2027-02-15"
+  expect iso(add_months(date(2026, 1, 15)?, -1)) == "2025-12-15"
+  expect iso(add_months(date(2026, 1, 15)?, -13)) == "2024-12-15"
+  expect iso(add_months(date(2026, 1, 15)?, 24)) == "2028-01-15"
+  expect iso(add_months(date(2026, 5, 9)?, 0)) == "2026-05-09"
+  expect iso(add_months(date(0, 1, 31)?, -1)) == "-0001-12-31"
+  expect iso(add_years(date(2024, 2, 29)?, 1)) == "2025-02-28"
+  expect iso(add_years(date(2024, 2, 29)?, 4)) == "2028-02-29"
+  expect iso(add_years(date(2024, 2, 29)?, -100)) == "1924-02-29"
+  expect iso(add_years(date(2000, 2, 29)?, 100)) == "2100-02-28"
+  expect iso(add_years(date(2026, 3, 9)?, -2100)) == "-0074-03-09"
+}
+
+test comparing_days {
+  let a = date(2026, 3, 9)?
+  let b = date(2026, 3, 10)?
+  expect compare(a, b) == -1
+  expect compare(b, a) == 1
+  expect compare(a, a) == 0
+  expect before(a, b) && !before(b, a) && !before(a, a)
+  expect after(b, a) && !after(a, b) && !after(a, a)
+  expect before(date(1969, 12, 31)?, date(1970, 1, 1)?)
+}
+
+test month_ends_and_next_weekday {
+  expect iso(first_of_month(date(2026, 3, 9)?)) == "2026-03-01"
+  expect iso(last_of_month(date(2026, 3, 9)?)) == "2026-03-31"
+  expect iso(last_of_month(date(2026, 2, 1)?)) == "2026-02-28"
+  expect iso(last_of_month(date(2024, 2, 10)?)) == "2024-02-29"
+  expect iso(last_of_month(date(1900, 2, 10)?)) == "1900-02-28"
+  expect iso(first_of_month(date(2026, 1, 1)?)) == "2026-01-01"
+  expect iso(last_of_month(date(2026, 12, 31)?)) == "2026-12-31"
+  let mon = date(2026, 3, 9)?
+  expect iso(next_weekday(mon, 0)) == "2026-03-16"
+  expect iso(next_weekday(mon, 1)) == "2026-03-10"
+  expect iso(next_weekday(mon, 6)) == "2026-03-15"
+  expect iso(next_weekday(date(2026, 3, 15)?, 0)) == "2026-03-16"
+  expect iso(next_weekday(mon, 7)) == "2026-03-16"
+  expect iso(next_weekday(mon, -1)) == "2026-03-15"
+  // on or after: start from the day before
+  expect iso(next_weekday(add_days(mon, -1), 0)) == "2026-03-09"
+  for i in 0..7 {
+    let n = next_weekday(add_days(mon, i), 4)
+    expect weekday(n) == 4
+    let gap = days_between(add_days(mon, i), n)
+    expect gap >= 1 && gap <= 7
+  }
+}
+
+test format_patterns {
+  let d = date(2026, 3, 9)?
+  expect iso(d) == "2026-03-09"
+  expect format(d, "dddd D MMMM YYYY") == "Monday 9 March 2026"
+  expect format(d, "ddd, DD MMM YYYY") == "Mon, 09 Mar 2026"
+  expect format(d, "D/M/YYYY") == "9/3/2026"
+  expect format(d, "MM/DD/YYYY") == "03/09/2026"
+  expect format(d, "YYYYMMDD") == "20260309"
+  expect format(d, "[Day] D [of] MMMM") == "Day 9 of March"
+  expect format(d, "YYYY-MM-DD hh:mm:ss") == "2026-03-09 00:00:00"
+  expect format(d, "") == ""
+  expect format(d, "[unclosed") == "unclosed"
+  expect iso(date(44, 3, 15)?) == "0044-03-15"
+  expect iso(date(-44, 3, 15)?) == "-0044-03-15"
+  expect iso(date(12026, 1, 2)?) == "12026-01-02"
+  expect format(date(2026, 12, 25)?, "D MMM") == "25 Dec"
+}
+
+test parse_iso_dates {
+  expect parse("2026-03-09")?.days == 20521
+  expect parse("1970-01-01")?.days == 0
+  expect iso(parse("-0044-03-15")?) == "-0044-03-15"
+  expect iso(parse("12026-01-02")?) == "12026-01-02"
+  expect iso(parse("2024-02-29")?) == "2024-02-29"
+  expect !is_ok(parse("2026-02-29"))
+  expect !is_ok(parse(""))
+  expect !is_ok(parse("2026-3-9"))
+  expect !is_ok(parse("2026/03/09"))
+  expect !is_ok(parse("2026-03-09x"))
+  expect !is_ok(parse("26-03-09"))
+  expect !is_ok(parse(" 2026-03-09"))
+  match parse("2026/03/09") {
+    ok(d) { expect false }
+    err(m) { expect m == "\"2026/03/09\" does not match the pattern \"YYYY-MM-DD\": expected \"-\" at byte 4 but found \"/\"" }
+  }
+  match parse("2026-03-09x") {
+    ok(d) { expect false }
+    err(m) { expect m == "\"2026-03-09x\" does not match the pattern \"YYYY-MM-DD\": unexpected \"x\" after the end of the pattern" }
+  }
+  match parse("2026-03") {
+    ok(d) { expect false }
+    err(m) { expect m == "\"2026-03\" does not match the pattern \"YYYY-MM-DD\": expected \"-\" at byte 7 but found the end" }
+  }
+  match parse("2026-02-30") {
+    ok(d) { expect false }
+    err(m) { expect m == "date: day 30 is not in February 2026, which has days 1 to 28" }
+  }
+  match parse("") {
+    ok(d) { expect false }
+    err(m) { expect m == "\"\" does not match the pattern \"YYYY-MM-DD\": expected a year (YYYY) at byte 0 but found the end" }
+  }
+}
+
+test parse_with_patterns {
+  expect iso(parse_with("9/3/2026", "D/M/YYYY")?) == "2026-03-09"
+  expect iso(parse_with("09/03/2026", "DD/MM/YYYY")?) == "2026-03-09"
+  expect iso(parse_with("20260309", "YYYYMMDD")?) == "2026-03-09"
+  expect iso(parse_with("Monday 9 March 2026", "dddd D MMMM YYYY")?) == "2026-03-09"
+  expect iso(parse_with("mon, 09 MAR 2026", "ddd, DD MMM YYYY")?) == "2026-03-09"
+  expect iso(parse_with("9 Mar 2026", "D MMMM YYYY")?) == "2026-03-09"
+  expect iso(parse_with("Day 9 of March 2026", "[Day] D [of] MMMM YYYY")?) == "2026-03-09"
+  expect iso(parse_with("2026-03-09 14:05", "YYYY-MM-DD hh:mm")?) == "2026-03-09"
+  expect iso(parse_with("12/31/1999", "MM/DD/YYYY")?) == "1999-12-31"
+  // the weekday must agree with the date
+  match parse_with("Tuesday 9 March 2026", "dddd D MMMM YYYY") {
+    ok(d) { expect false }
+    err(m) { expect m == "\"Tuesday 9 March 2026\": 2026-03-09 is a Monday, not a Tuesday" }
+  }
+  match parse_with("9 Foo 2026", "D MMM YYYY") {
+    ok(d) { expect false }
+    err(m) { expect m == "\"9 Foo 2026\" does not match the pattern \"D MMM YYYY\": expected a month name (MMM) at byte 2 but found \"Foo 2026\"" }
+  }
+  match parse_with("03/2026", "MM/YYYY") {
+    ok(d) { expect false }
+    err(m) { expect m == "the pattern \"MM/YYYY\" has no day (DD or D), so a date cannot be read with it" }
+  }
+  match parse_with("03/09", "MM/DD") {
+    ok(d) { expect false }
+    err(m) { expect m == "the pattern \"MM/DD\" has no year (YYYY), so a date cannot be read with it" }
+  }
+  expect !is_ok(parse_with("", ""))
+  expect !is_ok(parse_with("13/01/2026", "MM/DD/YYYY"))
+  expect !is_ok(parse_with("1/1/2026", "MM/DD/YYYY"))
+  expect !is_ok(parse_with("123/1/2026", "D/M/YYYY"))
+}
+
+test format_parse_round_trip_over_patterns {
+  let patterns = ["YYYY-MM-DD", "D/M/YYYY", "dddd, D MMMM YYYY", "ddd DD MMM YYYY", "YYYYMMDD", "MMMM D, YYYY"]
+  var d = date(1995, 11, 20)?
+  for i in 0..400 {
+    for p in patterns {
+      let back = parse_with(format(d, p), p)?
+      expect back == d
+    }
+    d = add_days(d, 37)
+  }
+}
+
+test datetimes_from_and_to_unix_time {
+  expect iso_datetime(from_unix(0)) == "1970-01-01T00:00:00"
+  expect iso_datetime(from_unix(1700000000)) == "2023-11-14T22:13:20"
+  expect iso_datetime(from_unix(-1)) == "1969-12-31T23:59:59"
+  expect iso_datetime(from_unix(951782400)) == "2000-02-29T00:00:00"
+  expect iso_datetime(from_unix(253402300799)) == "9999-12-31T23:59:59"
+  expect iso_datetime(from_unix(-62135596800)) == "0001-01-01T00:00:00"
+  expect iso_datetime(from_unix(-2208988800)) == "1900-01-01T00:00:00"
+  expect iso_datetime(from_unix(4102444800)) == "2100-01-01T00:00:00"
+  expect iso_datetime(from_unix(-31536000000)) == "0970-08-31T00:00:00"
+  expect unix(datetime(2023, 11, 14, 22, 13, 20)?) == 1700000000
+  expect unix(datetime(1969, 12, 31, 23, 59, 59)?) == -1
+  expect unix(from_unix(123)) == 123
+}
+
+test datetime_parts {
+  let t = datetime(2026, 3, 9, 14, 5, 7)?
+  expect hour(t) == 14 && minute(t) == 5 && second(t) == 7
+  expect iso(date_of(t)) == "2026-03-09"
+  let b = from_unix(-1)
+  expect hour(b) == 23 && minute(b) == 59 && second(b) == 59
+  expect iso(date_of(b)) == "1969-12-31"
+  expect !is_ok(datetime(2026, 3, 9, 24, 0, 0))
+  expect !is_ok(datetime(2026, 3, 9, -1, 0, 0))
+  expect !is_ok(datetime(2026, 3, 9, 0, 60, 0))
+  expect !is_ok(datetime(2026, 3, 9, 0, 0, 60))
+  expect !is_ok(datetime(2026, 2, 29, 0, 0, 0))
+  match datetime(2026, 3, 9, 24, 0, 0) {
+    ok(x) { expect false }
+    err(m) { expect m == "at: hour 24 is not 0 to 23" }
+  }
+  let a = at(date(2026, 3, 9)?, 0, 0, 0)?
+  expect a.seconds == date(2026, 3, 9)?.days * 86400
+}
+
+test datetime_arithmetic {
+  let t = datetime(2026, 12, 31, 23, 59, 30)?
+  expect iso_datetime(add_seconds(t, 30)) == "2027-01-01T00:00:00"
+  expect iso_datetime(add_seconds(t, -86400)) == "2026-12-30T23:59:30"
+  expect iso_datetime(add_seconds(t, 86400 * 60)) == "2027-03-01T23:59:30"
+  expect seconds_between(t, add_seconds(t, 90)) == 90
+  expect seconds_between(add_seconds(t, 90), t) == -90
+  let a = datetime(2024, 2, 28, 12, 0, 0)?
+  let b = datetime(2024, 3, 1, 12, 0, 0)?
+  expect seconds_between(a, b) == 2 * 86400
+}
+
+test datetime_text {
+  let t = datetime(2026, 3, 9, 14, 5, 0)?
+  expect iso_datetime(t) == "2026-03-09T14:05:00"
+  expect format_datetime(t, "D MMM YYYY hh:mm") == "9 Mar 2026 14:05"
+  expect format_datetime(t, "hh:mm:ss") == "14:05:00"
+  expect parse_datetime("2026-03-09T14:05:00")? == t
+  expect parse_datetime("2026-03-09 14:05:00")? == t
+  expect parse_datetime("2026-03-09T14:05")? == t
+  expect parse_datetime("2026-03-09T14:05:00Z")? == t
+  expect iso_datetime(parse_datetime("2026-03-09")?) == "2026-03-09T00:00:00"
+  expect iso_datetime(parse_datetime("1969-12-31T23:59:59")?) == "1969-12-31T23:59:59"
+  expect !is_ok(parse_datetime("2026-03-09T24:00:00"))
+  expect !is_ok(parse_datetime("2026-03-09T14:5:00"))
+  expect !is_ok(parse_datetime("2026-03-09T14:05:00.5"))
+  expect !is_ok(parse_datetime("2026-03-09T"))
+  expect !is_ok(parse_datetime(""))
+  expect !is_ok(parse_datetime("2026-02-30T00:00:00"))
+  match parse_datetime("2026-03-09T25:00:00") {
+    ok(x) { expect false }
+    err(m) { expect m == "at: hour 25 is not 0 to 23" }
+  }
+  expect parse_datetime_with("09.03.2026 14h05", "DD.MM.YYYY hh[h]mm")? == t
+  var s = -3000000000
+  while s < 3000000000 {
+    let x = from_unix(s)
+    expect parse_datetime(iso_datetime(x))? == x
+    s += 7654321
+  }
+}
+
+test durations_for_people {
+  expect duration_text(0) == "0 seconds"
+  expect duration_text(1) == "1 second"
+  expect duration_text(59) == "59 seconds"
+  expect duration_text(60) == "1 minute"
+  expect duration_text(61) == "1 minute 1 second"
+  expect duration_text(3600) == "1 hour"
+  expect duration_text(183600) == "2 days 3 hours"
+  expect duration_text(90061) == "1 day 1 hour 1 minute 1 second"
+  expect duration_text(-183600) == "minus 2 days 3 hours"
+  expect duration_text(86400 * 365) == "365 days"
+  expect duration_text(-9223372036854775807 - 1) == "minus 106751991167300 days 15 hours 30 minutes 8 seconds"
+  // days between dates are plain ints too
+  expect duration_text(days_between(date(2026, 1, 1)?, date(2026, 1, 3)?) * 86400) == "2 days"
+}
+
+test floor_division_helpers {
+  expect _fdiv(7, 2) == 3
+  expect _fdiv(-7, 2) == -4
+  expect _fdiv(-8, 2) == -4
+  expect _fmod(-7, 2) == 1
+  expect _fmod(-1, 7) == 6
+  expect _fmod(14, 7) == 0
+}

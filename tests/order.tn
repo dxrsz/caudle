@@ -1,0 +1,32 @@
+// An argument is the value it had when it was evaluated, whatever a later
+// argument of the same call then changes.
+struct Box { items: list[int], tags: map[text, list[int]] }
+fn total(xs: list[int], n: int) -> int {
+  return sum(xs) * 1000 + n
+}
+fn swap_out(mut xs: list[int]) -> int {
+  xs = [7, 7, 7]
+  return 1
+}
+fn grow(mut xs: list[int]) -> int {
+  push(xs, 100)
+  return 2
+}
+fn empty(mut b: Box) -> int {
+  b = Box { items: [], tags: {} }
+  return 3
+}
+fn main() {
+  var a = [1, 2, 3]
+  print(total(a, swap_out(a)))
+  var b = [1, 2, 3]
+  print(total(b, grow(b)))
+  var c = [[1], [2]]
+  print(len(c[grow(c[0]) - 2]) + len(c[0]))
+  var bx = Box { items: [1, 2], tags: {"t": [5]} }
+  print(total(bx.items, grow(bx.items)))
+  print(total(bx.items, empty(bx)))
+  var d = [4, 5]
+  print(total(d, pop(d)))
+  print(len(d))
+}

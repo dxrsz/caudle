@@ -43,7 +43,9 @@ API void (*tr_where)(int64_t at);
 typedef struct { int64_t len; char d[]; } tr_text;
 typedef struct { int64_t len, cap; int64_t *d; } tr_list;
 
+static int tr_dying_of_fault;
 static void tr_die(const char *msg) {
+  tr_dying_of_fault = 1;
   fflush(stdout);
   fprintf(stderr, "fault: %s\n", msg);
 #ifndef TR_STATIC
@@ -119,6 +121,8 @@ static size_t tr_made, tr_freed, tr_forevers;
 static int tr_mem_ready, tr_check;
 
 static void tr_mem_report(void) {
+  /* A program stopped by a fault frees nothing on its way out. */
+  if (tr_dying_of_fault) return;
   fprintf(stderr, "[rc] %zu blocks made, %zu never freed\n", tr_made, tr_made - tr_freed - tr_forevers);
 }
 
@@ -702,13 +706,21 @@ API int64_t tr_print_bool(int64_t b) {
   return 0;
 }
 
+/* One byte of input. Not `getchar` where there is better: it takes a lock
+ * for every byte. (A page has only `getchar`.) */
+#ifdef __wasm__
+#define TR_GETC() getchar()
+#else
+#define TR_GETC() getc_unlocked(stdin)
+#endif
+
 /* All lines of standard input, without line ends. */
 API int64_t tr_input(void) {
   int64_t out = tr_ref_list(16);
   size_t cap = 256, len = 0;
   char *buf = tr_mem_bytes(cap);
   int c;
-  while ((c = getchar()) != EOF) {
+  while ((c = TR_GETC()) != EOF) {
     if (c == '\n') {
       if (len && buf[len - 1] == '\r') len--;
       tr_push_own(out, tr_text_new((int64_t)buf, (int64_t)len));
@@ -1296,8 +1308,9 @@ API int64_t tr_shift_right(int64_t a, int64_t n) { return n < 0 || n > 63 ? (a <
 
 /* Everything left on standard input, byte for byte. */
 API int64_t tr_read_all(void) {
-  size_t cap = 4096, len = 0;
+  size_t cap = 1 << 16, len = 0;
   char *buf = tr_mem_bytes(cap);
+#ifdef __wasm__
   int c;
   while ((c = getchar()) != EOF) {
     if (len == cap) {
@@ -1306,6 +1319,16 @@ API int64_t tr_read_all(void) {
     }
     buf[len++] = (char)c;
   }
+#else
+  size_t got;
+  while ((got = fread(buf + len, 1, cap - len, stdin)) > 0) {
+    len += got;
+    if (len == cap) {
+      cap *= 2;
+      buf = tr_grow(buf, cap);
+    }
+  }
+#endif
   int64_t t = tr_text_new((int64_t)buf, (int64_t)len);
   tr_free_block(buf);
   return t;
@@ -1586,6 +1609,17 @@ API int64_t tr_print_float(int64_t a) {
   int64_t t = tr_float_to_text(a);
   tr_print_text(t);
   return tr_drop(t);
+}
+
+/* Whether parse_float would accept it. */
+API int64_t tr_is_float(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  char buf[64], *end;
+  if (t->len == 0 || t->len >= (int64_t)sizeof buf || tr_blank(t->d[0])) return 0;
+  memcpy(buf, t->d, (size_t)t->len);
+  buf[t->len] = 0;
+  strtod(buf, &end);
+  return !(*end || !strpbrk(buf, "0123456789") || strpbrk(buf, "xXnNiI"));
 }
 
 API int64_t tr_parse_float(int64_t tw) {
@@ -1873,7 +1907,7 @@ API int64_t tr_text_contains(int64_t tw, int64_t sw) { return tr_find(tw, sw) >=
 /* Every occurrence of `from`, left to right and not overlapping, becomes `to`. */
 API int64_t tr_replace(int64_t tw, int64_t fw, int64_t ow) {
   tr_text *t = (tr_text *)tw, *f = (tr_text *)fw, *o = (tr_text *)ow;
-  if (f->len == 0) tr_die("replace: the text to look for is empty");
+  if (f->len == 0) return tr_retain(tw); /* nothing to look for: nothing changes */
   int64_t n = 0;
   for (int64_t i = 0; i + f->len <= t->len;) {
     if (memcmp(t->d + i, f->d, (size_t)f->len) == 0) { n++; i += f->len; } else i++;
@@ -2026,6 +2060,22 @@ API int64_t tr_eq(int64_t a, int64_t b) { return tr_same(a, b); }
 
 /* `a == b` for two values of a type parameter. */
 API int64_t tr_eq_any(int64_t a, int64_t b, int64_t counted) { return counted ? tr_same(a, b) : a == b; }
+
+/* An argument read before a later argument of the same call changes the
+ * variable it came from: the caller takes a reference of its own, so that
+ * what it passes is the value as it was. The checker adds this. */
+API int64_t tr_held(int64_t w) { return tr_retain(w); }
+
+/* `copy` of a number is the number. */
+API int64_t tr_itself(int64_t w) { return w; }
+
+/* Shifts and turns of all 64 bits, with no sign: what hashes and random
+ * generators are written with. */
+API int64_t tr_ushift_right(int64_t a, int64_t n) { return n < 0 || n > 63 ? 0 : (int64_t)((uint64_t)a >> n); }
+API int64_t tr_rotate_left(int64_t a, int64_t n) {
+  n &= 63;
+  return n == 0 ? a : (int64_t)(((uint64_t)a << n) | ((uint64_t)a >> (64 - n)));
+}
 
 /* `copy(v)`: v as a value of the caller's own, which sharing already makes it. */
 API int64_t tr_copy(int64_t w) { return tr_retain(w); }

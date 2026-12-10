@@ -1,0 +1,197 @@
+scope std::csv
+
+// The rows of comma-separated text `t` (RFC 4180), each a list of fields; a blank line is an empty row. Error if a quote is not closed or is followed by something other than a separator or line end.
+fn parse(t: text) -> result[list[list[text]]] {
+  let (rows, _) = parse_rows(t, ',')?
+  return ok(rows)
+}
+
+// The rows of `t` with fields separated by `separator` (one byte, such as "\t" or ";"), as `parse` does for commas.
+fn parse_with(t: text, separator: text) -> result[list[list[text]]] {
+  let sep = separator_byte(separator)?
+  let (rows, _) = parse_rows(t, sep)?
+  return ok(rows)
+}
+
+// The rows of `t` after the first, each as a map from the first row's field names to its fields; an error names the line of any row with the wrong number of fields. Blank lines are skipped.
+fn records(t: text) -> result[list[map[text, text]]] {
+  let (rows, lines) = parse_rows(t, ',')?
+  var out: list[map[text, text]] = []
+  if len(rows) == 0 { return ok(out) }
+  let names = rows[0]
+  var seen: map[text, bool] = {}
+  for name in names {
+    if has(seen, name) { return err("the header on line " + str(lines[0]) + " names the field " + quoted(name) + " twice") }
+    seen[name] = true
+  }
+  for i in 1..len(rows) {
+    let row = rows[i]
+    if len(row) == 0 { continue }
+    if len(row) != len(names) {
+      return err("the row on line " + str(lines[i]) + " has " + plural(len(row), "field") + " but the header on line " + str(lines[0]) + " has " + str(len(names)))
+    }
+    var rec: map[text, text] = {}
+    for j in 0..len(names) { rec[names[j]] = row[j] }
+    push(out, rec)
+  }
+  return ok(out)
+}
+
+// `rows` as CSV text, each row ending in "\r\n", fields quoted only where needed.
+fn to_text(rows: list[list[text]]) -> text {
+  return write_rows(rows, ",")
+}
+
+// `rows` as text with fields separated by `separator`, quoted only where needed, each row ending in "\r\n".
+fn to_text_with(rows: list[list[text]], separator: text) -> text {
+  return write_rows(rows, separator)
+}
+
+// One CSV row without a line end, fields quoted only where needed.
+fn line(fields: list[text]) -> text {
+  return write_line(fields, ",")
+}
+
+// The rows as text with `sep` between fields and "\r\n" after each row.
+fn write_rows(rows: list[list[text]], sep: text) -> text {
+  var out: list[text] = []
+  for row in rows {
+    push(out, write_line(row, sep))
+    push(out, "\r\n")
+  }
+  return join(out, "")
+}
+
+// One row as text with `sep` between fields, quoting fields that need it.
+fn write_line(fields: list[text], sep: text) -> text {
+  if len(fields) == 1 && fields[0] == "" { return "\"\"" }
+  var out: list[text] = []
+  for f in fields {
+    if find(f, "\"") >= 0 {
+      push(out, "\"" + join(split(f, "\""), "\"\"") + "\"")
+    } else if find(f, sep) >= 0 || find(f, "\n") >= 0 || find(f, "\r") >= 0 {
+      push(out, "\"" + f + "\"")
+    } else {
+      push(out, f)
+    }
+  }
+  return join(out, sep)
+}
+
+// "1 item" or "N items": the count `n` with `word` made plural when needed.
+fn plural(n: int, word: text) -> text {
+  if n == 1 { return "1 " + word }
+  return str(n) + " " + word + "s"
+}
+
+// `t` between double quotes, unescaped, for messages.
+fn quoted(t: text) -> text {
+  return "\"" + t + "\""
+}
+
+// The byte of a one-byte separator, or an error saying why it cannot be one.
+fn separator_byte(separator: text) -> result[int] {
+  if len(separator) != 1 { return err("the separator must be one byte, such as \",\" or \"\\t\", but it is " + quoted(separator)) }
+  let c = ord(separator, 0)
+  if c == '"' || c == '\n' || c == '\r' { return err("the separator cannot be a quote or a line end") }
+  return ok(c)
+}
+
+// "line L, column C" for byte position `pos` of `t`, counting characters from 1.
+fn line_col(t: text, pos: int) -> text {
+  var line = 1
+  var start = 0
+  for i in 0..pos {
+    if ord(t, i) == '\n' {
+      line += 1
+      start = i + 1
+    }
+  }
+  var col = 1
+  for i in start..pos {
+    let c = ord(t, i)
+    if c < 128 || c >= 192 { col += 1 }
+  }
+  return "line " + str(line) + ", column " + str(col)
+}
+
+// The rows of `t` split at byte `sep`, and the line each row starts on.
+fn parse_rows(t: text, sep: int) -> result[(list[list[text]], list[int])] {
+  var rows: list[list[text]] = []
+  var lines: list[int] = []
+  let n = len(t)
+  if n == 0 { return ok((rows, lines)) }
+  var row: list[text] = []
+  var line = 1
+  var row_line = 1
+  var pos = 0
+  var last_quoted = false
+  while true {
+    if pos < n && ord(t, pos) == '"' {
+      let open = pos
+      pos += 1
+      var start = pos
+      var parts: list[text] = []
+      var closed = false
+      while pos < n {
+        let c = ord(t, pos)
+        if c == '"' {
+          if pos + 1 < n && ord(t, pos + 1) == '"' {
+            push(parts, substr(t, start, pos + 1))
+            pos += 2
+            start = pos
+          } else {
+            push(parts, substr(t, start, pos))
+            pos += 1
+            closed = true
+            break
+          }
+        } else {
+          if c == '\n' { line += 1 }
+          pos += 1
+        }
+      }
+      if !closed { return err("the quoted field that starts at " + line_col(t, open) + " has no closing quote") }
+      if pos < n {
+        let c = ord(t, pos)
+        if c != sep && c != '\n' && c != '\r' {
+          return err("expected the separator " + quoted(chr(sep)) + " or a line end after a closing quote but found " + quoted(chr(c)) + " at " + line_col(t, pos))
+        }
+      }
+      if len(parts) == 1 { push(row, parts[0]) } else { push(row, join(parts, "")) }
+      last_quoted = true
+    } else {
+      let start = pos
+      while pos < n {
+        let c = ord(t, pos)
+        if c == sep || c == '\n' || c == '\r' { break }
+        pos += 1
+      }
+      push(row, substr(t, start, pos))
+      last_quoted = false
+    }
+    if pos < n && ord(t, pos) == sep {
+      pos += 1
+      continue
+    }
+    // the row ends: at a line end or at the end of the text
+    if len(row) == 1 && !last_quoted && row[0] == "" {
+      push(rows, [])
+    } else {
+      push(rows, row)
+    }
+    push(lines, row_line)
+    row = []
+    if pos >= n { break }
+    if ord(t, pos) == '\r' {
+      pos += 1
+      if pos < n && ord(t, pos) == '\n' { pos += 1 }
+    } else {
+      pos += 1
+    }
+    line += 1
+    row_line = line
+    if pos >= n { break }
+  }
+  return ok((rows, lines))
+}

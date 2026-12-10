@@ -1,0 +1,413 @@
+scope std::fmt
+
+
+// x written with exactly `places` digits after the point (none and no point when places <= 0), rounded half away from zero.
+// The rounding is of x as `str` writes it (the shortest decimal that reads back as x), so fixed(2.675, 2) is "2.68";
+// a result that rounds to zero has no minus sign; nan and infinities are "nan", "inf", "-inf".
+fn fixed(x: float, places: int) -> text {
+  return _fixed_shifted(x, 0, places)
+}
+
+// x times 100 with `places` decimals and a "%" sign: percent(0.256, 1) is "25.6%".
+fn percent(x: float, places: int) -> text {
+  return _fixed_shifted(x, 2, places) + "%"
+}
+
+// n written with a comma between each group of three digits: grouped(-1234567) is "-1,234,567".
+fn grouped(n: int) -> text {
+  return group_digits(str(n))
+}
+
+// The text of a number with commas put into its whole-number part: group_digits(fixed(1234.5, 2)) is "1,234.50".
+fn group_digits(t: text) -> text {
+  var start = 0
+  while start < len(t) && !is_digit(ord(t, start)) { start += 1 }
+  var stop = start
+  while stop < len(t) && is_digit(ord(t, stop)) { stop += 1 }
+  let run = substr(t, start, stop)
+  var parts: list[text] = []
+  var first = len(run) % 3
+  if first == 0 { first = 3 }
+  var i = 0
+  var j = first
+  while i < len(run) {
+    push(parts, substr(run, i, min(j, len(run))))
+    i = j
+    j += 3
+  }
+  return substr(t, 0, start) + join(parts, ",") + substr(t, stop, len(t))
+}
+
+// An amount of money from a count of cents, with the symbol and grouped units: money(-123456, "$") is "-$1,234.56".
+fn money(cents: int, symbol: text) -> text {
+  let units = cents / 100
+  let rest = abs(cents % 100)
+  let sign = if cents < 0 { "-" } else { "" }
+  return sign + symbol + grouped(abs(units)) + "." + pad_left(str(rest), 2, "0")
+}
+
+// n in lower-case hexadecimal, zero-padded to at least `width` digits, a "-" before negatives, no "0x": hex(255, 4) is "00ff".
+fn hex(n: int, width: int) -> text {
+  return _radix(n, 16, width)
+}
+
+// n in binary, zero-padded to at least `width` digits, a "-" before negatives, no "0b": bin(5, 8) is "00000101".
+fn bin(n: int, width: int) -> text {
+  return _radix(n, 2, width)
+}
+
+// n with its English ordinal suffix: 1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 22nd, 101st.
+fn ordinal(n: int) -> text {
+  let tens = abs(n % 100)
+  let ones = abs(n % 10)
+  var suffix = "th"
+  if tens < 11 || tens > 13 {
+    if ones == 1 { suffix = "st" }
+    if ones == 2 { suffix = "nd" }
+    if ones == 3 { suffix = "rd" }
+  }
+  return str(n) + suffix
+}
+
+// t with spaces added on the right to make it `width` characters wide (unchanged if already as wide).
+fn ljust(t: text, width: int) -> text {
+  return t + repeat_text(" ", width - text_width(t))
+}
+
+// t with spaces added on the left to make it `width` characters wide (unchanged if already as wide).
+fn rjust(t: text, width: int) -> text {
+  return repeat_text(" ", width - text_width(t)) + t
+}
+
+// t centred in `width` characters with spaces, any odd space going on the right.
+fn center(t: text, width: int) -> text {
+  let room = width - text_width(t)
+  if room <= 0 { return t }
+  let left = room / 2
+  return repeat_text(" ", left) + t + repeat_text(" ", room - left)
+}
+
+// How many characters wide t is: its count of UTF-8 code points (bytes that do not continue a character).
+// Every width in this module (ljust, rjust, center, truncate, wrap, table) is counted this way.
+fn text_width(t: text) -> int {
+  var n = 0
+  for i in 0..len(t) {
+    let b = ord(t, i)
+    if b < 128 || b >= 192 { n += 1 }
+  }
+  return n
+}
+
+
+
+
+
+// The byte position of the first `part` in t at or after byte `from`, or -1 (from is clamped into 0..len(t)).
+fn index_of(t: text, part: text, from: int) -> int {
+  let start = max(0, min(from, len(t)))
+  if start == 0 { return find(t, part) }
+  let at = find(substr(t, start, len(t)), part)
+  if at < 0 { return -1 }
+  return at + start
+}
+
+// How many times part occurs in t without overlapping, counted from the left; 0 for an empty part.
+fn count(t: text, part: text) -> int {
+  if len(part) == 0 { return 0 }
+  return len(split(t, part)) - 1
+}
+
+
+// t with only the first occurrence of old replaced by new; t itself if old is empty or absent.
+fn replace_first(t: text, old: text, new: text) -> text {
+  if len(old) == 0 { return t }
+  let at = find(t, old)
+  if at < 0 { return t }
+  return substr(t, 0, at) + new + substr(t, at + len(old), len(t))
+}
+
+// t written n times in a row ("" when n <= 0): repeat_text("ab", 3) is "ababab".
+fn repeat_text(t: text, n: int) -> text {
+  if n <= 0 || len(t) == 0 { return "" }
+  var parts: list[text] = []
+  for i in 0..n { push(parts, t) }
+  return join(parts, "")
+}
+
+// t with its characters (UTF-8 code points) in reverse order.
+fn reverse_text(t: text) -> text {
+  var parts: list[text] = []
+  var i = 0
+  while i < len(t) {
+    let e = _char_end(t, i)
+    push(parts, substr(t, i, e))
+    i = e
+  }
+  reverse(parts)
+  return join(parts, "")
+}
+
+
+// t with its first byte in upper case and every other ASCII letter in lower case: "hELLO world" gives "Hello world".
+fn capitalize(t: text) -> text {
+  if len(t) == 0 { return t }
+  return upper(substr(t, 0, 1)) + lower(substr(t, 1, len(t)))
+}
+
+// t with each word's first letter in upper case and its other letters in lower case; a word is a run of letters, digits and apostrophes.
+fn title(t: text) -> text {
+  var parts: list[text] = []
+  var in_word = false
+  for i in 0..len(t) {
+    let c = ord(t, i)
+    let ch = chr(c)
+    if is_alpha(c) {
+      if in_word { push(parts, lower(ch)) } else { push(parts, upper(ch)) }
+      in_word = true
+    } else {
+      push(parts, ch)
+      in_word = is_digit(c) || c == '\'' || c >= 128 && in_word
+    }
+  }
+  return join(parts, "")
+}
+
+// t without prefix at its start, or t unchanged if it does not start with it.
+fn strip_prefix(t: text, prefix: text) -> text {
+  if starts_with(t, prefix) { return substr(t, len(prefix), len(t)) }
+  return t
+}
+
+// t without suffix at its end, or t unchanged if it does not end with it.
+fn strip_suffix(t: text, suffix: text) -> text {
+  if ends_with(t, suffix) { return substr(t, 0, len(t) - len(suffix)) }
+  return t
+}
+
+// Whether t is empty or only spaces, tabs and line ends.
+fn is_blank(t: text) -> bool {
+  for i in 0..len(t) {
+    if !is_space(ord(t, i)) { return false }
+  }
+  return true
+}
+
+// t cut to at most `width` characters, ending in "..." when it was cut: truncate("Hello world", 8) is "Hello...".
+fn truncate(t: text, width: int) -> text {
+  if text_width(t) <= width { return t }
+  if width <= 3 { return _first_chars(t, max(width, 0)) }
+  return _first_chars(t, width - 3) + "..."
+}
+
+// The words of t laid out greedily in lines of at most `width` characters; a longer word is split across lines.
+fn wrap(t: text, width: int) -> list[text] {
+  let w = max(width, 1)
+  var out: list[text] = []
+  var line = ""
+  var line_w = 0
+  for word0 in fields(t) {
+    var word = word0
+    var ww = text_width(word)
+    if line_w > 0 && line_w + 1 + ww <= w {
+      line = line + " " + word
+      line_w += 1 + ww
+    } else {
+      if line_w > 0 { push(out, line) }
+      while ww > w {
+        let head = _first_chars(word, w)
+        push(out, head)
+        word = substr(word, len(head), len(word))
+        ww -= w
+      }
+      line = word
+      line_w = ww
+    }
+  }
+  if line_w > 0 { push(out, line) }
+  return out
+}
+
+
+// A text table: the header, a line of dashes, then the rows, columns left-aligned and two spaces apart, lines joined by "\n".
+fn table(header: list[text], rows: list[list[text]]) -> text {
+  return table_with(header, rows, "")
+}
+
+// Like `table`, with each column aligned by one letter of `align`: "l" left, "r" right, "c" centre (missing letters are "l").
+fn table_with(header: list[text], rows: list[list[text]], align: text) -> text {
+  var ncols = len(header)
+  for r in rows { ncols = max(ncols, len(r)) }
+  var widths = repeat(0, ncols)
+  for i in 0..len(header) { widths[i] = max(widths[i], text_width(header[i])) }
+  for r in rows {
+    for i in 0..len(r) { widths[i] = max(widths[i], text_width(r[i])) }
+  }
+  var out: list[text] = []
+  if len(header) > 0 {
+    push(out, _table_line(header, widths, align))
+    var dashes: list[text] = []
+    for w in widths { push(dashes, repeat_text("-", w)) }
+    push(out, join(dashes, "  "))
+  }
+  for r in rows { push(out, _table_line(r, widths, align)) }
+  return join(out, "\n")
+}
+
+// The template with each {name} replaced by values[name]; "{{" and "}}" give braces; an error names a missing key or a stray brace.
+fn fill(template: text, values: map[text, text]) -> result[text] {
+  var parts: list[text] = []
+  var i = 0
+  var plain = 0
+  let n = len(template)
+  while i < n {
+    let c = ord(template, i)
+    if c == '{' && i + 1 < n && ord(template, i + 1) == '{' {
+      push(parts, substr(template, plain, i + 1))
+      i += 2
+      plain = i
+    } else if c == '}' && i + 1 < n && ord(template, i + 1) == '}' {
+      push(parts, substr(template, plain, i + 1))
+      i += 2
+      plain = i
+    } else if c == '{' {
+      let close = index_of(template, "}", i + 1)
+      if close < 0 {
+        return err("fill: the \"{\" at byte " + str(i) + " is never closed; write \"{{\" for a literal brace")
+      }
+      let key = substr(template, i + 1, close)
+      if !has(values, key) {
+        return err("fill: no value for {" + key + "}; the values given are: " + join(keys(values), ", "))
+      }
+      push(parts, substr(template, plain, i))
+      push(parts, values[key])
+      i = close + 1
+      plain = i
+    } else if c == '}' {
+      return err("fill: the \"}\" at byte " + str(i) + " closes nothing; write \"}}\" for a literal brace")
+    } else {
+      i += 1
+    }
+  }
+  push(parts, substr(template, plain, n))
+  return ok(join(parts, ""))
+}
+
+
+// (internal) One table line: cells padded to their column widths, trailing spaces removed.
+fn _table_line(cells: list[text], widths: list[int], align: text) -> text {
+  var parts: list[text] = []
+  for i in 0..len(widths) {
+    let cell = if i < len(cells) { cells[i] } else { "" }
+    let a = if i < len(align) { ord(align, i) } else { 'l' }
+    if a == 'r' {
+      push(parts, rjust(cell, widths[i]))
+    } else if a == 'c' {
+      push(parts, center(cell, widths[i]))
+    } else {
+      push(parts, ljust(cell, widths[i]))
+    }
+  }
+  return trim_right(join(parts, "  "))
+}
+
+// (internal) The byte position just after the UTF-8 character that starts at byte i.
+fn _char_end(t: text, i: int) -> int {
+  var e = i + 1
+  while e < len(t) && ord(t, e) >= 128 && ord(t, e) < 192 { e += 1 }
+  return e
+}
+
+// (internal) The first n characters of t.
+fn _first_chars(t: text, n: int) -> text {
+  var e = 0
+  var k = 0
+  while k < n && e < len(t) {
+    e = _char_end(t, e)
+    k += 1
+  }
+  return substr(t, 0, e)
+}
+
+// (internal) n written in base 2 to 16 with at least `width` digits.
+fn _radix(n: int, base: int, width: int) -> text {
+  let digits = "0123456789abcdef"
+  var parts: list[text] = []
+  var v = n
+  while true {
+    let d = abs(v % base)
+    push(parts, substr(digits, d, d + 1))
+    v = v / base
+    if v == 0 { break }
+  }
+  while len(parts) < width { push(parts, "0") }
+  if n < 0 { push(parts, "-") }
+  reverse(parts)
+  return join(parts, "")
+}
+
+// (internal) x times 10^shift written with `places` decimals, rounding the shortest decimal form of x half away from zero.
+fn _fixed_shifted(x: float, shift: int, places: int) -> text {
+  let s = str(x)
+  if s == "nan" || s == "inf" || s == "-inf" { return s }
+  let neg = ord(s, 0) == '-'
+  var mant = if neg { substr(s, 1, len(s)) } else { s }
+  var exp = 0
+  let e = find(mant, "e")
+  if e >= 0 {
+    exp = parse_int(substr(mant, e + 1, len(mant)))
+    mant = substr(mant, 0, e)
+  }
+  let dot = find(mant, ".")
+  var digits = mant
+  var point = len(mant)
+  if dot >= 0 {
+    digits = substr(mant, 0, dot) + substr(mant, dot + 1, len(mant))
+    point = dot
+  }
+  point += exp + shift
+  let p = max(places, 0)
+  // keep the digits down to the last place; round on the one after
+  let keep = point + p
+  var kept = ""
+  if keep >= len(digits) {
+    kept = digits + repeat_text("0", keep - len(digits))
+  } else if keep >= 0 {
+    kept = substr(digits, 0, keep)
+    if ord(digits, keep) >= '5' { kept = _increment(kept) }
+  }
+  // kept is the result times 10^p; give it room for the point
+  let whole = pad_left(kept, p + 1, "0")
+  var body = substr(whole, 0, len(whole) - p)
+  // remove leading zeros from the whole-number part
+  var z = 0
+  while z < len(body) - 1 && ord(body, z) == '0' { z += 1 }
+  body = substr(body, z, len(body))
+  var out = body
+  if p > 0 { out = body + "." + substr(whole, len(whole) - p, len(whole)) }
+  var all_zero = true
+  for i in 0..len(whole) {
+    if ord(whole, i) != '0' { all_zero = false }
+  }
+  if neg && !all_zero { return "-" + out }
+  return out
+}
+
+// (internal) A text of decimal digits plus one ("" counts as 0, so it gives "1").
+fn _increment(digits: text) -> text {
+  var parts: list[text] = []
+  var carry = true
+  var i = len(digits) - 1
+  while i >= 0 {
+    var d = ord(digits, i) - '0'
+    if carry {
+      d += 1
+      carry = d == 10
+      if carry { d = 0 }
+    }
+    push(parts, str(d))
+    i -= 1
+  }
+  if carry { push(parts, "1") }
+  reverse(parts)
+  return join(parts, "")
+}

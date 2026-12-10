@@ -347,6 +347,17 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             if depth == 0 {
                 out.push((Tok::Comment(src[s..i].trim().to_string()), line));
             }
+        } else if c == b'0' && matches!(b.get(i + 1), Some(b'x' | b'b')) {
+            // 0xFF and 0b1010: all 64 bits, so 0xFFFFFFFFFFFFFFFF is -1.
+            let radix = if b[i + 1] == b'x' { 16 } else { 2 };
+            let s = i + 2;
+            i = s;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let digits: String = src[s..i].chars().filter(|c| *c != '_').collect();
+            let n = u64::from_str_radix(&digits, radix).map_err(|_| format!("line {line}: `{}` is not a number that fits in 64 bits", &src[s - 2..i]))?;
+            out.push((Tok::Int(n as i64), line));
         } else if c.is_ascii_digit() {
             let s = i;
             while i < b.len() && b[i].is_ascii_digit() {

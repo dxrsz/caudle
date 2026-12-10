@@ -679,9 +679,10 @@ continue
   `-1`). Dividing by zero is a fault.
 - `== !=` on any two values of the same type: they are equal when they hold
   the same things (the same fields, the same items in the same order, the
-  same keys with equal values, the same variant with equal fields). Not on a
-  type that holds a float, a function or a Rust value: compare the parts
-  that matter instead.
+  same keys with equal values, the same variant with equal fields). Two
+  floats compare as numbers; a float inside a struct, list or other value
+  compares exactly, bit for bit (so `0.0` and `-0.0` inside two structs
+  differ). Not on a type that holds a function or a Rust value.
 - `< <= > >=` on two ints, or two texts (byte order, so `"B" < "a"` and
   `"a" < "ab"`).
 - Logic on bools: `&& || !`, short-circuit.
@@ -840,6 +841,18 @@ function cannot):
 | `sorted(xs)` | A sorted copy of a `list[int]` or `list[text]`. |
 | `values(m)` | A map's values, in the order its keys were added. |
 | `sin cos tan exp ln log10 ceil` (one float), `atan2(y, x)` | As named. |
+
+**Modules.** Larger parts of the library are scopes inside `std`, called with
+the scope's name: `json::parse(t)`, `date::iso(d)`. `tern index std::json`
+lists a module with a line about each function.
+
+| Module | What it has |
+|---|---|
+| `json::` | `Value` (an enum: `Null`, `Bool`, `Int`, `Float`, `Text`, `Array`, `Object`); `parse(t) -> result[Value]`; `to_text(v)`, `pretty(v, indent)`; `get(v, key)`, `item(v, i)`, `at(v, "a.b[2].c")`, each a `result`; `as_int`, `as_float`, `as_text`, `as_bool`, `as_list`; `has`, `keys`, `length`, `kind`; `obj()`, `arr()`, `num(n)`, `decimal(x)`, `string(t)`, `boolean(b)`, `null()`, `array(items)`; `set(mut v, key, value)`, `push(mut v, item)`; `equal(a, b)`. |
+| `csv::` | `parse(t) -> result[list[list[text]]]` (quotes, doubled quotes, line breaks inside quotes), `parse_with(t, separator)`; `records(t) -> result[list[map[text, text]]]` (first row as names); `to_text(rows)`, `line(fields)`. |
+| `date::` | `Date` and `DateTime` (no time zones). `date(y, m, d) -> result[Date]`, `year month day weekday weekday_name day_of_year iso_week`; `add_days add_months add_years days_between compare before after first_of_month last_of_month next_weekday`; `parse(t)`, `parse_with(t, pattern)`, `iso(d)`, `format(d, pattern)` (`YYYY MM DD M D MMMM MMM dddd ddd hh mm ss`); `datetime(y, mo, d, h, mi, s)`, `from_unix`, `unix`, `add_seconds`, `iso_datetime`, `parse_datetime`; `duration_text(seconds)`. |
+| `fmt::` | Numbers: `fixed(x, places)`, `percent(x, places)`, `grouped(n)` (`1,234,567`), `money(cents, symbol)`, `hex(n, width)`, `bin(n, width)`, `ordinal(n)`. Text: `ljust rjust center` (to a width), `count(t, part)`, `index_of(t, part, from)`, `replace_first`, `repeat_text`, `reverse_text`, `capitalize`, `title`, `strip_prefix`, `strip_suffix`, `is_blank`, `truncate(t, width)`, `wrap(t, width)`. `table(header, rows)`; `fill("Hello {name}", values) -> result[text]`. |
+| `random::` | `rng(seed) -> Rng`, then with `mut r`: `below(r, n)`, `randint(r, lo, hi)`, `random(r)` (a float below 1), `uniform`, `chance(r, p)`, `gauss(r, mu, sigma)`, `choice(r, xs)`, `weighted_choice`, `shuffle(r, mut xs)`, `sample(r, xs, k)`. The same seed gives the same sequence. |
 
 **The system.** What can fail gives a `result`.
 

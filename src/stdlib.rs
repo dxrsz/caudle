@@ -10,7 +10,14 @@
 use crate::db::Db;
 
 /// The library's source, a file per area.
-pub const SOURCES: &[(&str, &str)] = &[("core", include_str!("std/core.tn"))];
+pub const SOURCES: &[(&str, &str)] = &[
+    ("core", include_str!("std/core.tn")),
+    ("fmt", include_str!("std/fmt.tn")),
+    ("date", include_str!("std/date.tn")),
+    ("random", include_str!("std/random.tn")),
+    ("json", include_str!("std/json.tn")),
+    ("csv", include_str!("std/csv.tn")),
+];
 
 /// The scope the library lives in.
 pub const SCOPE: &str = "std";

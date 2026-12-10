@@ -108,6 +108,18 @@ left=$(TERN_RC_STATS=1 "$W/std.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([
 "$T" --db "$W/std.db" show --all | grep -q '^fn std::' && { echo "FAIL show --all lists the standard library"; fail=1; }
 "$T" --db "$W/std.db" index | grep -q '^std::    (.* the standard library' && "$T" --db "$W/std.db" show std::filter | grep -q 'fn std::filter\[T\]' && echo "ok   the library is one line of the index and is shown by name" || { echo "FAIL library listing"; fail=1; }
 
+load order
+{ cat tests/order.out; echo "exit 0"; } > "$W/want"
+export TERN_RC_CHECK=1
+check order /dev/null "$W/want" "an argument keeps its value when a later one changes its variable"
+unset TERN_RC_CHECK
+
+# The library's modules, each with the tests its author wrote for it.
+for m in fmt date random json csv; do
+  out=$("$T" --db "$W/lib_$m.db" put "tests/std/$m.tn" 2>&1)
+  echo "$out" | grep -q '^tests: .* pass$' && ! echo "$out" | grep -q 'FAIL\|^error' && echo "ok   std::$m passes its tests" || { echo "FAIL std::$m"; echo "$out" | grep 'FAIL\|^error' | head -3; fail=1; }
+done
+
 load scopes
 { cat tests/scopes.out; echo "exit 0"; } > "$W/want"
 check scopes /dev/null "$W/want" "scopes: nearest name wins, :: for the top, built-ins taken over in one scope"
@@ -217,7 +229,7 @@ printf 'struct B { xs: list[int] }\nfn f(mut b: B) -> int {\n  var xs = b.xs\n  
 printf 'struct B { xs: list[int] }\nfn g(mut b: B) -> int {\n  var xs = b.xs\n  push(xs, 1)\n  b.xs = xs\n  return len(xs)\n}\n' | t put > "$W/o" 2>&1; ! grep -q 'is a copy of' "$W/o"; reg $? "and no note when it is written back"
 printf 'struct Ix { size: int }\nstruct H { m: map[text, Ix] }\nfn h(mut h: H) {\n  var ix = Ix { size: 0 }\n  h.m["a"] = ix\n  ix.size += 1\n}\n' | t put > "$W/o" 2>&1; grep -q '`ix` is stored here' "$W/o"; reg $? "a value stored and then changed gets a note"
 printf 'fn make() -> list[int] {\n  return [1]\n}\nfn k() {\n  push(make(), 2)\n}\n' | t put > "$W/o" 2>&1; grep -q 'What a function returns is a value of its own' "$W/o"; reg $? "and the refusal for a call says what a call returns"
-printf 'struct P { x: float }\nfn same(a: P, b: P) -> bool {\n  return a == b\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot be compared with `==`: it holds a float' "$W/o"; reg $? "equality is refused on a type that holds a float"
+printf 'struct P { f: fn(int) -> int }\nfn same(a: P, b: P) -> bool {\n  return a == b\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot be compared with `==`: it holds a function' "$W/o"; reg $? "equality is refused on a type that holds a function"
 printf 'context limit: int = 3\nfn raise() {\n  limit = 4\n}\n' | t put > "$W/o" 2>&1; grep -q 'declare it `context mut limit' "$W/o"; reg $? "a plain context cannot be changed, and the refusal says how to declare one that can"
 printf 'fn pick[T](a: int) -> T {\n  return pick(a)\n}\n' | t put > "$W/o" 2>&1; grep -q 'says what `T` is' "$W/o"; reg $? "a type parameter no argument settles is refused"
 printf 'fn first[T](xs: list[T]) -> T {\n  return xs[0]\n}\nfn use() -> int {\n  let f = first\n  return 1\n}\n' | t put > "$W/o" 2>&1; grep -q 'has type parameters, and a function used as a value cannot' "$W/o"; reg $? "a function with type parameters is not a value"

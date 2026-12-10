@@ -215,6 +215,8 @@ impl<'a> Pr<'a> {
             },
             // Hidden; never written.
             EK::Flag(_) => String::new(),
+            // The checker's mark on an argument: written as the argument.
+            EK::Call(n, args, _) if n == "@held" && args.len() == 1 => self.expr(&args[0], min),
             EK::Call(n, args, callee) => {
                 let shown: Vec<Expr> = args.iter().filter(|a| !matches!(a.kind, EK::Flag(_))).cloned().collect();
                 let args = &shown;

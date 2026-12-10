@@ -130,6 +130,11 @@ pub const RT: &[(&str, usize)] = &[
     ("eq", 2),
     ("copy", 1),
     ("eq_any", 3),
+    ("itself", 1),
+    ("held", 1),
+    ("ushift_right", 2),
+    ("rotate_left", 2),
+    ("is_float", 1),
     ("starts_with", 2),
     ("ends_with", 2),
     ("text_contains", 2),
@@ -291,6 +296,13 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
             _ => {}
         }
     }
+}
+
+/// Marks an argument to be held (see `Ck::hold_earlier`).
+fn hold(x: &mut Expr) {
+    let (ty, line) = (x.ty.clone(), x.line);
+    let inner = std::mem::replace(x, Expr { kind: EK::Int(0), ty: Ty::Unit, line });
+    *x = Expr { kind: EK::Call("@held".into(), vec![inner], Callee::Rt(rt_id("held"))), ty, line };
 }
 
 /// The built-ins that change their first argument where it is.
@@ -551,6 +563,8 @@ struct Ck<'a> {
     taken: Vec<(usize, String, u32, String, bool)>,
     /// The type parameters of the function being checked.
     tparams: Vec<String>,
+    /// What the arms of the `match` being checked as a value are to give.
+    arm_want: Option<Ty>,
     /// Remarks made along the way, to go out with the notes.
     remarks: Vec<String>,
     at: std::cell::Cell<u32>,
@@ -619,6 +633,18 @@ fn e<T>(line: u32, msg: String) -> R<T> {
     Err(format!("line {line}: {msg}"))
 }
 
+/// Whether a loop's body can leave the loop with `break` (one that belongs
+/// to this loop, not to a loop inside it).
+fn breaks(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match &s.kind {
+        SK::Break => true,
+        SK::If(_, a, b) => breaks(a) || breaks(b),
+        SK::With { body, .. } => breaks(body),
+        SK::Match { arms, els, .. } => arms.iter().any(|a| breaks(&a.body)) || els.as_ref().map_or(false, |e| breaks(e)),
+        _ => false,
+    })
+}
+
 fn returns(body: &[Stmt]) -> bool {
     match body.iter().rev().find(|s| !matches!(s.kind, SK::Comment(_))).map(|s| &s.kind) {
         Some(SK::Return(_)) => true,
@@ -626,7 +652,9 @@ fn returns(body: &[Stmt]) -> bool {
         // A `match` without `else` covers every variant (the checker insists).
         Some(SK::Match { arms, els, .. }) => arms.iter().all(|a| returns(&a.body)) && els.as_ref().map_or(true, |e| returns(e)),
         Some(SK::With { body, .. }) => returns(body),
-        Some(SK::Expr(Expr { kind: EK::Call(n, _, _), .. })) => n == "@fault",
+        // `while true` with no `break` is left only by a `return` inside it.
+        Some(SK::While(Expr { kind: EK::Bool(true), .. }, body)) => !breaks(body),
+        Some(SK::Expr(Expr { kind: EK::Call(n, _, _), .. })) => n == "@fault" || n == "@exit",
         _ => false,
     }
 }
@@ -649,6 +677,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         copies: std::collections::HashSet::new(),
         taken: Vec::new(),
         tparams: Vec::new(),
+        arm_want: None,
         remarks: Vec::new(),
         at: std::cell::Cell::new(0),
         last_use: Default::default(),
@@ -1047,11 +1076,12 @@ impl<'a> Ck<'a> {
         }
     }
 
-    /// What, in a value of this type, has no equality: a float (compare
-    /// those with a tolerance), a function, or a Rust value.
+    /// What, in a value of this type, has no equality: a function, or a
+    /// Rust value.
     fn incomparable(&self, t: &Ty, seen: &mut Vec<String>) -> Option<&'static str> {
         match t {
-            Ty::Float => Some("a float, and floats that should be equal often differ in their last digits"),
+            // (A float inside something else is compared exactly, bit for
+            // bit. Two floats on their own compare as numbers.)
             Ty::Fn(..) | Ty::Mut(_) => Some("a function"),
             Ty::List(t) | Ty::Result(t) => self.incomparable(t, seen),
             Ty::Map(_, v) => self.incomparable(v, seen),
@@ -1142,7 +1172,7 @@ impl<'a> Ck<'a> {
                     _ => true,
                 };
                 if *mutable && !made {
-                    let named = matches!(init.kind, EK::Local(..) | EK::Field(..) | EK::Index(..));
+                    let named = matches!(init.kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) || matches!(&init.kind, EK::Call(n, _, Callee::Rt(_)) if n == "@map_get" || n == "@list_get");
                     self.taken.push((*slot, name.clone(), line, crate::print::short().expr(init, 0), named));
                 }
             }
@@ -1334,7 +1364,10 @@ impl<'a> Ck<'a> {
                     return e(line, "`break` and `continue` are only valid inside a loop".into());
                 }
             }
-            SK::Expr(x) => self.value(x, None)?,
+            SK::Expr(x) => {
+                let want = self.arm_want.clone();
+                self.value(x, want.as_ref())?
+            }
             SK::LetTuple { names, mutable, init } => {
                 self.value(init, None)?;
                 let Ty::Tuple(ts) = init.ty.clone() else {
@@ -1365,10 +1398,67 @@ impl<'a> Ck<'a> {
         };
         let before = part.map(|slot| (slot, self.last_use.borrow().get(&slot).copied()));
         let r = self.expr_inner(x, want);
+        if r.is_ok() {
+            self.hold_earlier(x);
+        }
         if let Some((slot, Some(was))) = before {
             self.last_use.borrow_mut().insert(slot, was);
         }
         r
+    }
+
+    /// Everything in a call is evaluated in the order written, and a value
+    /// is the value it had then. So where a later argument changes a variable
+    /// (through a `mut` parameter, or a built-in that changes its first
+    /// argument), an earlier argument read from that variable is marked to be
+    /// held: the caller takes a reference of its own before going on. The
+    /// same for a list that is indexed by something that changes it.
+    fn hold_earlier(&self, x: &mut Expr) {
+        let operands: &mut [Expr] = match &mut x.kind {
+            EK::Call(_, args, _) => args,
+            EK::Index(l, i) => {
+                if let Some(root) = root_of(l) {
+                    if self.changes(i, &root) && is_ref(&l.ty, &|n| self.env.opaque.contains(n)) {
+                        hold(l);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        for i in 0..operands.len() {
+            if !matches!(operands[i].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) || !is_ref(&operands[i].ty, &|n| self.env.opaque.contains(n)) {
+                continue;
+            }
+            let Some(root) = root_of(&operands[i]) else { continue };
+            if operands[i + 1..].iter().any(|later| self.changes(later, &root)) {
+                hold(&mut operands[i]);
+            }
+        }
+    }
+
+    /// Whether evaluating an expression can change the variable `root`.
+    fn changes(&self, x: &Expr, root: &str) -> bool {
+        if let EK::Call(name, args, callee) = &x.kind {
+            let is = |a: &Expr| root_of(a).as_deref() == Some(root);
+            let hit = match callee {
+                Callee::Rt(i) => MUTATORS.contains(&RT[*i].0) && args.first().map_or(false, is),
+                Callee::Fn(_) => self.env.muts.get(name.as_str()).map_or(false, |m| {
+                    let shown: Vec<&Expr> = args.iter().filter(|a| !matches!(a.kind, EK::Flag(_))).collect();
+                    shown.iter().zip(m).any(|(a, m)| *m && is(a))
+                }),
+                // A function held in a variable: its type is not looked up here.
+                _ => args.iter().any(is),
+            };
+            if hit {
+                return true;
+            }
+        }
+        match &x.kind {
+            // (Its arms are statements; be safe.)
+            EK::Match(_) => true,
+            _ => kids(x).into_iter().any(|k| self.changes(k, root)),
+        }
     }
 
     fn expr_inner(&mut self, x: &mut Expr, want: Option<&Ty>) -> R<()> {
@@ -1470,7 +1560,14 @@ impl<'a> Ck<'a> {
                 Op::Lt | Op::Le | Op::Gt | Op::Ge if both(Ty::Int) => Ty::Bool,
                 Op::Eq | Op::Ne if both(Ty::Int) || both(Ty::Bool) => Ty::Bool,
                 Op::And | Op::Or if both(Ty::Bool) => Ty::Bool,
-                _ => return e(line, format!("`{sym}` cannot be applied to {lt} and {rt}")),
+                _ => {
+                    // The slip everyone makes once: text + number.
+                    let hint = match (op, &lt, &rt) {
+                        (Op::Add, Ty::Text, Ty::Int | Ty::Float | Ty::Bool | Ty::Big) | (Op::Add, Ty::Int | Ty::Float | Ty::Bool | Ty::Big, Ty::Text) => "; make the other side text first: `\"n = \" + str(n)`",
+                        _ => "",
+                    };
+                    return e(line, format!("`{sym}` cannot be applied to {lt} and {rt}{hint}"));
+                }
             };
             return Ok(());
         }
@@ -1755,7 +1852,10 @@ impl<'a> Ck<'a> {
             // Checked as the statement it is, then every arm must have
             // produced a value of one type.
             EK::Match(s) => {
-                self.stmt(s)?;
+                let outer = std::mem::replace(&mut self.arm_want, want.cloned());
+                let checked = self.stmt(s);
+                self.arm_want = outer;
+                checked?;
                 let SK::Match { arms, els, .. } = &s.kind else { unreachable!() };
                 let mut ty: Option<Ty> = None;
                 for body in arms.iter().map(|a| &a.body).chain(els.iter()) {
@@ -1870,9 +1970,15 @@ impl<'a> Ck<'a> {
                 // of it is the value as it was, so the part is copied.
                 for (i, a) in args.iter().enumerate().filter(|(i, _)| muts[*i]) {
                     let Some(root) = root_of(a) else { continue };
-                    if let Some(j) = args.iter().enumerate().position(|(j, b)| !muts[j] && j != i && root_of(b).as_deref() == Some(root.as_str()) && !matches!(b.ty, Ty::Int | Ty::Bool | Ty::Float | Ty::Text)) {
+                    let changed = crate::print::short().expr(a, 0);
+                    let holds = |b: &Expr| {
+                        let whole = crate::print::short().expr(b, 0);
+                        root_of(b).as_deref() == Some(root.as_str()) && (changed == whole || changed.starts_with(&format!("{whole}.")) || changed.starts_with(&format!("{whole}[")))
+                    };
+                    if let Some(j) = args.iter().enumerate().position(|(j, b)| !muts[j] && j != i && holds(b) && !matches!(b.ty, Ty::Int | Ty::Bool | Ty::Float | Ty::Text)) {
+                        let whole = crate::print::short().expr(&args[j], 0);
                         self.remarks.push(format!(
-                            "line {line}: `{name}` is given `{root}` (argument {}) and also changes something inside `{root}` (argument {}). The first is `{root}` as it was before the call, so the part that changes is copied to keep the two apart. If `{name}` needs both, give it `{root}` as one `mut` parameter, or an id to find the part by",
+                            "line {line}: `{name}` is given `{whole}` (argument {}) and also changes `{changed}`, which is inside it (argument {}). The first is `{whole}` as it was before the call, so what changes is copied to keep the two apart. If `{name}` needs both, give it `{whole}` as one `mut` parameter, or an id to find the part by",
                             j + 1,
                             i + 1
                         ));
@@ -1963,6 +2069,11 @@ impl<'a> Ck<'a> {
             // Says that a separate value is what is wanted (every value is
             // one anyway; this is for whoever reads the code, and the checker).
             ("copy", [t]) if is_ref(t, &|n| self.env.opaque.contains(n)) => ("copy", t.clone()),
+            ("copy" | "itself", [t]) if !matches!(t, Unit) => ("itself", t.clone()),
+            ("held", [t]) => ("held", t.clone()),
+            ("ushift_right", [Int, Int]) => ("ushift_right", Int),
+            ("rotate_left", [Int, Int]) => ("rotate_left", Int),
+            ("is_float", [Text]) => ("is_float", Bool),
             ("eq_any", [a, b, Int]) if a == b => ("eq_any", Bool),
             ("starts_with", [Text, Text]) => ("starts_with", Bool),
             ("ends_with", [Text, Text]) => ("ends_with", Bool),

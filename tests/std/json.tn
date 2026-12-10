@@ -1,0 +1,424 @@
+scope std::json::tests
+
+// The error message of `r`, or "ok" if it holds a value.
+fn error_of[T](r: result[T]) -> text {
+  return match r { ok(_) { "ok" } err(m) { m } }
+}
+
+// The compact text of the value parsed from `t`, or "ERR: " and the error.
+fn again(t: text) -> text {
+  return match parse(t) { ok(v) { to_text(v) } err(m) { "ERR: " + m } }
+}
+
+test parses_literals {
+  expect kind(parse("null")?) == "null"
+  expect as_bool(parse("true")?)? == true
+  expect as_bool(parse("false")?)? == false
+  expect kind(parse(" \t\r\n null \n")?) == "null"
+}
+
+test parses_whole_numbers {
+  expect as_int(parse("0")?)? == 0
+  expect as_int(parse("-0")?)? == 0
+  expect as_int(parse("123")?)? == 123
+  expect as_int(parse("-45")?)? == -45
+  expect as_int(parse("9223372036854775807")?)? == 9223372036854775807
+  expect as_int(parse("-9223372036854775808")?)? == -9223372036854775807 - 1
+  expect kind(parse("9223372036854775808")?) == "float"
+  expect kind(parse("-9223372036854775809")?) == "float"
+  expect kind(parse("123456789012345678901234567890")?) == "float"
+  expect as_float(parse("9223372036854775808")?)? == 9223372036854775808.0
+  expect kind(parse("1000000000000000000")?) == "int"
+}
+
+test parses_decimal_numbers {
+  expect as_float(parse("1.5")?)? == 1.5
+  expect as_float(parse("-2.5e3")?)? == -2500.0
+  expect as_float(parse("1E2")?)? == 100.0
+  expect as_float(parse("1e+2")?)? == 100.0
+  expect as_float(parse("1e-2")?)? == 0.01
+  expect as_float(parse("0.1")?)? == 0.1
+  expect as_float(parse("-0.0")?)? == 0.0
+  expect kind(parse("1.0")?) == "float"
+  expect kind(parse("1e0")?) == "float"
+  expect as_float(parse("2.2250738585072014e-308")?)? == 2.2250738585072014e-308
+  expect as_float(parse("1.7976931348623157e308")?)? == 1.7976931348623157e308
+  expect as_float(parse("5e-324")?)? == 5e-324
+  expect as_float(parse("1e-400")?)? == 0.0
+  expect to_text(parse("1e400")?) == "null"
+  expect as_float(parse("0.30000000000000004")?)? == 0.1 + 0.2
+}
+
+test rejects_bad_numbers {
+  expect error_of(parse("01")) == "expected '.', 'e' or the end of the number after a leading 0 but found '1' at line 1, column 2"
+  expect error_of(parse("-")) == "expected a digit but found the end of the input at line 1, column 2"
+  expect error_of(parse("-a")) == "expected a digit but found 'a' at line 1, column 2"
+  expect error_of(parse("1.")) == "expected a digit after '.' but found the end of the input at line 1, column 3"
+  expect error_of(parse("1.e5")) == "expected a digit after '.' but found 'e' at line 1, column 3"
+  expect error_of(parse(".5")) == "expected a value but found '.' at line 1, column 1"
+  expect error_of(parse("+1")) == "expected a value but found '+' at line 1, column 1"
+  expect error_of(parse("1e")) == "expected a digit in the exponent but found the end of the input at line 1, column 3"
+  expect error_of(parse("1e+")) == "expected a digit in the exponent but found the end of the input at line 1, column 4"
+  expect error_of(parse("NaN")) == "expected a value but found 'N' at line 1, column 1"
+  expect error_of(parse("Infinity")) == "expected a value but found 'I' at line 1, column 1"
+  expect error_of(parse("-Infinity")) == "expected a digit but found 'I' at line 1, column 2"
+  expect error_of(parse("0x10")) == "expected the end of the input but found 'x' at line 1, column 2"
+  expect error_of(parse("1 2")) == "expected the end of the input but found '2' at line 1, column 3"
+}
+
+test parses_texts_and_every_escape {
+  expect as_text(parse("\"\"")?)? == ""
+  expect as_text(parse("\"abc\"")?)? == "abc"
+  expect as_text(parse("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"")?)? == "\"\\/" + chr(8) + chr(12) + "\n\r\t"
+  expect as_text(parse("\"a\\u0041b\"")?)? == "aAb"
+  expect as_text(parse("\"\\u00e9\\u00E9\"")?)? == "éé"
+  expect as_text(parse("\"\\u20ac\"")?)? == "€"
+  expect as_text(parse("\"\\uffff\"")?)? == chr(239) + chr(191) + chr(191)
+  expect as_text(parse("\"\\u0000\"")?)? == chr(0)
+  expect as_text(parse("\"\\u007f\\u0080\\u07ff\\u0800\"")?)? == chr(127) + chr(194) + chr(128) + chr(223) + chr(191) + chr(224) + chr(160) + chr(128)
+  expect as_text(parse("\"\\ud83d\\ude00\"")?)? == "😀"
+  expect as_text(parse("\"\\uD800\\uDC00\"")?)? == chr(240) + chr(144) + chr(128) + chr(128)
+  expect as_text(parse("\"\\udbff\\udfff\"")?)? == chr(244) + chr(143) + chr(191) + chr(191)
+  expect as_text(parse("\"é😀 raw\"")?)? == "é😀 raw"
+  expect as_text(parse("\"x\\ny\\\\\"")?)? == "x\ny\\"
+}
+
+test rejects_bad_texts {
+  expect error_of(parse("\"abc")) == "expected '\"' to end the text that starts at line 1, column 1 but found the end of the input"
+  expect error_of(parse("\"a\\")) == "expected an escape character after '\\' but found the end of the input at line 1, column 4"
+  expect error_of(parse("\"a\nb\"")) == "expected '\"' or an escape such as \\n instead of a raw control character but found the control character \"\\n\" at line 1, column 3"
+  expect error_of(parse("\"\t\"")) == "expected '\"' or an escape such as \\n instead of a raw control character but found the control character \"\\t\" at line 1, column 2"
+  expect error_of(parse("\"\\x41\"")) == "expected one of \" \\ / b f n r t u after '\\' but found 'x' at line 1, column 3"
+  expect error_of(parse("\"\\'\"")) == "expected one of \" \\ / b f n r t u after '\\' but found ''' at line 1, column 3"
+  expect error_of(parse("\"\\u12\"")) == "expected four hex digits after \\u but found '\"' at line 1, column 6"
+  expect error_of(parse("\"\\u12g4\"")) == "expected four hex digits after \\u but found 'g' at line 1, column 6"
+  expect error_of(parse("\"\\u")) == "expected four hex digits after \\u but found the end of the input at line 1, column 4"
+  expect error_of(parse("\"\\udc00\"")) == "expected a \\u escape for a character but found \\udc00, the second half of a surrogate pair, alone at line 1, column 2"
+  expect error_of(parse("\"\\ud800\"")) == "expected a \\u escape for the second half of the surrogate pair \\ud800 but found '\"' at line 1, column 8"
+  expect error_of(parse("\"\\ud800x\"")) == "expected a \\u escape for the second half of the surrogate pair \\ud800 but found 'x' at line 1, column 8"
+  expect error_of(parse("\"\\ud800\\u0041\"")) == "expected a \\u escape from \\uDC00 to \\uDFFF to complete the surrogate pair \\ud800 but found '\\' at line 1, column 8"
+  expect error_of(parse("\"\\ud800\\n\"")) == "expected a \\u escape for the second half of the surrogate pair \\ud800 but found '\\' at line 1, column 8"
+  expect error_of(parse("\"a" + chr(255) + "\"")) == "expected UTF-8 text but found the byte 255, which is not UTF-8 at line 1, column 3"
+  expect error_of(parse("\"" + chr(192) + chr(128) + "\"")) == "expected UTF-8 text but found the byte 192, which is not UTF-8 at line 1, column 2"
+  expect error_of(parse("\"" + chr(237) + chr(160) + chr(128) + "\"")) == "expected UTF-8 text but found the byte 237, which is not UTF-8 at line 1, column 2"
+  expect error_of(parse("\"" + chr(226) + chr(130) + "\"")) == "expected UTF-8 text but found the byte 226, which is not UTF-8 at line 1, column 2"
+  expect error_of(parse("\"" + chr(226) + chr(130))) == "expected UTF-8 text but found the byte 226, which is not UTF-8 at line 1, column 2"
+  expect error_of(parse("'a'")) == "expected a value but found ''' at line 1, column 1"
+}
+
+test parses_arrays_and_objects {
+  expect length(parse("[]")?) == 0
+  expect kind(parse("[]")?) == "array"
+  expect length(parse("{}")?) == 0
+  expect kind(parse("{ }")?) == "object"
+  expect again("[ 1 , [ ] , { } , [ [ 2 ] ] ]") == "[1,[],{},[[2]]]"
+  expect again("{\"b\": 1, \"a\": 2, \"c\": {\"z\": [true, null]}}") == "{\"b\":1,\"a\":2,\"c\":{\"z\":[true,null]}}"
+  let v = parse("{\"a\": 1, \"b\": 2, \"a\": 3}")?
+  expect keys(v) == ["a", "b"]
+  expect as_int(get(v, "a")?)? == 3
+  expect again("{\"\": \"\"}") == "{\"\":\"\"}"
+  expect again("{\"\\u00e9\\n\": 1}") == "{\"é\\n\":1}"
+  expect again("\n[\n1\n,\n2\n]\n") == "[1,2]"
+}
+
+test rejects_bad_structure {
+  expect error_of(parse("")) == "expected a value but found the end of the input at line 1, column 1"
+  expect error_of(parse("   \n ")) == "expected a value but found the end of the input at line 2, column 2"
+  expect error_of(parse("[")) == "expected a value but found the end of the input at line 1, column 2"
+  expect error_of(parse("[1")) == "expected ',' or ']' but found the end of the input at line 1, column 3"
+  expect error_of(parse("[1,]")) == "expected a value but found ']' at line 1, column 4"
+  expect error_of(parse("[,1]")) == "expected a value but found ',' at line 1, column 2"
+  expect error_of(parse("[1 2]")) == "expected ',' or ']' but found '2' at line 1, column 4"
+  expect error_of(parse("[1}")) == "expected ',' or ']' but found '}' at line 1, column 3"
+  expect error_of(parse("[1]]")) == "expected the end of the input but found ']' at line 1, column 4"
+  expect error_of(parse("{")) == "expected a field name in double quotes but found the end of the input at line 1, column 2"
+  expect error_of(parse("{,}")) == "expected a field name in double quotes but found ',' at line 1, column 2"
+  expect error_of(parse("{1: 2}")) == "expected a field name in double quotes but found '1' at line 1, column 2"
+  expect error_of(parse("{a: 2}")) == "expected a field name in double quotes but found 'a' at line 1, column 2"
+  expect error_of(parse("{\"a\"}")) == "expected ':' after the field name but found '}' at line 1, column 5"
+  expect error_of(parse("{\"a\":}")) == "expected a value but found '}' at line 1, column 6"
+  expect error_of(parse("{\"a\":1,}")) == "expected a field name in double quotes but found '}' at line 1, column 8"
+  expect error_of(parse("{\"a\":1")) == "expected ',' or '}' but found the end of the input at line 1, column 7"
+  expect error_of(parse("{\"a\":1]")) == "expected ',' or '}' but found ']' at line 1, column 7"
+  expect error_of(parse("nul")) == "expected 'null' but found the end of the input at line 1, column 4"
+  expect error_of(parse("tru")) == "expected 'true' but found the end of the input at line 1, column 4"
+  expect error_of(parse("trUe")) == "expected 'true' but found 'U' at line 1, column 3"
+  expect error_of(parse("falsey")) == "expected the end of the input but found 'y' at line 1, column 6"
+  expect error_of(parse("[" + chr(1) + "]")) == "expected a value but found the control character \"\\u0001\" at line 1, column 2"
+  expect error_of(parse("[\"a\" \"b\"]")) == "expected ',' or ']' but found '\"' at line 1, column 6"
+}
+
+test errors_count_lines_and_characters {
+  expect error_of(parse("{\n  \"a\": [1,\n        2,,\n  ]\n}")) == "expected a value but found ',' at line 3, column 11"
+  expect error_of(parse("[\"éé\", x]")) == "expected a value but found 'x' at line 1, column 8"
+  expect error_of(parse("[1,\r\n x]")) == "expected a value but found 'x' at line 2, column 2"
+  expect error_of(parse("[1, é]")) == "expected a value but found 'é' at line 1, column 5"
+  expect error_of(parse("[1, " + chr(200) + "]")) == "expected a value but found the byte 200, which is not UTF-8 at line 1, column 5"
+}
+
+test nests_deeply_and_stops_at_the_limit {
+  let n = max_depth()
+  let deep = join(repeat("[", n), "") + "7" + join(repeat("]", n), "")
+  let v = parse(deep)?
+  var path: list[text] = []
+  for i in 0..n { @push(path, "[0]") }
+  expect as_int(at(v, join(path, ""))?)? == 7
+  expect to_text(v) == deep
+  expect equal(parse(to_text(v))?, v)
+  let too = "[" + deep + "]"
+  expect error_of(parse(too)) == "arrays and objects are nested more than 10000 deep at line 1, column 10001"
+  let objs = join(repeat("{\"a\":", n + 1), "") + "1" + join(repeat("}", n + 1), "")
+  expect error_of(parse(objs)) == "arrays and objects are nested more than 10000 deep at line 1, column 50001"
+  let mixed = join(repeat("[{\"k\":", 200), "") + "null" + join(repeat("}]", 200), "")
+  expect again(mixed) == mixed
+}
+
+test writes_compact_text {
+  expect to_text(null()) == "null"
+  expect to_text(boolean(true)) == "true"
+  expect to_text(boolean(false)) == "false"
+  expect to_text(num(-12)) == "-12"
+  expect to_text(num(-9223372036854775807 - 1)) == "-9223372036854775808"
+  expect to_text(string("")) == "\"\""
+  expect to_text(arr()) == "[]"
+  expect to_text(obj()) == "{}"
+  expect to_text(array([num(1), string("a"), null()])) == "[1,\"a\",null]"
+}
+
+test escapes_text_when_writing {
+  expect to_text(string("a\"b\\c/d")) == "\"a\\\"b\\\\c/d\""
+  expect to_text(string("\n\r\t" + chr(8) + chr(12))) == "\"\\n\\r\\t\\b\\f\""
+  expect to_text(string(chr(0) + chr(1) + chr(31))) == "\"\\u0000\\u0001\\u001f\""
+  expect to_text(string(chr(127) + " é😀")) == "\"" + chr(127) + " é😀\""
+  var all: list[text] = []
+  for c in 0..128 { @push(all, chr(c)) }
+  let s = join(all, "")
+  expect as_text(parse(to_text(string(s)))?)? == s
+  expect quote("say \"hi\"") == "\"say \\\"hi\\\"\""
+}
+
+test writes_floats_that_read_back {
+  expect to_text(decimal(0.1)) == "0.1"
+  expect to_text(decimal(100.0)) == "100.0"
+  expect to_text(decimal(-0.0)) == "-0.0"
+  expect to_text(decimal(1e21)) == "1e+21"
+  expect to_text(decimal(1.5e-7)) == "1.5e-07"
+  expect to_text(decimal(5e-324)) == "5e-324"
+  expect to_text(decimal(1.7976931348623157e308)) == "1.7976931348623157e+308"
+  expect to_text(decimal(1.0 / 0.0)) == "null"
+  expect to_text(decimal(-1.0 / 0.0)) == "null"
+  expect to_text(decimal(0.0 / 0.0)) == "null"
+  let xs = [0.1, 0.2 + 0.1, 1.0 / 3.0, 123456789.125, 9007199254740993.0, 2.5e-300, -7.0e15, 1e16, 6.02214076e23, 4.9e-324]
+  for x in xs {
+    expect as_float(parse(to_text(decimal(x)))?)? == x
+    expect kind(parse(to_text(decimal(x)))?) == "float"
+  }
+}
+
+test writes_pretty_text {
+  let v = parse("{\"a\": [1, {\"b\": null}, []], \"c\": {}, \"d\": \"x\"}")?
+  expect pretty(v, 2) == "{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    },\n    []\n  ],\n  \"c\": {},\n  \"d\": \"x\"\n}"
+  expect pretty(v, 0) == "{\n\"a\": [\n1,\n{\n\"b\": null\n},\n[]\n],\n\"c\": {},\n\"d\": \"x\"\n}"
+  expect pretty(v, -3) == pretty(v, 0)
+  expect pretty(num(5), 4) == "5"
+  expect pretty(arr(), 4) == "[]"
+  expect pretty(array([num(1)]), 4) == "[\n    1\n]"
+  expect equal(parse(pretty(v, 3))?, v)
+}
+
+test round_trips {
+  let docs = [
+    "null", "true", "0", "-1", "1.5", "\"\"", "[]", "{}",
+    "[1,2.5,\"x\",true,false,null,[],{}]",
+    "{\"name\":\"Ann\",\"tags\":[\"a\",\"b\"],\"age\":30,\"ratio\":0.25,\"none\":null}",
+    "{\"z\":1,\"y\":{\"x\":[{\"w\":[[[]]]}]}}",
+    "[9223372036854775807,-9223372036854775808,1e+300,-1e-300]",
+    "\"\\u0000\\u001f\\\"\\\\é😀\"",
+  ]
+  for d in docs {
+    let v = parse(d)?
+    expect to_text(v) == d
+    expect equal(parse(to_text(v))?, v)
+    expect equal(parse(pretty(v, 2))?, v)
+  }
+  var built = obj()
+  set(built, "list", array([num(1), decimal(2.5), string("three\n")]))
+  set(built, "empty", obj())
+  set(built, "nothing", null())
+  expect equal(parse(to_text(built))?, built)
+  expect to_text(parse(to_text(built))?) == to_text(built)
+}
+
+test gets_fields_and_items {
+  let v = parse("{\"a\": 1, \"b\": [10, 20, 30]}")?
+  expect as_int(get(v, "a")?)? == 1
+  expect error_of(get(v, "c")) == "no field \"c\": the object has \"a\", \"b\""
+  expect error_of(get(obj(), "c")) == "no field \"c\": the object is empty"
+  expect error_of(get(num(3), "c")) == "expected an object with the field \"c\" but found the whole number 3"
+  let b = get(v, "b")?
+  expect as_int(item(b, 0)?)? == 10
+  expect as_int(item(b, 2)?)? == 30
+  expect as_int(item(b, -1)?)? == 30
+  expect as_int(item(b, -3)?)? == 10
+  expect error_of(item(b, 3)) == "no item 3: the array has 3 items"
+  expect error_of(item(b, -4)) == "no item -4: the array has 3 items"
+  expect error_of(item(arr(), 0)) == "no item 0: the array has 0 items"
+  expect error_of(item(v, 0)) == "expected an array but found an object with 2 fields"
+  var many = obj()
+  for i in 0..12 { set(many, "k" + str(i), num(i)) }
+  expect error_of(get(many, "x")) == "no field \"x\": the object has \"k0\", \"k1\", \"k2\", \"k3\", \"k4\", \"k5\", \"k6\", \"k7\", ..."
+}
+
+test follows_paths {
+  let v = parse("{\"a\": {\"b\": [0, 1, {\"c\": \"deep\"}]}, \"x.y\": 5, \"list\": [[1, 2], [3, 4]]}")?
+  expect as_text(at(v, "a.b[2].c")?)? == "deep"
+  expect as_int(at(v, "a.b[1]")?)? == 1
+  expect as_int(at(v, "a.b[-2]")?)? == 1
+  expect as_int(at(v, "[\"x.y\"]")?)? == 5
+  expect as_int(at(v, "list[1][0]")?)? == 3
+  expect as_int(at(v, "[\"list\"][1][1]")?)? == 4
+  expect as_int(at(v, "[\"a\"].b[1]")?)? == 1
+  expect equal(at(v, "")?, v)
+  expect equal(at(v, "a")?, get(v, "a")?)
+  expect as_int(at(parse("[5, 6]")?, "[1]")?)? == 6
+  expect error_of(at(v, "a.b[3]")) == "no item 3: the array has 3 items (at \"a.b[3]\")"
+  expect error_of(at(v, "a.c.d")) == "no field \"c\": the object has \"b\" (at \"a.c\")"
+  expect error_of(at(v, "a.b.c")) == "expected an object with the field \"c\" but found an array of 3 items (at \"a.b.c\")"
+  expect error_of(at(v, "a[0]")) == "expected an array but found an object with 1 field (at \"a[0]\")"
+  expect error_of(at(v, "a..b")) == "bad path \"a..b\": empty name at position 2"
+  expect error_of(at(v, ".a")) == "bad path \".a\": empty name at position 0"
+  expect error_of(at(v, "a.")) == "bad path \"a.\": it ends with '.'"
+  expect error_of(at(v, "a.b[")) == "bad path \"a.b[\": '[' at position 3 has no ']'"
+  expect error_of(at(v, "a.b[x]")) == "bad path \"a.b[x]\": expected a number or a quoted name inside [ ] but found \"x\""
+  expect error_of(at(v, "a.b[]")) == "bad path \"a.b[]\": expected a number or a quoted name inside [ ] but found \"\""
+  expect error_of(at(v, "a.b[99999999999999999999]")) == "bad path \"a.b[99999999999999999999]\": expected a number or a quoted name inside [ ] but found \"99999999999999999999\""
+  expect error_of(at(v, "list[0].")) == "bad path \"list[0].\": it ends with '.'"
+}
+
+test typed_getters_name_what_they_found {
+  expect as_int(num(7))? == 7
+  expect as_float(decimal(2.5))? == 2.5
+  expect as_float(num(2))? == 2.0
+  expect as_text(string("hi"))? == "hi"
+  expect as_bool(boolean(true))?
+  expect len(as_list(array([null(), null()]))?) == 2
+  expect error_of(as_int(decimal(2.5))) == "expected a whole number but found the decimal number 2.5"
+  expect error_of(as_int(string("7"))) == "expected a whole number but found the text \"7\""
+  expect error_of(as_float(null())) == "expected a number but found null"
+  expect error_of(as_text(num(1))) == "expected a text but found the whole number 1"
+  expect error_of(as_bool(string("true"))) == "expected true or false but found the text \"true\""
+  expect error_of(as_list(obj())) == "expected an array but found an object with 0 fields"
+  expect error_of(as_int(boolean(false))) == "expected a whole number but found false"
+  expect error_of(as_text(array([num(1)]))) == "expected a text but found an array of 1 item"
+  expect error_of(as_int(string("a very long text that goes on and on and on for a while"))) == "expected a whole number but found the text \"a very long text that goes on and on \"..."
+  expect error_of(as_int(string("line\nbreak"))) == "expected a whole number but found the text \"line\\nbreak\""
+}
+
+test has_keys_length_kind {
+  let v = parse("{\"b\": 1, \"a\": [1, 2, 3], \"c\": null}")?
+  expect has(v, "a")
+  expect has(v, "c")
+  expect !has(v, "d")
+  expect !has(arr(), "a")
+  expect !has(string("a"), "a")
+  expect keys(v) == ["b", "a", "c"]
+  expect len(keys(num(1))) == 0
+  expect length(v) == 3
+  expect length(get(v, "a")?) == 3
+  expect length(string("abc")) == 0
+  expect length(null()) == 0
+  expect kind(v) == "object"
+  expect kind(get(v, "a")?) == "array"
+  expect kind(num(1)) == "int"
+  expect kind(decimal(1.0)) == "float"
+  expect kind(string("")) == "text"
+  expect kind(boolean(true)) == "bool"
+  expect kind(null()) == "null"
+}
+
+test builds_and_changes_values {
+  var v = obj()
+  set(v, "name", string("Ann"))
+  set(v, "age", num(30))
+  set(v, "name", string("Bea"))
+  expect keys(v) == ["name", "age"]
+  expect to_text(v) == "{\"name\":\"Bea\",\"age\":30}"
+  var tags = arr()
+  push(tags, string("x"))
+  push(tags, num(2))
+  set(v, "tags", tags)
+  expect to_text(v) == "{\"name\":\"Bea\",\"age\":30,\"tags\":[\"x\",2]}"
+  expect length(tags) == 2
+  let before = v
+  set(v, "age", num(31))
+  expect as_int(get(before, "age")?)? == 30
+  expect as_int(get(v, "age")?)? == 31
+  var n = num(5)
+  set(n, "a", null())
+  expect to_text(n) == "{\"a\":null}"
+  var s = string("x")
+  push(s, num(1))
+  expect to_text(s) == "[1]"
+  var nested = parse("{\"a\": {\"b\": 1}}")?
+  var inner = get(nested, "a")?
+  set(inner, "c", num(2))
+  set(nested, "a", inner)
+  expect to_text(nested) == "{\"a\":{\"b\":1,\"c\":2}}"
+  expect to_text(array([])) == "[]"
+}
+
+test builds_large_values {
+  var a = arr()
+  for i in 0..3000 { push(a, num(i)) }
+  expect length(a) == 3000
+  var o = obj()
+  for i in 0..3000 { set(o, str(i), num(i)) }
+  expect length(o) == 3000
+  expect as_int(at(o, "2999")?)? == 2999
+}
+
+test equality_ignores_key_order {
+  expect equal(parse("{\"a\": 1, \"b\": [1, {\"c\": 2, \"d\": 3}]}")?, parse("{\"b\": [1, {\"d\": 3, \"c\": 2}], \"a\": 1}")?)
+  expect !equal(parse("{\"a\": 1}")?, parse("{\"a\": 1, \"b\": 2}")?)
+  expect !equal(parse("{\"a\": 1, \"b\": 2}")?, parse("{\"a\": 1}")?)
+  expect !equal(parse("{\"a\": 1}")?, parse("{\"b\": 1}")?)
+  expect !equal(parse("[1, 2]")?, parse("[2, 1]")?)
+  expect !equal(parse("[1, 2]")?, parse("[1, 2, 3]")?)
+  expect equal(num(1), decimal(1.0))
+  expect equal(decimal(1.0), num(1))
+  expect !equal(num(1), decimal(1.5))
+  expect !equal(num(9007199254740993), decimal(9007199254740992.0))
+  expect equal(num(9007199254740992), decimal(9007199254740992.0))
+  expect !equal(num(9223372036854775807), decimal(9223372036854775808.0))
+  expect !equal(num(0), decimal(0.0 / 0.0))
+  expect !equal(decimal(0.0 / 0.0), decimal(0.0 / 0.0))
+  expect equal(decimal(0.0), decimal(-0.0))
+  expect !equal(num(1), string("1"))
+  expect !equal(null(), boolean(false))
+  expect equal(null(), null())
+  expect !equal(boolean(true), boolean(false))
+  expect equal(string("é"), parse("\"\\u00e9\"")?)
+  expect !equal(arr(), obj())
+  expect equal(obj(), obj())
+}
+
+test describes_values {
+  expect describe(null()) == "null"
+  expect describe(boolean(true)) == "true"
+  expect describe(num(3)) == "the whole number 3"
+  expect describe(decimal(0.5)) == "the decimal number 0.5"
+  expect describe(string("a")) == "the text \"a\""
+  expect describe(arr()) == "an array of 0 items"
+  expect describe(parse("{\"a\":1}")?) == "an object with 1 field"
+}
+
+test parses_a_large_document {
+  var parts: list[text] = []
+  for i in 0..20000 { @push(parts, "{\"id\":" + str(i) + ",\"name\":\"n" + str(i) + "\\t\",\"v\":" + str(i) + ".5}") }
+  let t = "[" + join(parts, ",") + "]"
+  let v = parse(t)?
+  expect length(v) == 20000
+  expect as_float(at(v, "[19999].v")?)? == 19999.5
+  expect as_text(at(v, "[7].name")?)? == "n7\t"
+  expect to_text(v) == t
+}

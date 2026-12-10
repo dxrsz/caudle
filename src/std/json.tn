@@ -1,0 +1,763 @@
+scope std::json
+
+// One JSON value. An object keeps its fields in a map and their names in the order they first appeared.
+enum Value {
+  Null,
+  Bool(b: bool),
+  Int(n: int),
+  Float(x: float),
+  Text(t: text),
+  Array(items: list[Value]),
+  Object(fields: map[text, Value], keys: list[text]),
+}
+
+// The JSON null.
+fn null() -> Value {
+  return Value.Null
+}
+
+// A JSON true or false.
+fn boolean(b: bool) -> Value {
+  return Value.Bool(b)
+}
+
+// A JSON whole number.
+fn num(n: int) -> Value {
+  return Value.Int(n)
+}
+
+// A JSON decimal number.
+fn decimal(x: float) -> Value {
+  return Value.Float(x)
+}
+
+// A JSON text (string).
+fn string(t: text) -> Value {
+  return Value.Text(t)
+}
+
+// An empty JSON array, to fill with `push`.
+fn arr() -> Value {
+  return Value.Array([])
+}
+
+// A JSON array holding the given items.
+fn array(items: list[Value]) -> Value {
+  return Value.Array(items)
+}
+
+// An empty JSON object, to fill with `set`.
+fn obj() -> Value {
+  return Value.Object({}, [])
+}
+
+// Nothing: sets field `key` of object `v` (added at the end if new); `v` becomes an empty object first if it is not one.
+fn set(mut v: Value, key: text, value: Value) {
+  var fields: map[text, Value] = {}
+  var order: list[text] = []
+  match v {
+    Object(f, k) {
+      fields = f
+      order = k
+    }
+    else { }
+  }
+  v = Value.Null
+  if !@has(fields, key) { @push(order, key) }
+  fields[key] = value
+  v = Value.Object(fields, order)
+}
+
+// Nothing: appends `item` to array `v`; `v` becomes an empty array first if it is not one.
+fn push(mut v: Value, item: Value) {
+  var items: list[Value] = []
+  match v {
+    Array(xs) { items = xs }
+    else { }
+  }
+  v = Value.Null
+  @push(items, item)
+  v = Value.Array(items)
+}
+
+// The kind of `v` as a word: "null", "bool", "int", "float", "text", "array" or "object".
+fn kind(v: Value) -> text {
+  return match v { Null { "null" } Bool(_) { "bool" } Int(_) { "int" } Float(_) { "float" } Text(_) { "text" } Array(_) { "array" } Object(_, _) { "object" } }
+}
+
+// A short description of `v` for error messages, such as `an array of 3 items` or `the text "abc"`.
+fn describe(v: Value) -> text {
+  match v {
+    Null { return "null" }
+    Bool(b) { return str(b) }
+    Int(n) { return "the whole number " + str(n) }
+    Float(x) { return "the decimal number " + float_text(x) }
+    Text(t) {
+      if len(t) > 40 { return "the text " + quote(substr(t, 0, 37)) + "..." }
+      return "the text " + quote(t)
+    }
+    Array(items) { return "an array of " + plural(len(items), "item") }
+    Object(f, _) { return "an object with " + plural(@len(f), "field") }
+  }
+}
+
+// "1 item" or "N items": the count `n` with `word` made plural when needed.
+fn plural(n: int, word: text) -> text {
+  if n == 1 { return "1 " + word }
+  return str(n) + " " + word + "s"
+}
+
+// The field `key` of object `v`, or an error naming what `v` is or which fields it has.
+fn get(v: Value, key: text) -> result[Value] {
+  match v {
+    Object(fields, order) {
+      if @has(fields, key) { return ok(fields[key]) }
+      if len(order) == 0 { return err("no field " + quote(key) + ": the object is empty") }
+      var names: list[text] = []
+      for k in order {
+        if len(names) == 8 {
+          @push(names, "...")
+          break
+        }
+        @push(names, quote(k))
+      }
+      return err("no field " + quote(key) + ": the object has " + join(names, ", "))
+    }
+    else { return err("expected an object with the field " + quote(key) + " but found " + describe(v)) }
+  }
+}
+
+// The item at position `i` of array `v` (negative counts from the end), or an error saying why there is none.
+fn item(v: Value, i: int) -> result[Value] {
+  match v {
+    Array(items) {
+      let n = len(items)
+      let j = if i < 0 { i + n } else { i }
+      if j < 0 || j >= n { return err("no item " + str(i) + ": the array has " + plural(n, "item")) }
+      return ok(items[j])
+    }
+    else { return err("expected an array but found " + describe(v)) }
+  }
+}
+
+// The value at a path such as `a.b[2].c` or `["odd.key"][0]` inside `v` (an empty path gives `v`), or an error naming where the path failed.
+fn at(v: Value, path: text) -> result[Value] {
+  var cur = v
+  var i = 0
+  let n = len(path)
+  while i < n {
+    let c = ord(path, i)
+    var stop = i
+    if c == '[' {
+      let close = find_from(path, "]", i)
+      if close < 0 { return err("bad path " + quote(path) + ": '[' at position " + str(i) + " has no ']'") }
+      let inside = substr(path, i + 1, close)
+      var next = cur
+      if len(inside) >= 2 && ord(inside, 0) == '"' && ord(inside, len(inside) - 1) == '"' {
+        match get(cur, substr(inside, 1, len(inside) - 1)) {
+          ok(x) { next = x }
+          err(m) { return err(m + " (at " + quote(substr(path, 0, close + 1)) + ")") }
+        }
+      } else if is_int(inside) && len(inside) < 19 {
+        match item(cur, parse_int(inside)) {
+          ok(x) { next = x }
+          err(m) { return err(m + " (at " + quote(substr(path, 0, close + 1)) + ")") }
+        }
+      } else {
+        return err("bad path " + quote(path) + ": expected a number or a quoted name inside [ ] but found " + quote(inside))
+      }
+      cur = next
+      i = close + 1
+      if i < n && ord(path, i) == '.' {
+        i += 1
+        if i == n { return err("bad path " + quote(path) + ": it ends with '.'") }
+      }
+    } else {
+      stop = i
+      while stop < n && ord(path, stop) != '.' && ord(path, stop) != '[' { stop += 1 }
+      if stop == i { return err("bad path " + quote(path) + ": empty name at position " + str(i)) }
+      var next = cur
+      match get(cur, substr(path, i, stop)) {
+        ok(x) { next = x }
+        err(m) { return err(m + " (at " + quote(substr(path, 0, stop)) + ")") }
+      }
+      cur = next
+      i = stop
+      if i < n && ord(path, i) == '.' {
+        i += 1
+        if i == n { return err("bad path " + quote(path) + ": it ends with '.'") }
+      }
+    }
+  }
+  return ok(cur)
+}
+
+// The position of `part` in `t` at or after `from`, or -1.
+fn find_from(t: text, part: text, from: int) -> int {
+  let k = find(substr(t, from, len(t)), part)
+  if k < 0 { return -1 }
+  return from + k
+}
+
+// The whole number in `v`, or an error naming what was found instead.
+fn as_int(v: Value) -> result[int] {
+  match v {
+    Int(n) { return ok(n) }
+    else { return err("expected a whole number but found " + describe(v)) }
+  }
+}
+
+// The number in `v` as a float (whole numbers are converted), or an error naming what was found instead.
+fn as_float(v: Value) -> result[float] {
+  match v {
+    Float(x) { return ok(x) }
+    Int(n) { return ok(float(n)) }
+    else { return err("expected a number but found " + describe(v)) }
+  }
+}
+
+// The text in `v`, or an error naming what was found instead.
+fn as_text(v: Value) -> result[text] {
+  match v {
+    Text(t) { return ok(t) }
+    else { return err("expected a text but found " + describe(v)) }
+  }
+}
+
+// The true or false in `v`, or an error naming what was found instead.
+fn as_bool(v: Value) -> result[bool] {
+  match v {
+    Bool(b) { return ok(b) }
+    else { return err("expected true or false but found " + describe(v)) }
+  }
+}
+
+// The items of array `v`, or an error naming what was found instead.
+fn as_list(v: Value) -> result[list[Value]] {
+  match v {
+    Array(items) { return ok(items) }
+    else { return err("expected an array but found " + describe(v)) }
+  }
+}
+
+// Whether `v` is an object with the field `key`.
+fn has(v: Value, key: text) -> bool {
+  match v {
+    Object(fields, _) { return @has(fields, key) }
+    else { return false }
+  }
+}
+
+// The field names of object `v` in order (empty for anything else).
+fn keys(v: Value) -> list[text] {
+  match v {
+    Object(_, order) { return order }
+    else { return [] }
+  }
+}
+
+// The number of items in an array or fields in an object; 0 for anything else.
+fn length(v: Value) -> int {
+  match v {
+    Array(items) { return len(items) }
+    Object(_, order) { return len(order) }
+    else { return 0 }
+  }
+}
+
+// Whether `a` and `b` hold the same JSON: object field order does not matter, and 1 equals 1.0.
+fn equal(a: Value, b: Value) -> bool {
+  match a {
+    Null { return kind(b) == "null" }
+    Bool(x) {
+      match b {
+        Bool(y) { return x == y }
+        else { return false }
+      }
+    }
+    Int(x) {
+      match b {
+        Int(y) { return x == y }
+        Float(y) { return int_equals_float(x, y) }
+        else { return false }
+      }
+    }
+    Float(x) {
+      match b {
+        Float(y) { return x == y }
+        Int(y) { return int_equals_float(y, x) }
+        else { return false }
+      }
+    }
+    Text(x) {
+      match b {
+        Text(y) { return x == y }
+        else { return false }
+      }
+    }
+    Array(xs) {
+      match b {
+        Array(ys) {
+          if len(xs) != len(ys) { return false }
+          for i in 0..len(xs) {
+            if !equal(xs[i], ys[i]) { return false }
+          }
+          return true
+        }
+        else { return false }
+      }
+    }
+    Object(fx, kx) {
+      match b {
+        Object(fy, _) {
+          if @len(fx) != @len(fy) { return false }
+          for k in kx {
+            if !@has(fy, k) { return false }
+            if !equal(fx[k], fy[k]) { return false }
+          }
+          return true
+        }
+        else { return false }
+      }
+    }
+  }
+}
+
+// Whether float `x` is exactly the whole number `n`.
+fn int_equals_float(n: int, x: float) -> bool {
+  if !(x >= -9223372036854775808.0 && x < 9223372036854775808.0) { return false }
+  if floor(x) != x { return false }
+  return int(x) == n
+}
+
+// `v` as compact JSON text. A float that is infinite or not a number is written as null.
+fn to_text(v: Value) -> text {
+  var out: list[text] = []
+  write(v, out, -1, 0)
+  return join(out, "")
+}
+
+// `v` as JSON text with each item on its own line, indented `indent` spaces per level.
+fn pretty(v: Value, indent: int) -> text {
+  var out: list[text] = []
+  write(v, out, max(indent, 0), 0)
+  return join(out, "")
+}
+
+// Nothing: adds a line break and the indent for `level` to `out`.
+fn newline(mut out: list[text], indent: int, level: int) {
+  @push(out, "\n")
+  if indent * level > 0 { @push(out, pad_left("", indent * level, " ")) }
+}
+
+// Nothing: adds the JSON text of `v` to `out`; `indent` below 0 means compact.
+fn write(v: Value, mut out: list[text], indent: int, level: int) {
+  match v {
+    Null { @push(out, "null") }
+    Bool(b) { @push(out, if b { "true" } else { "false" }) }
+    Int(n) { @push(out, str(n)) }
+    Float(x) { @push(out, float_text(x)) }
+    Text(t) { write_text(t, out) }
+    Array(items) {
+      if len(items) == 0 {
+        @push(out, "[]")
+        return
+      }
+      @push(out, "[")
+      for i in 0..len(items) {
+        if i > 0 { @push(out, ",") }
+        if indent >= 0 { newline(out, indent, level + 1) }
+        write(items[i], out, indent, level + 1)
+      }
+      if indent >= 0 { newline(out, indent, level) }
+      @push(out, "]")
+    }
+    Object(fields, order) {
+      if len(order) == 0 {
+        @push(out, "{}")
+        return
+      }
+      @push(out, "{")
+      for i in 0..len(order) {
+        if i > 0 { @push(out, ",") }
+        if indent >= 0 { newline(out, indent, level + 1) }
+        write_text(order[i], out)
+        @push(out, if indent >= 0 { ": " } else { ":" })
+        write(fields[order[i]], out, indent, level + 1)
+      }
+      if indent >= 0 { newline(out, indent, level) }
+      @push(out, "}")
+    }
+  }
+}
+
+// `x` as a JSON number that reads back as the same float ("null" if infinite or not a number).
+fn float_text(x: float) -> text {
+  if x != x { return "null" }
+  if x > 1.7976931348623157e308 || x < -1.7976931348623157e308 { return "null" }
+  return str(x)
+}
+
+// `t` as a JSON string literal, quotes included.
+fn quote(t: text) -> text {
+  var out: list[text] = []
+  write_text(t, out)
+  return join(out, "")
+}
+
+// Nothing: adds `t` as a quoted, escaped JSON string to `out`.
+fn write_text(t: text, mut out: list[text]) {
+  @push(out, "\"")
+  let n = len(t)
+  var start = 0
+  for i in 0..n {
+    let c = ord(t, i)
+    if c < 32 || c == '"' || c == '\\' {
+      if i > start { @push(out, substr(t, start, i)) }
+      @push(out, escape(c))
+      start = i + 1
+    }
+  }
+  if start == 0 {
+    @push(out, t)
+  } else if start < n {
+    @push(out, substr(t, start, n))
+  }
+  @push(out, "\"")
+}
+
+// The JSON escape for byte `c`, such as \n or \u001f.
+fn escape(c: int) -> text {
+  if c == '"' { return "\\\"" }
+  if c == '\\' { return "\\\\" }
+  if c == '\n' { return "\\n" }
+  if c == '\r' { return "\\r" }
+  if c == '\t' { return "\\t" }
+  if c == 8 { return "\\b" }
+  if c == 12 { return "\\f" }
+  return "\\u00" + hex_digit(c / 16) + hex_digit(c % 16)
+}
+
+// The lower-case hex digit for 0 to 15.
+fn hex_digit(d: int) -> text {
+  return substr("0123456789abcdef", d, d + 1)
+}
+
+// The deepest nesting of arrays and objects `parse` accepts.
+fn max_depth() -> int {
+  return 10000
+}
+
+// The JSON value in `t`, or an error saying what was expected and at which line and column.
+fn parse(t: text) -> result[Value] {
+  var pos = 0
+  skip_space(t, pos)
+  let v = parse_value(t, pos, 0)?
+  skip_space(t, pos)
+  if pos < len(t) { return err(expected(t, pos, "the end of the input")) }
+  return ok(v)
+}
+
+// Nothing: moves `pos` past JSON whitespace.
+fn skip_space(t: text, mut pos: int) {
+  let n = len(t)
+  while pos < n {
+    let c = ord(t, pos)
+    if c != ' ' && c != '\n' && c != '\r' && c != '\t' { return }
+    pos += 1
+  }
+}
+
+// "line L, column C" for byte position `pos` of `t`, counting characters from 1.
+fn line_col(t: text, pos: int) -> text {
+  var line = 1
+  var start = 0
+  for i in 0..pos {
+    if ord(t, i) == '\n' {
+      line += 1
+      start = i + 1
+    }
+  }
+  var col = 1
+  for i in start..pos {
+    let c = ord(t, i)
+    if c < 128 || c >= 192 { col += 1 }
+  }
+  return "line " + str(line) + ", column " + str(col)
+}
+
+// What is at `pos` of `t`, for an error: `'x'`, or `the end of the input`.
+fn found(t: text, pos: int) -> text {
+  if pos >= len(t) { return "the end of the input" }
+  let c = ord(t, pos)
+  if c < 32 || c == 127 { return "the control character " + quote(chr(c)) }
+  if c < 128 { return "'" + chr(c) + "'" }
+  let k = utf8_length(t, pos)
+  if k == 0 { return "the byte " + str(c) + ", which is not UTF-8" }
+  return "'" + substr(t, pos, pos + k) + "'"
+}
+
+// An error message: what was expected, what was found at `pos`, and where.
+fn expected(t: text, pos: int, what: text) -> text {
+  return "expected " + what + " but found " + found(t, pos) + " at " + line_col(t, pos)
+}
+
+// The JSON value starting at `pos`; leaves `pos` after it.
+fn parse_value(t: text, mut pos: int, depth: int) -> result[Value] {
+  if pos >= len(t) { return err(expected(t, pos, "a value")) }
+  let c = ord(t, pos)
+  if c == '"' { return ok(Value.Text(parse_string(t, pos)?)) }
+  if c == '{' { return parse_object(t, pos, depth + 1) }
+  if c == '[' { return parse_array(t, pos, depth + 1) }
+  if c == '-' || is_digit(c) { return parse_number(t, pos) }
+  if c == 't' { return parse_word(t, pos, "true", Value.Bool(true)) }
+  if c == 'f' { return parse_word(t, pos, "false", Value.Bool(false)) }
+  if c == 'n' { return parse_word(t, pos, "null", Value.Null) }
+  return err(expected(t, pos, "a value"))
+}
+
+// Value `v` if `word` (true, false or null) is at `pos`; leaves `pos` after it.
+fn parse_word(t: text, mut pos: int, word: text, v: Value) -> result[Value] {
+  let n = len(word)
+  for i in 0..n {
+    if pos + i >= len(t) || ord(t, pos + i) != ord(word, i) { return err(expected(t, pos + i, "'" + word + "'")) }
+  }
+  pos += n
+  return ok(v)
+}
+
+// The error message for nesting deeper than `max_depth()` at `pos`.
+fn too_deep(t: text, pos: int) -> text {
+  return "arrays and objects are nested more than " + str(max_depth()) + " deep at " + line_col(t, pos)
+}
+
+// The array starting at the '[' at `pos`; leaves `pos` after the ']'.
+fn parse_array(t: text, mut pos: int, depth: int) -> result[Value] {
+  if depth > max_depth() { return err(too_deep(t, pos)) }
+  pos += 1
+  var items: list[Value] = []
+  skip_space(t, pos)
+  if pos < len(t) && ord(t, pos) == ']' {
+    pos += 1
+    return ok(Value.Array(items))
+  }
+  while true {
+    skip_space(t, pos)
+    @push(items, parse_value(t, pos, depth)?)
+    skip_space(t, pos)
+    if pos >= len(t) { return err(expected(t, pos, "',' or ']'")) }
+    let c = ord(t, pos)
+    if c == ']' {
+      pos += 1
+      return ok(Value.Array(items))
+    }
+    if c != ',' { return err(expected(t, pos, "',' or ']'")) }
+    pos += 1
+  }
+  return err(expected(t, pos, "']'"))
+}
+
+// The object starting at the '{' at `pos`; leaves `pos` after the '}'.
+fn parse_object(t: text, mut pos: int, depth: int) -> result[Value] {
+  if depth > max_depth() { return err(too_deep(t, pos)) }
+  pos += 1
+  var fields: map[text, Value] = {}
+  var order: list[text] = []
+  skip_space(t, pos)
+  if pos < len(t) && ord(t, pos) == '}' {
+    pos += 1
+    return ok(Value.Object(fields, order))
+  }
+  while true {
+    skip_space(t, pos)
+    if pos >= len(t) || ord(t, pos) != '"' { return err(expected(t, pos, "a field name in double quotes")) }
+    let key = parse_string(t, pos)?
+    skip_space(t, pos)
+    if pos >= len(t) || ord(t, pos) != ':' { return err(expected(t, pos, "':' after the field name")) }
+    pos += 1
+    skip_space(t, pos)
+    let v = parse_value(t, pos, depth)?
+    if !@has(fields, key) { @push(order, key) }
+    fields[key] = v
+    skip_space(t, pos)
+    if pos >= len(t) { return err(expected(t, pos, "',' or '}'")) }
+    let c = ord(t, pos)
+    if c == '}' {
+      pos += 1
+      return ok(Value.Object(fields, order))
+    }
+    if c != ',' { return err(expected(t, pos, "',' or '}'")) }
+    pos += 1
+  }
+  return err(expected(t, pos, "'}'"))
+}
+
+// The number of bytes of the UTF-8 character at `pos`, or 0 if the bytes there are not valid UTF-8.
+fn utf8_length(t: text, pos: int) -> int {
+  let n = len(t)
+  let c = ord(t, pos)
+  if c < 128 { return 1 }
+  var k = 0
+  var lo = 128
+  var hi = 191
+  if c >= 194 && c <= 223 {
+    k = 2
+  } else if c >= 224 && c <= 239 {
+    k = 3
+    if c == 224 { lo = 160 }
+    if c == 237 { hi = 159 }
+  } else if c >= 240 && c <= 244 {
+    k = 4
+    if c == 240 { lo = 144 }
+    if c == 244 { hi = 143 }
+  } else {
+    return 0
+  }
+  if pos + k > n { return 0 }
+  let c1 = ord(t, pos + 1)
+  if c1 < lo || c1 > hi { return 0 }
+  for i in 2..k {
+    let ci = ord(t, pos + i)
+    if ci < 128 || ci > 191 { return 0 }
+  }
+  return k
+}
+
+// The text of the JSON string starting at the '"' at `pos`; leaves `pos` after the closing '"'.
+fn parse_string(t: text, mut pos: int) -> result[text] {
+  let n = len(t)
+  let open = pos
+  pos += 1
+  var start = pos
+  var parts: list[text] = []
+  while pos < n {
+    let c = ord(t, pos)
+    if c == '"' {
+      let last = substr(t, start, pos)
+      pos += 1
+      if len(parts) == 0 { return ok(last) }
+      @push(parts, last)
+      return ok(join(parts, ""))
+    } else if c == '\\' {
+      if pos > start { @push(parts, substr(t, start, pos)) }
+      @push(parts, parse_escape(t, pos)?)
+      start = pos
+    } else if c < 32 {
+      return err(expected(t, pos, "'\"' or an escape such as \\n instead of a raw control character"))
+    } else if c >= 128 {
+      let k = utf8_length(t, pos)
+      if k == 0 { return err(expected(t, pos, "UTF-8 text")) }
+      pos += k
+    } else {
+      pos += 1
+    }
+  }
+  return err("expected '\"' to end the text that starts at " + line_col(t, open) + " but found the end of the input")
+}
+
+// The bytes an escape at `pos` (a backslash) stands for; leaves `pos` after it.
+fn parse_escape(t: text, mut pos: int) -> result[text] {
+  let n = len(t)
+  if pos + 1 >= n { return err(expected(t, pos + 1, "an escape character after '\\'")) }
+  let c = ord(t, pos + 1)
+  pos += 2
+  if c == '"' { return ok("\"") }
+  if c == '\\' { return ok("\\") }
+  if c == '/' { return ok("/") }
+  if c == 'n' { return ok("\n") }
+  if c == 't' { return ok("\t") }
+  if c == 'r' { return ok("\r") }
+  if c == 'b' { return ok(chr(8)) }
+  if c == 'f' { return ok(chr(12)) }
+  if c != 'u' { return err(expected(t, pos - 1, "one of \" \\ / b f n r t u after '\\'")) }
+  let hi = parse_hex4(t, pos)?
+  pos += 4
+  if hi >= 56320 && hi <= 57343 {
+    return err("expected a \\u escape for a character but found " + substr(t, pos - 6, pos) + ", the second half of a surrogate pair, alone at " + line_col(t, pos - 6))
+  }
+  if hi < 55296 || hi > 56319 { return ok(utf8(hi)) }
+  if pos + 1 >= n || ord(t, pos) != '\\' || ord(t, pos + 1) != 'u' {
+    return err(expected(t, pos, "a \\u escape for the second half of the surrogate pair " + substr(t, pos - 6, pos)))
+  }
+  let lo = parse_hex4(t, pos + 2)?
+  if lo < 56320 || lo > 57343 {
+    return err(expected(t, pos, "a \\u escape from \\uDC00 to \\uDFFF to complete the surrogate pair " + substr(t, pos - 6, pos)))
+  }
+  pos += 6
+  return ok(utf8(65536 + (hi - 55296) * 1024 + (lo - 56320)))
+}
+
+// The number written by the four hex digits at `pos`, or an error.
+fn parse_hex4(t: text, pos: int) -> result[int] {
+  var v = 0
+  for i in 0..4 {
+    if pos + i >= len(t) { return err(expected(t, pos + i, "four hex digits after \\u")) }
+    let c = ord(t, pos + i)
+    var d = -1
+    if c >= '0' && c <= '9' {
+      d = c - '0'
+    } else if c >= 'a' && c <= 'f' {
+      d = c - 'a' + 10
+    } else if c >= 'A' && c <= 'F' {
+      d = c - 'A' + 10
+    }
+    if d < 0 { return err(expected(t, pos + i, "four hex digits after \\u")) }
+    v = v * 16 + d
+  }
+  return ok(v)
+}
+
+// The UTF-8 bytes of code point `cp`.
+fn utf8(cp: int) -> text {
+  if cp < 128 { return chr(cp) }
+  if cp < 2048 { return chr(192 + cp / 64) + chr(128 + cp % 64) }
+  if cp < 65536 { return chr(224 + cp / 4096) + chr(128 + cp / 64 % 64) + chr(128 + cp % 64) }
+  return chr(240 + cp / 262144) + chr(128 + cp / 4096 % 64) + chr(128 + cp / 64 % 64) + chr(128 + cp % 64)
+}
+
+// Nothing: moves `pos` past ASCII digits.
+fn skip_digits(t: text, mut pos: int) {
+  let n = len(t)
+  while pos < n && is_digit(ord(t, pos)) { pos += 1 }
+}
+
+// The number starting at `pos` (an int if it is whole and fits, else a float); leaves `pos` after it.
+fn parse_number(t: text, mut pos: int) -> result[Value] {
+  let n = len(t)
+  let start = pos
+  if ord(t, pos) == '-' { pos += 1 }
+  if pos >= n || !is_digit(ord(t, pos)) { return err(expected(t, pos, "a digit")) }
+  if ord(t, pos) == '0' {
+    pos += 1
+    if pos < n && is_digit(ord(t, pos)) { return err(expected(t, pos, "'.', 'e' or the end of the number after a leading 0")) }
+  } else {
+    skip_digits(t, pos)
+  }
+  var whole = true
+  if pos < n && ord(t, pos) == '.' {
+    whole = false
+    pos += 1
+    if pos >= n || !is_digit(ord(t, pos)) { return err(expected(t, pos, "a digit after '.'")) }
+    skip_digits(t, pos)
+  }
+  if pos < n && (ord(t, pos) == 'e' || ord(t, pos) == 'E') {
+    whole = false
+    pos += 1
+    if pos < n && (ord(t, pos) == '+' || ord(t, pos) == '-') { pos += 1 }
+    if pos >= n || !is_digit(ord(t, pos)) { return err(expected(t, pos, "a digit in the exponent")) }
+    skip_digits(t, pos)
+  }
+  let s = substr(t, start, pos)
+  if whole && fits_int(s) { return ok(Value.Int(parse_int(s))) }
+  return ok(Value.Float(parse_float(s)))
+}
+
+// Whether the digits `s` (with an optional '-', no leading zeros) fit in an int.
+fn fits_int(s: text) -> bool {
+  let neg = ord(s, 0) == '-'
+  let digits = if neg { len(s) - 1 } else { len(s) }
+  if digits < 19 { return true }
+  if digits > 19 { return false }
+  if neg { return s <= "-9223372036854775808" }
+  return s <= "9223372036854775807"
+}

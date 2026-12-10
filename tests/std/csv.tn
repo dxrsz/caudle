@@ -1,0 +1,135 @@
+scope std::csv::tests
+
+// The error message of `r`, or "ok" if it holds a value.
+fn error_of[T](r: result[T]) -> text {
+  return match r { ok(_) { "ok" } err(m) { m } }
+}
+
+test parses_plain_rows {
+  expect parse("a,b,c\n1,2,3\n")? == [["a", "b", "c"], ["1", "2", "3"]]
+  expect parse("a,b,c\r\n1,2,3\r\n")? == [["a", "b", "c"], ["1", "2", "3"]]
+  expect parse("a,b\n1,2")? == [["a", "b"], ["1", "2"]]
+  expect parse("a,b\r\n1,2")? == [["a", "b"], ["1", "2"]]
+  expect parse("a\rb\r")? == [["a"], ["b"]]
+  expect parse("x")? == [["x"]]
+  expect parse(" a , b ")? == [[" a ", " b "]]
+  expect parse("é,😀\n")? == [["é", "😀"]]
+}
+
+test parses_empty_and_blank_input {
+  let no_fields: list[text] = []
+  expect len(parse("")?) == 0
+  expect parse("\n")? == [no_fields]
+  expect parse("\r\n")? == [no_fields]
+  expect parse("a\n\nb\n")? == [["a"], [], ["b"]]
+  expect parse("a\n\n")? == [["a"], []]
+  expect parse("\"\"\n")? == [[""]]
+  expect parse("\"\"")? == [[""]]
+  expect parse(",")? == [["", ""]]
+  expect parse(",,\n")? == [["", "", ""]]
+  expect parse("a,\n")? == [["a", ""]]
+  expect parse("a,")? == [["a", ""]]
+  expect parse(",a")? == [["", "a"]]
+}
+
+test parses_quoted_fields {
+  expect parse("\"a,b\",c\n")? == [["a,b", "c"]]
+  expect parse("\"say \"\"hi\"\"\",x")? == [["say \"hi\"", "x"]]
+  expect parse("\"\"\"\"")? == [["\""]]
+  expect parse("\"\"\"\"\"\"")? == [["\"\""]]
+  expect parse("\"line1\nline2\",b\nc,d\n")? == [["line1\nline2", "b"], ["c", "d"]]
+  expect parse("\"crlf\r\ninside\"\r\n")? == [["crlf\r\ninside"]]
+  expect parse("\"\",\"\"")? == [["", ""]]
+  expect parse("a,\"b\"\n\"c\",d")? == [["a", "b"], ["c", "d"]]
+  expect parse("\"é,\"\"😀\"\"\"")? == [["é,\"😀\""]]
+  expect parse("a\"b,c\n")? == [["a\"b", "c"]]
+}
+
+test rejects_bad_quotes {
+  expect error_of(parse("\"abc")) == "the quoted field that starts at line 1, column 1 has no closing quote"
+  expect error_of(parse("a,b\nc,\"d\ne,f\n")) == "the quoted field that starts at line 2, column 3 has no closing quote"
+  expect error_of(parse("\"a\"b,c")) == "expected the separator \",\" or a line end after a closing quote but found \"b\" at line 1, column 4"
+  expect error_of(parse("x\n\"a\" ,c")) == "expected the separator \",\" or a line end after a closing quote but found \" \" at line 2, column 4"
+  expect error_of(parse("\"\"\"")) == "the quoted field that starts at line 1, column 1 has no closing quote"
+  expect error_of(parse_with("\"a\",b", ";")) == "expected the separator \";\" or a line end after a closing quote but found \",\" at line 1, column 4"
+}
+
+test parses_other_separators {
+  expect parse_with("a\tb\tc\n1\t2\t3\n", "\t")? == [["a", "b", "c"], ["1", "2", "3"]]
+  expect parse_with("a;b,c\n", ";")? == [["a", "b,c"]]
+  expect parse_with("\"a;b\";c", ";")? == [["a;b", "c"]]
+  expect parse_with("a|b", "|")? == [["a", "b"]]
+  expect parse_with("a,b", ",")? == parse("a,b")?
+  expect error_of(parse_with("a", "")) == "the separator must be one byte, such as \",\" or \"\\t\", but it is \"\""
+  expect error_of(parse_with("a", "::")) == "the separator must be one byte, such as \",\" or \"\\t\", but it is \"::\""
+  expect error_of(parse_with("a", "\"")) == "the separator cannot be a quote or a line end"
+  expect error_of(parse_with("a", "\n")) == "the separator cannot be a quote or a line end"
+}
+
+test writes_lines {
+  expect line(["a", "b", "c"]) == "a,b,c"
+  expect line(["a,b", "c"]) == "\"a,b\",c"
+  expect line(["say \"hi\""]) == "\"say \"\"hi\"\"\""
+  expect line(["two\nlines", "cr\r"]) == "\"two\nlines\",\"cr\r\""
+  expect line([" padded ", "é"]) == " padded ,é"
+  expect line([]) == ""
+  expect line([""]) == "\"\""
+  expect line(["", ""]) == ","
+  expect line(["a;b"]) == "a;b"
+}
+
+test writes_rows {
+  expect to_text([["a", "b"], ["1", "2"]]) == "a,b\r\n1,2\r\n"
+  expect to_text([]) == ""
+  expect to_text([[]]) == "\r\n"
+  expect to_text([[""]]) == "\"\"\r\n"
+  expect to_text_with([["a", "b;c", "d\te"]], "\t") == "a\tb;c\t\"d\te\"\r\n"
+  expect to_text_with([["a;b", "c"]], ";") == "\"a;b\";c\r\n"
+}
+
+test round_trips {
+  let tables = [
+    [["a", "b", "c"], ["1", "2", "3"]],
+    [[""], [], ["", ""], ["x"]],
+    [["\"", "\"\"", ",", "\n", "\r", "\r\n", " "]],
+    [["é😀", "plain", "quote \"in\" middle", "a,b\nc"]],
+    [["trailing,"], [",leading"], ["\"start", "end\""]],
+  ]
+  for rows in tables {
+    expect parse(to_text(rows))? == rows
+    expect parse_with(to_text_with(rows, "\t"), "\t")? == rows
+    expect parse_with(to_text_with(rows, ";"), ";")? == rows
+  }
+  let t = "id,name\r\n1,\"Smith, J\"\r\n2,\"say \"\"x\"\"\"\r\n"
+  expect to_text(parse(t)?) == t
+}
+
+test reads_records {
+  let rs = records("name,age\nAnn,30\nBob,41\n")?
+  expect len(rs) == 2
+  expect rs[0]["name"] == "Ann"
+  expect rs[1]["age"] == "41"
+  expect keys(rs[0]) == ["name", "age"]
+  expect len(records("")?) == 0
+  expect len(records("a,b\n")?) == 0
+  expect len(records("a,b\n\n1,2\n\n")?) == 1
+  expect records("a,b\n\"x,y\",\"line\nbreak\"\n")?[0]["b"] == "line\nbreak"
+  expect records("a\n\"\"\n")?[0]["a"] == ""
+}
+
+test records_name_the_bad_row {
+  expect error_of(records("a,b\n1,2\n3\n")) == "the row on line 3 has 1 field but the header on line 1 has 2"
+  expect error_of(records("a,b\n\"multi\nline\",2\n3,4,5\n")) == "the row on line 4 has 3 fields but the header on line 1 has 2"
+  expect error_of(records("a,a\n1,2\n")) == "the header on line 1 names the field \"a\" twice"
+  expect error_of(records("\n\na,b\n1\n")) == "the row on line 3 has 2 fields but the header on line 1 has 0"
+  expect error_of(records("a\n\"x")) == "the quoted field that starts at line 2, column 1 has no closing quote"
+}
+
+test parses_a_large_table {
+  var rows: list[list[text]] = []
+  for i in 0..20000 { push(rows, [str(i), "name " + str(i), "a,b", "q\"q"]) }
+  let t = to_text(rows)
+  let back = parse(t)?
+  expect len(back) == 20000
+  expect back == rows
+}

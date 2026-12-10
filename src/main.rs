@@ -1340,9 +1340,10 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 out + rest
             };
             tern::stdlib::ensure(db)?;
-            let outcome = db.put(&text).map_err(located);
+            let outcome = db.put(&text).map_err(&located);
             for line in outcome? {
-                println!("{line}");
+                // A note's line number counts across the files too.
+                println!("{}", if line.starts_with("note: in ") { located(line) } else { line });
             }
             return Ok(());
             #[allow(unreachable_code)]

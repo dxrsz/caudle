@@ -1,0 +1,592 @@
+scope std::date
+
+// A calendar day. `days` counts days since 1970-01-01 (negative before it), so
+// `a.days < b.days` compares and `b.days - a.days` subtracts.
+// The calendar is proleptic Gregorian with a year 0 (1 BC is 0, 2 BC is -1);
+// `date` accepts years -999999 to 999999. Months are 1 to 12. Weekdays are
+// numbered as in Python: Monday is 0, Sunday is 6. Durations are plain ints:
+// days between Dates, seconds between DateTimes. There are no time zones.
+struct Date { days: int }
+
+// A day and a time of day to the second, in UTC. `seconds` counts seconds since
+// 1970-01-01T00:00:00 (the Unix time), so it compares and subtracts directly.
+struct DateTime { seconds: int }
+
+
+// The Date for year y, month m, day d; an error naming the problem if there is no such day.
+fn date(y: int, m: int, d: int) -> result[Date] {
+  if y < -999999 || y > 999999 {
+    return err("date: year " + str(y) + " is outside the supported range -999999 to 999999")
+  }
+  if m < 1 || m > 12 {
+    return err("date: month " + str(m) + " is not a month; months are 1 to 12")
+  }
+  let n = days_in_month(y, m)
+  if d < 1 || d > n {
+    return err("date: day " + str(d) + " is not in " + _month_names()[m - 1] + " " + str(y) + ", which has days 1 to " + str(n))
+  }
+  return ok(Date { days: _days_from_civil(y, m, d) })
+}
+
+// The year of d (0 is 1 BC).
+fn year(d: Date) -> int {
+  return _civil(d.days).0
+}
+
+// The month of d, 1 to 12.
+fn month(d: Date) -> int {
+  return _civil(d.days).1
+}
+
+// The day of the month of d, 1 to 31.
+fn day(d: Date) -> int {
+  return _civil(d.days).2
+}
+
+// The day of the week of d: 0 for Monday up to 6 for Sunday.
+fn weekday(d: Date) -> int {
+  return _fmod(d.days + 3, 7)
+}
+
+// The English name of d's day of the week, such as "Monday".
+fn weekday_name(d: Date) -> text {
+  return _weekday_names()[weekday(d)]
+}
+
+// The English name of month m (1 to 12), such as "March"; "" for any other number.
+fn month_name(m: int) -> text {
+  if m < 1 || m > 12 { return "" }
+  return _month_names()[m - 1]
+}
+
+// The day of the year of d: 1 for 1 January up to 365 or 366.
+fn day_of_year(d: Date) -> int {
+  return d.days - _days_from_civil(year(d), 1, 1) + 1
+}
+
+// The ISO 8601 week of d as (week-based year, week 1 to 53); weeks start on Monday and week 1 holds the year's first Thursday.
+fn iso_week(d: Date) -> (int, int) {
+  let thursday = Date { days: d.days - weekday(d) + 3 }
+  return (year(thursday), (day_of_year(thursday) - 1) / 7 + 1)
+}
+
+// Whether year y has a 29 February: divisible by 4, except centuries not divisible by 400.
+fn is_leap(y: int) -> bool {
+  return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+}
+
+// The number of days in month m of year y (28 to 31); 0 if m is not 1 to 12.
+fn days_in_month(y: int, m: int) -> int {
+  if m < 1 || m > 12 { return 0 }
+  if m == 2 {
+    if is_leap(y) { return 29 }
+    return 28
+  }
+  if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+  return 31
+}
+
+
+// The day n days after d (before it when n is negative).
+fn add_days(d: Date, n: int) -> Date {
+  return Date { days: d.days + n }
+}
+
+// The same day of the month n months later (earlier when negative), moved back to the month's last day if it has fewer days.
+fn add_months(d: Date, n: int) -> Date {
+  let (y, m, dd) = _civil(d.days)
+  let total = y * 12 + (m - 1) + n
+  let ny = _fdiv(total, 12)
+  let nm = _fmod(total, 12) + 1
+  return Date { days: _days_from_civil(ny, nm, min(dd, days_in_month(ny, nm))) }
+}
+
+// The same day n years later (earlier when negative); 29 February becomes 28 February in a year without one.
+fn add_years(d: Date, n: int) -> Date {
+  return add_months(d, n * 12)
+}
+
+// The number of days from a to b: positive when b is later.
+fn days_between(a: Date, b: Date) -> int {
+  return b.days - a.days
+}
+
+// -1 if a is before b, 0 if they are the same day, 1 if a is after b.
+fn compare(a: Date, b: Date) -> int {
+  if a.days < b.days { return -1 }
+  if a.days > b.days { return 1 }
+  return 0
+}
+
+// Whether a is an earlier day than b.
+fn before(a: Date, b: Date) -> bool {
+  return a.days < b.days
+}
+
+// Whether a is a later day than b.
+fn after(a: Date, b: Date) -> bool {
+  return a.days > b.days
+}
+
+// The first day of d's month.
+fn first_of_month(d: Date) -> Date {
+  return Date { days: d.days - day(d) + 1 }
+}
+
+// The last day of d's month.
+fn last_of_month(d: Date) -> Date {
+  let (y, m, dd) = _civil(d.days)
+  return Date { days: d.days - dd + days_in_month(y, m) }
+}
+
+// The first day after d (never d itself) that falls on weekday wd (0 Monday to 6 Sunday; other numbers are taken modulo 7).
+fn next_weekday(d: Date, wd: int) -> Date {
+  let ahead = _fmod(_fmod(wd, 7) - weekday(d) - 1, 7) + 1
+  return Date { days: d.days + ahead }
+}
+
+
+// The date in ISO 8601 form, such as "2026-03-09".
+fn iso(d: Date) -> text {
+  return format(d, "YYYY-MM-DD")
+}
+
+// The date written by the pattern: format(d, "dddd D MMMM YYYY") is "Monday 9 March 2026".
+// The pattern language, shared by format, format_datetime, parse_with and parse_datetime_with (case matters):
+// YYYY = year, at least 4 digits ("0044", "-0044", "12026")
+// MM = month, 2 digits; M = month without a leading zero
+// DD = day, 2 digits; D = day without a leading zero
+// MMMM = month name ("March"); MMM = short month name ("Mar")
+// dddd = weekday name ("Monday"); ddd = short weekday name ("Mon")
+// hh = hour 00-23; mm = minute 00-59; ss = second 00-59
+// [text] = the text in brackets as it is ("[Day] D" gives "Day 9"); anything else is also copied as it is.
+// When parsing, names match in any case and in long or short form, and a weekday given must be the right one.
+fn format(d: Date, pattern: text) -> text {
+  return _format(d.days, 0, pattern)
+}
+
+// The Date written in ISO 8601 form "YYYY-MM-DD", such as "2026-03-09"; an error saying what is wrong otherwise.
+fn parse(t: text) -> result[Date] {
+  return parse_with(t, "YYYY-MM-DD")
+}
+
+// The Date written in t by the pattern, which must have YYYY, a month and a day (time fields are read and dropped).
+fn parse_with(t: text, pattern: text) -> result[Date] {
+  let dt = _parse(t, pattern)?
+  return ok(date_of(dt))
+}
+
+
+// The DateTime at the given day and time of day; an error naming the problem if there is no such moment.
+fn datetime(y: int, mo: int, d: int, h: int, mi: int, s: int) -> result[DateTime] {
+  return at(date(y, mo, d)?, h, mi, s)
+}
+
+// The DateTime at time h:mi:s on day d; an error if the time is not between 00:00:00 and 23:59:59.
+fn at(d: Date, h: int, mi: int, s: int) -> result[DateTime] {
+  if h < 0 || h > 23 { return err("at: hour " + str(h) + " is not 0 to 23") }
+  if mi < 0 || mi > 59 { return err("at: minute " + str(mi) + " is not 0 to 59") }
+  if s < 0 || s > 59 { return err("at: second " + str(s) + " is not 0 to 59") }
+  return ok(DateTime { seconds: d.days * 86400 + h * 3600 + mi * 60 + s })
+}
+
+// The day on which dt falls.
+fn date_of(dt: DateTime) -> Date {
+  return Date { days: _fdiv(dt.seconds, 86400) }
+}
+
+// The hour of dt, 0 to 23.
+fn hour(dt: DateTime) -> int {
+  return _fmod(dt.seconds, 86400) / 3600
+}
+
+// The minute of dt, 0 to 59.
+fn minute(dt: DateTime) -> int {
+  return _fmod(dt.seconds, 3600) / 60
+}
+
+// The second of dt, 0 to 59.
+fn second(dt: DateTime) -> int {
+  return _fmod(dt.seconds, 60)
+}
+
+// The moment n seconds after dt (before it when n is negative).
+fn add_seconds(dt: DateTime, n: int) -> DateTime {
+  return DateTime { seconds: dt.seconds + n }
+}
+
+// The number of seconds from a to b: positive when b is later.
+fn seconds_between(a: DateTime, b: DateTime) -> int {
+  return b.seconds - a.seconds
+}
+
+// The DateTime that is s seconds after 1970-01-01T00:00:00 (Unix time).
+fn from_unix(s: int) -> DateTime {
+  return DateTime { seconds: s }
+}
+
+// The Unix time of dt: seconds since 1970-01-01T00:00:00, negative before it.
+fn unix(dt: DateTime) -> int {
+  return dt.seconds
+}
+
+// dt in ISO 8601 form, such as "2026-03-09T14:05:00".
+fn iso_datetime(dt: DateTime) -> text {
+  return format_datetime(dt, "YYYY-MM-DD[T]hh:mm:ss")
+}
+
+// dt written by the pattern (pattern language: see `format`): "D MMM YYYY hh:mm" gives "9 Mar 2026 14:05".
+fn format_datetime(dt: DateTime, pattern: text) -> text {
+  return _format(_fdiv(dt.seconds, 86400), _fmod(dt.seconds, 86400), pattern)
+}
+
+// The DateTime in ISO 8601 text: "2026-03-09T14:05:00", also with a space for the T, without seconds, date only, or with a final Z.
+fn parse_datetime(t: text) -> result[DateTime] {
+  var s = t
+  if len(s) > 0 && ord(s, len(s) - 1) == 'Z' { s = substr(s, 0, len(s) - 1) }
+  if len(s) > 10 && ord(s, 10) == ' ' { s = substr(s, 0, 10) + "T" + substr(s, 11, len(s)) }
+  let colons = len(split(s, ":")) - 1
+  if colons == 0 { return _parse(s, "YYYY-MM-DD") }
+  if colons == 1 { return _parse(s, "YYYY-MM-DD[T]hh:mm") }
+  return _parse(s, "YYYY-MM-DD[T]hh:mm:ss")
+}
+
+// The DateTime written in t by the pattern, which must have YYYY, a month and a day; missing time fields are 0.
+fn parse_datetime_with(t: text, pattern: text) -> result[DateTime] {
+  return _parse(t, pattern)
+}
+
+
+// A number of seconds for people, largest units first and zero units left out: 183600 is "2 days 3 hours"; negative is "minus ...".
+fn duration_text(seconds: int) -> text {
+  if seconds == 0 { return "0 seconds" }
+  let amounts = [abs(seconds / 86400), abs(seconds % 86400 / 3600), abs(seconds % 3600 / 60), abs(seconds % 60)]
+  let names = ["day", "hour", "minute", "second"]
+  var parts: list[text] = []
+  for i in 0..4 {
+    let n = amounts[i]
+    if n == 1 { push(parts, "1 " + names[i]) }
+    if n > 1 { push(parts, str(n) + " " + names[i] + "s") }
+  }
+  let body = join(parts, " ")
+  if seconds < 0 { return "minus " + body }
+  return body
+}
+
+
+// (internal) What `_parse` has read so far; -1 marks a field not given.
+struct Parts { y: int, mo: int, d: int, h: int, mi: int, s: int, wd: int }
+
+// (internal) a / b rounded down (b > 0).
+fn _fdiv(a: int, b: int) -> int {
+  let q = a / b
+  if a % b < 0 { return q - 1 }
+  return q
+}
+
+// (internal) a modulo b, from 0 to b - 1 (b > 0).
+fn _fmod(a: int, b: int) -> int {
+  let r = a % b
+  if r < 0 { return r + b }
+  return r
+}
+
+// (internal) Days since 1970-01-01 of a valid year, month and day (Howard Hinnant's days_from_civil).
+fn _days_from_civil(y0: int, m: int, d: int) -> int {
+  let y = if m <= 2 { y0 - 1 } else { y0 }
+  let era = _fdiv(y, 400)
+  let yoe = y - era * 400
+  let mp = if m > 2 { m - 3 } else { m + 9 }
+  let doy = (153 * mp + 2) / 5 + d - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * 146097 + doe - 719468
+}
+
+// (internal) (year, month, day) of a count of days since 1970-01-01 (Howard Hinnant's civil_from_days).
+fn _civil(days: int) -> (int, int, int) {
+  let z = days + 719468
+  let era = _fdiv(z, 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  let y = yoe + era * 400
+  if m <= 2 { return (y + 1, m, d) }
+  return (y, m, d)
+}
+
+// (internal) The English month names, January first.
+fn _month_names() -> list[text] {
+  return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+}
+
+// (internal) The English weekday names, Monday first.
+fn _weekday_names() -> list[text] {
+  return ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+}
+
+// (internal) A pattern split into (token, literal text) pairs; the token is "" for literal text.
+fn _tokens(pattern: text) -> list[(text, text)] {
+  let known = ["YYYY", "MMMM", "dddd", "MMM", "ddd", "MM", "DD", "hh", "mm", "ss", "M", "D"]
+  var out: list[(text, text)] = []
+  var i = 0
+  let n = len(pattern)
+  while i < n {
+    if ord(pattern, i) == '[' {
+      var close = find(substr(pattern, i + 1, n), "]")
+      if close < 0 {
+        push(out, ("", substr(pattern, i + 1, n)))
+        i = n
+      } else {
+        push(out, ("", substr(pattern, i + 1, i + 1 + close)))
+        i = i + close + 2
+      }
+    } else {
+      var hit = ""
+      for k in known {
+        if hit == "" && i + len(k) <= n && substr(pattern, i, i + len(k)) == k { hit = k }
+      }
+      if hit == "" {
+        push(out, ("", substr(pattern, i, i + 1)))
+        i += 1
+      } else {
+        push(out, (hit, ""))
+        i += len(hit)
+      }
+    }
+  }
+  return out
+}
+
+// (internal) A day (days since 1970) and a second of that day written by the pattern.
+fn _format(days: int, secs: int, pattern: text) -> text {
+  let (y, m, d) = _civil(days)
+  let wd = _fmod(days + 3, 7)
+  var parts: list[text] = []
+  for tok in _tokens(pattern) {
+    let (k, lit) = tok
+    if k == "" { push(parts, lit) }
+    else if k == "YYYY" {
+      if y < 0 { push(parts, "-" + pad_left(str(-y), 4, "0")) } else { push(parts, pad_left(str(y), 4, "0")) }
+    }
+    else if k == "MM" { push(parts, pad_left(str(m), 2, "0")) }
+    else if k == "M" { push(parts, str(m)) }
+    else if k == "DD" { push(parts, pad_left(str(d), 2, "0")) }
+    else if k == "D" { push(parts, str(d)) }
+    else if k == "MMMM" { push(parts, _month_names()[m - 1]) }
+    else if k == "MMM" { push(parts, substr(_month_names()[m - 1], 0, 3)) }
+    else if k == "dddd" { push(parts, _weekday_names()[wd]) }
+    else if k == "ddd" { push(parts, substr(_weekday_names()[wd], 0, 3)) }
+    else if k == "hh" { push(parts, pad_left(str(secs / 3600), 2, "0")) }
+    else if k == "mm" { push(parts, pad_left(str(secs % 3600 / 60), 2, "0")) }
+    else if k == "ss" { push(parts, pad_left(str(secs % 60), 2, "0")) }
+  }
+  return join(parts, "")
+}
+
+// (internal) Reads digits at byte i of t: at least lo and at most hi of them; gives (value, next byte) or (0, -1).
+fn _digits(t: text, i: int, lo: int, hi: int) -> (int, int) {
+  var j = i
+  var v = 0
+  while j < len(t) && j - i < hi && is_digit(ord(t, j)) {
+    v = v * 10 + (ord(t, j) - '0')
+    j += 1
+  }
+  if j - i < lo { return (0, -1) }
+  return (v, j)
+}
+
+// (internal) Which of names (1-based) is written at byte i of t, long or 3-letter form, any case; gives (number, next byte) or (0, -1).
+fn _name_at(t: text, i: int, names: list[text]) -> (int, int) {
+  let rest = lower(substr(t, i, len(t)))
+  for k in 0..len(names) {
+    let full = lower(names[k])
+    if len(rest) >= len(full) && substr(rest, 0, len(full)) == full { return (k + 1, i + len(full)) }
+  }
+  for k in 0..len(names) {
+    let short = lower(substr(names[k], 0, 3))
+    if len(rest) >= 3 && substr(rest, 0, 3) == short { return (k + 1, i + 3) }
+  }
+  return (0, -1)
+}
+
+// (internal) What a token reads as, for error messages.
+fn _token_meaning(k: text) -> text {
+  if k == "YYYY" { return "a year" }
+  if k == "MM" { return "a 2-digit month" }
+  if k == "M" { return "a month number" }
+  if k == "DD" { return "a 2-digit day" }
+  if k == "D" { return "a day number" }
+  if k == "MMMM" || k == "MMM" { return "a month name" }
+  if k == "dddd" || k == "ddd" { return "a weekday name" }
+  if k == "hh" { return "a 2-digit hour" }
+  if k == "mm" { return "2-digit minutes" }
+  if k == "ss" { return "2-digit seconds" }
+  return k
+}
+
+// (internal) The DateTime written in t by the pattern.
+fn _parse(t: text, pattern: text) -> result[DateTime] {
+  let toks = _tokens(pattern)
+  let numeric = ["YYYY", "MM", "M", "DD", "D", "hh", "mm", "ss"]
+  let lead = "\"" + t + "\" does not match the pattern \"" + pattern + "\": "
+  var p = Parts { y: -1, mo: -1, d: -1, h: -1, mi: -1, s: -1, wd: -1 }
+  var has_year = false
+  var i = 0
+  for ti in 0..len(toks) {
+    let (k, lit) = toks[ti]
+    if k == "" {
+      if i + len(lit) > len(t) || substr(t, i, i + len(lit)) != lit {
+        let found = if i >= len(t) { "the end" } else { "\"" + substr(t, i, min(len(t), i + max(len(lit), 1))) + "\"" }
+        return err(lead + "expected \"" + lit + "\" at byte " + str(i) + " but found " + found)
+      }
+      i += len(lit)
+    } else {
+      var v = 0
+      var next = -1
+      if k == "YYYY" {
+        var sign = 1
+        var j = i
+        if j < len(t) && (ord(t, j) == '-' || ord(t, j) == '+') {
+          if ord(t, j) == '-' { sign = -1 }
+          j += 1
+        }
+        // a year is 4 digits when another number follows directly, else 4 or more
+        var most = 9
+        if ti + 1 < len(toks) {
+          let (nk, _) = toks[ti + 1]
+          for q in numeric {
+            if nk == q { most = 4 }
+          }
+        }
+        let (yv, yn) = _digits(t, j, 4, most)
+        v = sign * yv
+        next = yn
+      } else if k == "MM" || k == "DD" || k == "hh" || k == "mm" || k == "ss" {
+        let (dv, dn) = _digits(t, i, 2, 2)
+        v = dv
+        next = dn
+      } else if k == "M" || k == "D" {
+        let (dv, dn) = _digits(t, i, 1, 2)
+        v = dv
+        next = dn
+      } else if k == "MMMM" || k == "MMM" {
+        let (nv, nn) = _name_at(t, i, _month_names())
+        v = nv
+        next = nn
+      } else {
+        let (nv, nn) = _name_at(t, i, _weekday_names())
+        v = nv - 1
+        next = nn
+      }
+      if next < 0 {
+        let found = if i >= len(t) { "the end" } else { "\"" + substr(t, i, len(t)) + "\"" }
+        return err(lead + "expected " + _token_meaning(k) + " (" + k + ") at byte " + str(i) + " but found " + found)
+      }
+      if k == "YYYY" {
+        p.y = v
+        has_year = true
+      }
+      if k == "MM" || k == "M" || k == "MMMM" || k == "MMM" { p.mo = v }
+      if k == "DD" || k == "D" { p.d = v }
+      if k == "hh" { p.h = v }
+      if k == "mm" { p.mi = v }
+      if k == "ss" { p.s = v }
+      if k == "dddd" || k == "ddd" { p.wd = v }
+      i = next
+    }
+  }
+  if i < len(t) {
+    return err(lead + "unexpected \"" + substr(t, i, len(t)) + "\" after the end of the pattern")
+  }
+  if !has_year { return err("the pattern \"" + pattern + "\" has no year (YYYY), so a date cannot be read with it") }
+  if p.mo < 0 { return err("the pattern \"" + pattern + "\" has no month (MM, M, MMMM or MMM), so a date cannot be read with it") }
+  if p.d < 0 { return err("the pattern \"" + pattern + "\" has no day (DD or D), so a date cannot be read with it") }
+  let d = date(p.y, p.mo, p.d)?
+  if p.wd >= 0 && p.wd != weekday(d) {
+    return err("\"" + t + "\": " + iso(d) + " is a " + weekday_name(d) + ", not a " + _weekday_names()[p.wd])
+  }
+  return at(d, max(p.h, 0), max(p.mi, 0), max(p.s, 0))
+}
+
+
+// (test helper) Leap rule written out longhand, independently of is_leap.
+fn _test_leap(y: int) -> bool {
+  if _fmod(y, 400) == 0 { return true }
+  if _fmod(y, 100) == 0 { return false }
+  return _fmod(y, 4) == 0
+}
+
+// (test helper) Month lengths from a table, independently of days_in_month.
+fn _test_month_len(y: int, m: int) -> int {
+  let table = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  if m == 2 && _test_leap(y) { return 29 }
+  return table[m - 1]
+}
+
+// (test helper) Days from 1970-01-01 to 1 January of year y, by adding up whole years.
+fn _test_year_start(y: int) -> int {
+  var n = 0
+  if y >= 1970 {
+    for k in 1970..y {
+      n += if _test_leap(k) { 366 } else { 365 }
+    }
+  } else {
+    for k in y..1970 {
+      n -= if _test_leap(k) { 366 } else { 365 }
+    }
+  }
+  return n
+}
+
+// (test helper) Weekday (0 Monday) by Zeller's congruence, for years >= 1.
+fn _test_zeller(y0: int, m0: int, d: int) -> int {
+  var y = y0
+  var m = m0
+  if m < 3 {
+    m += 12
+    y -= 1
+  }
+  let k = y % 100
+  let j = y / 100
+  let h = (d + 13 * (m + 1) / 5 + k + k / 4 + j / 4 + 5 * j) % 7
+  // h: 0 Saturday, 1 Sunday, 2 Monday ...
+  return (h + 5) % 7
+}
+
+// (test helper) Walks `count` days from 1 January of y0, checking the module against the longhand calendar; gives how many days it checked.
+fn _test_walk(y0: int, count: int) -> result[int] {
+  var y = y0
+  var m = 1
+  var d = 1
+  var n = _test_year_start(y0)
+  var doy = 1
+  for step in 0..count {
+    let got = date(y, m, d)?
+    if got.days != n { return err("date(" + str(y) + ", " + str(m) + ", " + str(d) + ") is day " + str(got.days) + ", expected " + str(n)) }
+    let back = Date { days: n }
+    if year(back) != y || month(back) != m || day(back) != d {
+      return err("day " + str(n) + " reads as " + iso(back) + ", expected " + str(y) + "-" + str(m) + "-" + str(d))
+    }
+    if day_of_year(back) != doy { return err("day_of_year of " + iso(back) + " is " + str(day_of_year(back))) }
+    if y >= 1 && weekday(back) != _test_zeller(y, m, d) { return err("weekday of " + iso(back) + " is " + str(weekday(back))) }
+    let text_back = parse(iso(back))?
+    if text_back.days != n { return err("parse(iso) of " + iso(back) + " is not the same day") }
+    // advance the longhand calendar by one day
+    n += 1
+    doy += 1
+    d += 1
+    if d > _test_month_len(y, m) {
+      d = 1
+      m += 1
+      if m > 12 {
+        m = 1
+        y += 1
+        doy = 1
+      }
+    }
+  }
+  return ok(count)
+}

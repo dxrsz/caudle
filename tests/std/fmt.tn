@@ -1,0 +1,298 @@
+scope std::fmt
+test fixed_rounds_halves_away_from_zero {
+  expect fixed(3.14159, 2) == "3.14"
+  expect fixed(3.14159, 4) == "3.1416"
+  expect fixed(2.5, 0) == "3"
+  expect fixed(-2.5, 0) == "-3"
+  expect fixed(0.125, 2) == "0.13"
+  expect fixed(-0.125, 2) == "-0.13"
+  expect fixed(2.675, 2) == "2.68"
+  expect fixed(1.005, 2) == "1.01"
+  expect fixed(0.5, 0) == "1"
+  expect fixed(0.49, 0) == "0"
+  expect fixed(9.995, 2) == "10.00"
+  expect fixed(999.9, 0) == "1000"
+  expect fixed(-999.96, 1) == "-1000.0"
+}
+
+test fixed_pads_and_handles_zero_and_signs {
+  expect fixed(1.0, 3) == "1.000"
+  expect fixed(0.0, 2) == "0.00"
+  expect fixed(-0.0, 2) == "0.00"
+  expect fixed(-0.001, 2) == "0.00"
+  expect fixed(-0.004, 2) == "0.00"
+  expect fixed(-0.005, 2) == "-0.01"
+  expect fixed(0.05, 1) == "0.1"
+  expect fixed(0.04, 1) == "0.0"
+  expect fixed(42.0, 0) == "42"
+  expect fixed(42.0, -3) == "42"
+  expect fixed(7.0, 1) == "7.0"
+}
+
+test fixed_handles_exponent_forms_and_specials {
+  expect fixed(1.0e21, 1) == "1000000000000000000000.0"
+  expect fixed(1.5e-7, 8) == "0.00000015"
+  expect fixed(1.5e-7, 6) == "0.000000"
+  expect fixed(5.0e-7, 6) == "0.000001"
+  expect fixed(-1.5e-7, 6) == "0.000000"
+  expect fixed(1.0e16, 0) == "10000000000000000"
+  expect fixed(123456789.987654321, 3) == "123456789.988"
+  expect fixed(1.0 / 0.0, 2) == "inf"
+  expect fixed(-1.0 / 0.0, 2) == "-inf"
+  expect fixed(0.0 / 0.0, 2) == "nan"
+}
+
+test percent_shifts_without_float_error {
+  expect percent(0.256, 1) == "25.6%"
+  expect percent(0.145, 1) == "14.5%"
+  expect percent(0.5, 0) == "50%"
+  expect percent(1.0, 2) == "100.00%"
+  expect percent(-0.0005, 1) == "-0.1%"
+  expect percent(0.00005, 2) == "0.01%"
+  expect percent(0.0, 0) == "0%"
+  expect percent(12.0, 0) == "1200%"
+}
+
+test grouped_inserts_commas {
+  expect grouped(1234567) == "1,234,567"
+  expect grouped(0) == "0"
+  expect grouped(999) == "999"
+  expect grouped(1000) == "1,000"
+  expect grouped(-1000) == "-1,000"
+  expect grouped(-12) == "-12"
+  expect grouped(100000) == "100,000"
+  expect grouped(9223372036854775807) == "9,223,372,036,854,775,807"
+  expect grouped(-9223372036854775807 - 1) == "-9,223,372,036,854,775,808"
+  expect group_digits(fixed(1234.5, 2)) == "1,234.50"
+  expect group_digits("-1234567.891") == "-1,234,567.891"
+  expect group_digits("$1000") == "$1,000"
+  expect group_digits("") == ""
+  expect group_digits("abc") == "abc"
+}
+
+test money_from_cents {
+  expect money(123456, "$") == "$1,234.56"
+  expect money(-123456, "$") == "-$1,234.56"
+  expect money(5, "$") == "$0.05"
+  expect money(-5, "$") == "-$0.05"
+  expect money(0, "") == "0.00"
+  expect money(100, "€") == "€1.00"
+  expect money(-9223372036854775807 - 1, "$") == "-$92,233,720,368,547,758.08"
+}
+
+test hex_and_bin {
+  expect hex(255, 0) == "ff"
+  expect hex(255, 4) == "00ff"
+  expect hex(0, 0) == "0"
+  expect hex(0, 2) == "00"
+  expect hex(-255, 4) == "-00ff"
+  expect hex(4096, 2) == "1000"
+  expect hex(9223372036854775807, 0) == "7fffffffffffffff"
+  expect hex(-9223372036854775807 - 1, 0) == "-8000000000000000"
+  expect bin(5, 0) == "101"
+  expect bin(5, 8) == "00000101"
+  expect bin(0, 0) == "0"
+  expect bin(-2, 0) == "-10"
+}
+
+test ordinals {
+  expect ordinal(1) == "1st"
+  expect ordinal(2) == "2nd"
+  expect ordinal(3) == "3rd"
+  expect ordinal(4) == "4th"
+  expect ordinal(0) == "0th"
+  expect ordinal(11) == "11th"
+  expect ordinal(12) == "12th"
+  expect ordinal(13) == "13th"
+  expect ordinal(21) == "21st"
+  expect ordinal(22) == "22nd"
+  expect ordinal(23) == "23rd"
+  expect ordinal(101) == "101st"
+  expect ordinal(111) == "111th"
+  expect ordinal(112) == "112th"
+  expect ordinal(1002) == "1002nd"
+  expect ordinal(-1) == "-1st"
+  expect ordinal(-11) == "-11th"
+}
+
+test justify_and_center {
+  expect ljust("ab", 5) == "ab   "
+  expect rjust("ab", 5) == "   ab"
+  expect center("ab", 5) == " ab  "
+  expect center("ab", 6) == "  ab  "
+  expect center("abc", 2) == "abc"
+  expect ljust("abc", 2) == "abc"
+  expect rjust("", 3) == "   "
+  expect ljust("x", -1) == "x"
+  expect rjust("Zoë", 5) == "  Zoë"
+  expect text_width("Zoë") == 3
+  expect text_width("") == 0
+  expect text_width("日本") == 2
+}
+
+test starts_ends_contains {
+  expect starts_with("hello", "he")
+  expect !starts_with("hello", "lo")
+  expect starts_with("hello", "")
+  expect !starts_with("he", "hello")
+  expect starts_with("", "")
+  expect ends_with("hello", "lo")
+  expect !ends_with("hello", "he")
+  expect ends_with("hello", "")
+  expect !ends_with("lo", "hello")
+  expect contains("hello", "ell")
+  expect !contains("hello", "xyz")
+  expect contains("hello", "")
+  expect !contains("", "a")
+}
+
+test index_of_from_a_position {
+  expect index_of("abcabc", "bc", 0) == 1
+  expect index_of("abcabc", "bc", 1) == 1
+  expect index_of("abcabc", "bc", 2) == 4
+  expect index_of("abcabc", "bc", 5) == -1
+  expect index_of("abcabc", "bc", 100) == -1
+  expect index_of("abcabc", "bc", -4) == 1
+  expect index_of("abc", "", 2) == 2
+  expect index_of("abc", "", 3) == 3
+  expect index_of("", "a", 0) == -1
+}
+
+test count_and_replace {
+  expect count("banana", "an") == 2
+  expect count("aaaa", "aa") == 2
+  expect count("banana", "x") == 0
+  expect count("", "a") == 0
+  expect count("abc", "") == 0
+  expect count("aaa", "a") == 3
+  expect replace("banana", "an", "AN") == "bANANa"
+  expect replace("aaaa", "aa", "b") == "bb"
+  expect replace("abc", "", "x") == "abc"
+  expect replace("abc", "abc", "") == ""
+  expect replace("", "a", "b") == ""
+  expect replace("a.b.c", ".", "::") == "a::b::c"
+  expect replace_first("banana", "an", "AN") == "bANana"
+  expect replace_first("banana", "x", "y") == "banana"
+  expect replace_first("banana", "", "y") == "banana"
+  expect replace_first("aa", "a", "aa") == "aaa"
+}
+
+test repeat_and_reverse_text {
+  expect repeat_text("ab", 3) == "ababab"
+  expect repeat_text("ab", 0) == ""
+  expect repeat_text("ab", -2) == ""
+  expect repeat_text("", 5) == ""
+  expect repeat_text("x", 1) == "x"
+  expect reverse_text("abc") == "cba"
+  expect reverse_text("") == ""
+  expect reverse_text("a") == "a"
+  expect reverse_text("Zoë!") == "!ëoZ"
+}
+
+test lines_split_on_line_ends {
+  expect lines("a\nb\nc") == ["a", "b", "c"]
+  expect lines("a\nb\n") == ["a", "b"]
+  expect lines("a\r\nb\r\n") == ["a", "b"]
+  expect len(lines("")) == 0
+  expect lines("\n") == [""]
+  expect lines("\n\n") == ["", ""]
+  expect lines("one") == ["one"]
+  expect lines("a\rb") == ["a\rb"]
+}
+
+test capitalize_and_title {
+  expect capitalize("hELLO world") == "Hello world"
+  expect capitalize("") == ""
+  expect capitalize("1abc") == "1abc"
+  expect capitalize("x") == "X"
+  expect title("hello wORLD") == "Hello World"
+  expect title("they're bill's friends") == "They're Bill's Friends"
+  expect title("hello-world 2nd") == "Hello-World 2nd"
+  expect title("") == ""
+  expect title("  a  b") == "  A  B"
+}
+
+test strip_prefix_and_suffix {
+  expect strip_prefix("unhappy", "un") == "happy"
+  expect strip_prefix("happy", "un") == "happy"
+  expect strip_prefix("un", "un") == ""
+  expect strip_prefix("abc", "") == "abc"
+  expect strip_suffix("file.txt", ".txt") == "file"
+  expect strip_suffix("file.txt", ".md") == "file.txt"
+  expect strip_suffix("", "x") == ""
+}
+
+test blank_text {
+  expect is_blank("")
+  expect is_blank("  \t\r\n")
+  expect !is_blank(" a ")
+}
+
+test truncate_with_ellipsis {
+  expect truncate("Hello world", 8) == "Hello..."
+  expect truncate("Hello world", 11) == "Hello world"
+  expect truncate("Hello world", 20) == "Hello world"
+  expect truncate("Hello world", 3) == "Hel"
+  expect truncate("Hello world", 0) == ""
+  expect truncate("Hello world", -1) == ""
+  expect truncate("", 5) == ""
+  expect truncate("Zoë Zoë Zoë", 6) == "Zoë..."
+}
+
+test wrap_greedy {
+  expect wrap("the quick brown fox jumps", 10) == ["the quick", "brown fox", "jumps"]
+  expect wrap("  a   b  ", 10) == ["a b"]
+  expect len(wrap("", 10)) == 0
+  expect len(wrap("   ", 10)) == 0
+  expect wrap("abcdefghij", 4) == ["abcd", "efgh", "ij"]
+  expect wrap("ab abcdefgh c", 4) == ["ab", "abcd", "efgh", "c"]
+  expect wrap("exactly ten", 7) == ["exactly", "ten"]
+  expect wrap("a b c", 0) == ["a", "b", "c"]
+  expect wrap("one\ntwo three", 9) == ["one two", "three"]
+}
+
+test table_aligns_columns {
+  let t = table(["name", "qty"], [["apple", "3"], ["kiwi", "12"]])
+  expect t == "name   qty\n-----  ---\napple  3\nkiwi   12"
+  let r = table_with(["item", "price"], [["tea", "1.50"], ["cake", "12.00"]], "lr")
+  expect r == "item  price\n----  -----\ntea    1.50\ncake  12.00"
+  let c = table_with(["x"], [["abc"]], "c")
+  expect c == " x\n---\nabc"
+  // ragged rows: missing cells are empty, extra cells get columns
+  let g = table(["a"], [["1", "2"], []])
+  expect g == "a\n-  -\n1  2\n"
+  expect table([], []) == ""
+  let noh: list[text] = []
+  expect table(noh, [["x", "y"]]) == "x  y"
+}
+
+test fill_template {
+  let v = {"name": "Ann", "n": "3"}
+  expect fill("Hello {name}, you have {n} items", v)? == "Hello Ann, you have 3 items"
+  expect fill("", v)? == ""
+  expect fill("no keys", v)? == "no keys"
+  expect fill("{name}{name}", v)? == "AnnAnn"
+  expect fill("{{literal}} {n}", v)? == "{literal} 3"
+  expect fill("a}}b", v)? == "a}b"
+  match fill("Hi {who}", v) {
+    ok(t) { expect false }
+    err(m) { expect m == "fill: no value for {who}; the values given are: name, n" }
+  }
+  match fill("Hi {name", v) {
+    ok(t) { expect false }
+    err(m) { expect m == "fill: the \"{\" at byte 3 is never closed; write \"{{\" for a literal brace" }
+  }
+  match fill("Hi } there", v) {
+    ok(t) { expect false }
+    err(m) { expect m == "fill: the \"}\" at byte 3 closes nothing; write \"}}\" for a literal brace" }
+  }
+  let e: map[text, text] = {"": "empty"}
+  expect fill("[{}]", e)? == "[empty]"
+}
+
+test increment_digits {
+  expect _increment("") == "1"
+  expect _increment("0") == "1"
+  expect _increment("199") == "200"
+  expect _increment("999") == "1000"
+}

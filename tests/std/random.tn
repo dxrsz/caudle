@@ -1,0 +1,270 @@
+scope std::random
+test splitmix_known_values {
+  var x = 0
+  expect _splitmix(x) == -2152535657050944081
+  expect x == -7046029254386353131
+}
+
+test shifts_and_rotations {
+  expect _lsr(-1, 1) == 9223372036854775807
+  expect _lsr(-1, 63) == 1
+  expect _lsr(256, 4) == 16
+  expect _rotl(1, 63) == -9223372036854775807 - 1
+  expect _rotl(-9223372036854775807 - 1, 1) == 1
+  expect _rotl(3, 1) == 6
+}
+
+test ln_matches_known_values {
+  expect abs(_ln(1.0)) < 1.0e-15
+  expect abs(_ln(2.0) - 0.6931471805599453) < 1.0e-15
+  expect abs(_ln(10.0) - 2.302585092994046) < 1.0e-14
+  expect abs(_ln(0.5) + 0.6931471805599453) < 1.0e-15
+  expect abs(_ln(1.0e-300) + 690.7755278982137) < 1.0e-10
+  expect abs(_ln(2.718281828459045) - 1.0) < 1.0e-15
+}
+
+test seeds_give_their_states {
+  let a = rng(0)
+  expect a.s0 == -2152535657050944081
+  expect a.s1 == 7960286522194355700
+  expect a.s2 == 487617019471545679
+  expect a.s3 == -537132696929009172
+  let b = rng(42)
+  expect b.s0 == -4767286540954276203
+  expect b.s3 == 6349198060258255764
+}
+
+test first_values_for_fixed_seeds {
+  // computed with an independent implementation of xoshiro256** and SplitMix64
+  var r = rng(0)
+  expect bits(r) == -7355399402456485196
+  expect bits(r) == -4652746763540216534
+  expect bits(r) == 1900383378846508768
+  expect bits(r) == 7684712102626143532
+  expect bits(r) == -4925340083591827879
+  var q = rng(42)
+  expect bits(q) == 1546998764402558742
+  expect bits(q) == 6990951692964543102
+  expect bits(q) == -5902157311460992607
+  var n = rng(-1)
+  expect bits(n) == -8118546653352383224
+  expect bits(n) == -4290065566684577747
+}
+
+test same_seed_same_sequence_and_copy_replays {
+  var a = rng(7)
+  var b = rng(7)
+  for i in 0..100 { expect bits(a) == bits(b) }
+  var c = a
+  let x = random(a)
+  let y = random(c)
+  expect x == y
+  var d = rng(8)
+  expect bits(d) != bits(a)
+}
+
+test below_stays_in_range_and_covers_it {
+  var r = rng(1)
+  var seen = repeat(0, 7)
+  for i in 0..7000 {
+    let v = below(r, 7)
+    expect v >= 0 && v < 7
+    seen[v] = seen[v] + 1
+  }
+  for c in seen { expect c > 850 && c < 1150 }
+  expect below(r, 1) == 0
+  expect below(r, 0) == 0
+  expect below(r, -5) == 0
+  let big = below(r, 9223372036854775807)
+  expect big >= 0
+}
+
+test below_is_uniform_by_chi_square {
+  var r = rng(2026)
+  let n = 10
+  let draws = 100000
+  var seen = repeat(0, n)
+  for i in 0..draws {
+    let k = below(r, n)
+    seen[k] += 1
+  }
+  var chi = 0.0
+  let e = float(draws) / float(n)
+  for c in seen { chi += (float(c) - e) * (float(c) - e) / e }
+  // 9 degrees of freedom: 27.9 is the 0.1% point
+  expect chi < 27.9
+}
+
+test randint_includes_both_ends {
+  var r = rng(3)
+  var lo_seen = false
+  var hi_seen = false
+  for i in 0..1000 {
+    let v = randint(r, -2, 2)
+    expect v >= -2 && v <= 2
+    if v == -2 { lo_seen = true }
+    if v == 2 { hi_seen = true }
+  }
+  expect lo_seen && hi_seen
+  expect randint(r, 5, 5) == 5
+  let w = randint(r, 9, 3)
+  expect w >= 3 && w <= 9
+  let lo = -9223372036854775807 - 1
+  let hi = 9223372036854775807
+  let any = randint(r, lo, hi)
+  expect any >= lo
+  let half = randint(r, -10, hi)
+  expect half >= -10
+}
+
+test random_is_in_unit_interval_with_mean_half {
+  var r = rng(11)
+  var sum = 0.0
+  for i in 0..20000 {
+    let x = random(r)
+    expect x >= 0.0 && x < 1.0
+    sum += x
+  }
+  expect abs(sum / 20000.0 - 0.5) < 0.01
+  let u = uniform(r, 10.0, 20.0)
+  expect u >= 10.0 && u < 20.0
+}
+
+test chance_matches_probability {
+  var r = rng(5)
+  var hits = 0
+  for i in 0..10000 {
+    if chance(r, 0.3) { hits += 1 }
+  }
+  expect hits > 2800 && hits < 3200
+  for i in 0..100 {
+    expect !chance(r, 0.0)
+    expect chance(r, 1.0)
+  }
+}
+
+test gauss_has_the_right_mean_and_spread {
+  var r = rng(99)
+  let n = 20000
+  var sum = 0.0
+  var sq = 0.0
+  var within1 = 0
+  for i in 0..n {
+    let x = gauss(r, 0.0, 1.0)
+    sum += x
+    sq += x * x
+    if abs(x) < 1.0 { within1 += 1 }
+  }
+  let mean = sum / float(n)
+  let sd = sqrt(sq / float(n) - mean * mean)
+  expect abs(mean) < 0.03
+  expect abs(sd - 1.0) < 0.03
+  // 68.27% of a normal distribution is within one standard deviation
+  expect abs(float(within1) / float(n) - 0.6827) < 0.015
+  let g = gauss(r, 100.0, 0.0)
+  expect g == 100.0
+}
+
+test choice_picks_members_and_refuses_empty {
+  var r = rng(4)
+  let xs = ["a", "b", "c"]
+  var seen: map[text, int] = {}
+  for i in 0..300 {
+    let c = choice(r, xs)?
+    seen[c] = get(seen, c, 0) + 1
+  }
+  expect len(seen) == 3
+  let none: list[int] = []
+  expect !is_ok(choice(r, none))
+  match choice(r, none) {
+    ok(v) { expect false }
+    err(m) { expect m == "choice: the list is empty, so there is nothing to choose" }
+  }
+}
+
+test weighted_choice_follows_weights {
+  var r = rng(6)
+  let xs = [10, 20, 30]
+  let ws = [1.0, 0.0, 3.0]
+  var a = 0
+  var c = 0
+  for i in 0..8000 {
+    let v = weighted_choice(r, xs, ws)?
+    expect v != 20
+    if v == 10 { a += 1 }
+    if v == 30 { c += 1 }
+  }
+  expect a > 1800 && a < 2200
+  expect c == 8000 - a
+  expect !is_ok(weighted_choice(r, xs, [1.0, 2.0]))
+  expect !is_ok(weighted_choice(r, xs, [1.0, -2.0, 1.0]))
+  expect !is_ok(weighted_choice(r, xs, [0.0, 0.0, 0.0]))
+  expect !is_ok(weighted_choice(r, xs, [1.0, 0.0 / 0.0, 1.0]))
+  expect !is_ok(weighted_choice(r, xs, [1.0, 1.0 / 0.0, 1.0]))
+  let empty: list[int] = []
+  let none: list[float] = []
+  expect !is_ok(weighted_choice(r, empty, none))
+  expect weighted_choice(r, [7], [0.5])? == 7
+}
+
+test shuffle_is_a_permutation {
+  var r = rng(12)
+  var xs: list[int] = []
+  for i in 0..50 { push(xs, i) }
+  shuffle(r, xs)
+  expect len(xs) == 50
+  var moved = 0
+  var seen = repeat(false, 50)
+  for i in 0..50 {
+    expect !seen[xs[i]]
+    seen[xs[i]] = true
+    if xs[i] != i { moved += 1 }
+  }
+  expect moved > 30
+  var empty: list[text] = []
+  shuffle(r, empty)
+  expect len(empty) == 0
+  var one = ["x"]
+  shuffle(r, one)
+  expect one == ["x"]
+}
+
+test shuffle_is_fixed_by_seed_and_uniform {
+  var a = rng(13)
+  var b = rng(13)
+  var xs = ["p", "q", "r", "s"]
+  var ys = ["p", "q", "r", "s"]
+  shuffle(a, xs)
+  shuffle(b, ys)
+  expect xs == ys
+  // all 6 orders of 3 items turn up about equally often
+  var r = rng(14)
+  var counts: map[text, int] = {}
+  for i in 0..6000 {
+    var zs = ["a", "b", "c"]
+    shuffle(r, zs)
+    let k = join(zs, "")
+    counts[k] = get(counts, k, 0) + 1
+  }
+  expect len(counts) == 6
+  for k in keys(counts) { expect counts[k] > 850 && counts[k] < 1150 }
+}
+
+test sample_takes_distinct_items {
+  var r = rng(15)
+  let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  let s = sample(r, xs, 4)?
+  expect len(s) == 4
+  for i in 0..4 {
+    expect s[i] >= 1 && s[i] <= 10
+    for j in 0..i { expect s[i] != s[j] }
+  }
+  var all = sample(r, xs, 10)?
+  sort(all)
+  expect all == xs
+  expect len(sample(r, xs, 0)?) == 0
+  expect !is_ok(sample(r, xs, 11))
+  expect !is_ok(sample(r, xs, -1))
+  // the original is unchanged
+  expect xs == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+}
