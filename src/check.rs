@@ -1282,9 +1282,6 @@ impl<'a> Ck<'a> {
         if leaf(name).as_bytes()[0].is_ascii_uppercase() {
             return e(line, format!("variable names start with a lowercase letter: `{name}`"));
         }
-        if name == "none" {
-            return e(line, "`none` is the option that holds nothing, so it cannot name a variable".into());
-        }
         // `_` holds a value nobody will read: it can be written any number of
         // times and cannot be used.
         if name == "_" {
@@ -2221,7 +2218,10 @@ impl<'a> Ck<'a> {
         }
         // `none` is the option with nothing in it; which option comes from
         // where it is used.
-        if matches!(&x.kind, EK::Local(n, _) if n == "none") && self.lookup("none").is_none() {
+        // (A variable called `none` hides it; so does a function or context
+        // of that name, except where an option is wanted.)
+        let other = self.env.fns.contains_key("none") || self.env.contexts.contains_key("none");
+        if matches!(&x.kind, EK::Local(n, _) if n == "none") && self.lookup("none").is_none() && (matches!(want, Some(Ty::Opt(_))) || !other) {
             let Some(Ty::Opt(t)) = want else {
                 return e(line, "cannot tell which option type this `none` is; use it where one is expected (a `return`, an argument, beside `==`), or write `let x: option[int] = none`".into());
             };

@@ -1035,12 +1035,13 @@ API int64_t tr_map_new(int64_t text) {
   return (int64_t)m;
 }
 
+#define TR_MAP_TAG 0xffffffff00000000ull
 static uint64_t tr_hash(const tr_map *m, int64_t k) {
   if (!m->text) {
-    uint64_t x = (uint64_t)k + 0x9e3779b97f4a7c15ull;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
-    return x ^ (x >> 31);
+    /* One multiplication, with the high half folded into the low: the
+     * table takes its slot from the low bits and its tag from the high. */
+    uint64_t x = (uint64_t)k * 0x9e3779b97f4a7c15ull;
+    return x ^ (x >> 32);
   }
   const tr_text *t = (const tr_text *)k;
   uint64_t h = 0xcbf29ce484222325ull;
@@ -1057,11 +1058,16 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
     }
     return -1;
   }
+  /* A slot holds the entry's position plus one, and above it the high half
+   * of the entry's hash: an entry is looked at only when that matches. */
+  uint64_t tag = h & TR_MAP_TAG;
   for (uint64_t s = h & (uint64_t)(m->slots - 1);; s = (s + 1) & (uint64_t)(m->slots - 1)) {
-    int64_t at = m->idx[s];
+    uint64_t at = (uint64_t)m->idx[s];
     if (at == 0) return -1;
-    const tr_ent *e = &m->e[at - 1];
-    if (e->live && e->hash == h && (m->text ? tr_text_eq(e->key, k) : e->key == k)) return at - 1;
+    if ((at & TR_MAP_TAG) != tag) continue;
+    int64_t pos = (int64_t)(uint32_t)at - 1;
+    const tr_ent *e = &m->e[pos];
+    if (e->live && e->hash == h && (m->text ? tr_text_eq(e->key, k) : e->key == k)) return pos;
   }
 }
 
@@ -1069,7 +1075,7 @@ static void tr_map_place(tr_map *m, int64_t pos) {
   if (!m->idx) return;
   uint64_t s = m->e[pos].hash & (uint64_t)(m->slots - 1);
   while (m->idx[s]) s = (s + 1) & (uint64_t)(m->slots - 1);
-  m->idx[s] = pos + 1;
+  m->idx[s] = (int64_t)((uint64_t)(pos + 1) | (m->e[pos].hash & TR_MAP_TAG));
 }
 
 API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {

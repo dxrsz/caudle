@@ -561,6 +561,8 @@ let age = value_or(u.age, 0)
 - `some(v)` holds `v`; `none` holds nothing. Which option a `none` is comes
   from where it is used: a `return`, an argument, a field, the other side of
   `==`, or a written type (`var best: option[User] = none`).
+- A variable may be called `none`; where it is in scope, the name means
+  the variable.
 - `match` on an option has the arms `some(value)` and `none` (printed
   capitalised by `caudle show`). `match mut` changes the value where it is.
 - Options compare with `==` when what they hold does: `port == some(80)`,
