@@ -495,6 +495,8 @@ static void tr_dead(int64_t w) {
 API int64_t tr_refs(int64_t w, int64_t refs) {
   tr_head *h = TR_H(w);
   if (h->kind == TR_LIST) {
+    /* (One that holds its items' fields holds no reference.) */
+    if (h->words) return w;
     if ((refs & TR_ITEMS) && !h->refs) {
       tr_list *l = (tr_list *)w;
       h->refs = TR_ITEMS;
@@ -1355,6 +1357,15 @@ static int64_t tr_clone(int64_t w) {
   }
   if (h->kind == TR_LIST) {
     tr_list *l = (tr_list *)w;
+    if (h->words) {
+      int64_t c = tr_list_new((l->len < 1 ? 1 : l->len) * h->words);
+      tr_list *o = (tr_list *)c;
+      TR_H(c)->words = h->words;
+      o->cap /= h->words;
+      memcpy(o->d, l->d, (size_t)(l->len * h->words) * 8);
+      o->len = l->len;
+      return c;
+    }
     int64_t c = tr_list_new(l->len);
     tr_list *o = (tr_list *)c;
     memcpy(o->d, l->d, (size_t)l->len * 8);
@@ -2298,6 +2309,177 @@ API int64_t tr_sorted_floats(int64_t lw) {
  * so every word here is either a number to compare or a block to look into. */
 static int tr_big_cmp(int64_t aw, int64_t bw);
 
+/* A list of structs whose fields are all numbers holds, in a program that
+ * is all compiled code, the fields themselves: `k` words for each item,
+ * one after another, and no block for any of them. The list's header says
+ * so (`words` is k); its `len` and `cap` count items. A struct taken out
+ * of such a list as a value is a block made then; one put in is copied
+ * in. Compiled code that knows the type calls these, with k. */
+API int64_t tr_wide_new(int64_t cap, int64_t k) {
+  int64_t lw = tr_list_new((cap < 1 ? 1 : cap) * k);
+  tr_list *l = (tr_list *)lw;
+  TR_H(lw)->words = (uint16_t)k;
+  l->cap /= k;
+  return lw;
+}
+
+HOT int64_t *tr_wide_at(int64_t lw, int64_t i, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  TR_USE(lw);
+  if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
+  return l->d + i * k;
+}
+
+static int64_t tr_wide_block(const int64_t *from, int64_t k) {
+  int64_t b = tr_alloc_raw(k, 0);
+  memcpy((void *)b, from, (size_t)k * 8);
+  return b;
+}
+
+HOT int64_t tr_wide_get(int64_t lw, int64_t i, int64_t k) { return tr_wide_block(tr_wide_at(lw, i, k), k); }
+
+HOT int64_t tr_wide_set(int64_t lw, int64_t i, int64_t v, int64_t k) {
+  memcpy(tr_wide_at(lw, i, k), (void *)v, (size_t)k * 8);
+  return 0;
+}
+
+static void tr_wide_fit(tr_list *l, int64_t n, int64_t k) {
+  if (n <= l->cap) return;
+  int64_t cap = l->cap * 2 > n ? l->cap * 2 : n;
+  if (l->d == tr_list_own(l)) {
+    int64_t *d = tr_mem_bytes((size_t)(cap * k) * 8);
+    memcpy(d, l->d, (size_t)(l->len * k) * 8);
+    l->d = d;
+  } else {
+    l->d = tr_grow(l->d, (size_t)(cap * k) * 8);
+  }
+  l->cap = cap;
+}
+
+/* Room for one more item at the end: where its fields go. */
+HOT int64_t *tr_wide_room(int64_t lw, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  TR_USE(lw);
+  if (l->len == l->cap) tr_wide_fit(l, l->len + 1, k);
+  return l->d + l->len++ * k;
+}
+
+HOT int64_t tr_wide_push(int64_t lw, int64_t v, int64_t k) {
+  int64_t *to = tr_wide_room(lw, k);
+  memcpy(to, (void *)v, (size_t)k * 8);
+  return 0;
+}
+
+API int64_t tr_wide_pop(int64_t lw, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  if (l->len == 0) tr_die("pop from an empty list");
+  l->len--;
+  return tr_wide_block(l->d + l->len * k, k);
+}
+
+API int64_t tr_wide_insert(int64_t lw, int64_t i, int64_t v, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  if ((uint64_t)i > (uint64_t)l->len) tr_range(i, l->len);
+  tr_wide_room(lw, k);
+  memmove(l->d + (i + 1) * k, l->d + i * k, (size_t)((l->len - 1 - i) * k) * 8);
+  memcpy(l->d + i * k, (void *)v, (size_t)k * 8);
+  return 0;
+}
+
+API int64_t tr_wide_remove_at(int64_t lw, int64_t i, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
+  int64_t v = tr_wide_block(l->d + i * k, k);
+  memmove(l->d + i * k, l->d + (i + 1) * k, (size_t)((l->len - 1 - i) * k) * 8);
+  l->len--;
+  return v;
+}
+
+API int64_t tr_wide_repeat(int64_t v, int64_t n, int64_t k) {
+  if (n < 0) tr_die("repeat: the count is negative");
+  int64_t out = tr_wide_new(n, k);
+  tr_list *l = (tr_list *)out;
+  for (int64_t i = 0; i < n; i++) memcpy(l->d + i * k, (void *)v, (size_t)k * 8);
+  l->len = n;
+  return out;
+}
+
+API int64_t tr_wide_reverse(int64_t lw, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  for (int64_t a = 0, b = l->len - 1; a < b; a++, b--)
+    for (int64_t f = 0; f < k; f++) {
+      int64_t t = l->d[a * k + f];
+      l->d[a * k + f] = l->d[b * k + f];
+      l->d[b * k + f] = t;
+    }
+  return 0;
+}
+
+API int64_t tr_wide_slice(int64_t lw, int64_t from, int64_t to, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  if (from < 0 || to < from || to > l->len) {
+    char buf[112];
+    snprintf(buf, sizeof buf, "slice range %lld..%lld is out of range (length %lld)", (long long)from,
+             (long long)to, (long long)l->len);
+    tr_die(buf);
+  }
+  int64_t out = tr_wide_new(to - from, k);
+  tr_list *o = (tr_list *)out;
+  memcpy(o->d, l->d + from * k, (size_t)((to - from) * k) * 8);
+  o->len = to - from;
+  return out;
+}
+
+API int64_t tr_wide_concat(int64_t aw, int64_t bw, int64_t k) {
+  tr_list *a = (tr_list *)aw, *b = (tr_list *)bw;
+  int64_t out = tr_wide_new(a->len + b->len, k);
+  tr_list *o = (tr_list *)out;
+  memcpy(o->d, a->d, (size_t)(a->len * k) * 8);
+  memcpy(o->d + a->len * k, b->d, (size_t)(b->len * k) * 8);
+  o->len = a->len + b->len;
+  return out;
+}
+
+API int64_t tr_wide_index_of(int64_t lw, int64_t x, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  for (int64_t i = 0; i < l->len; i++)
+    if (memcmp(l->d + i * k, (void *)x, (size_t)k * 8) == 0) return i;
+  return -1;
+}
+
+API int64_t tr_wide_contains(int64_t lw, int64_t x, int64_t k) { return tr_wide_index_of(lw, x, k) >= 0; }
+
+/* The same items as a list of blocks, for what works on those; and back. */
+static int64_t tr_wide_narrow(int64_t lw, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  int64_t out = tr_ref_list(l->len);
+  for (int64_t i = 0; i < l->len; i++) tr_push_own(out, tr_wide_block(l->d + i * k, k));
+  return out;
+}
+
+/* A list of blocks, which this takes over, as a list of their fields. */
+API int64_t tr_widen(int64_t w, int64_t k) {
+  if (TR_H(w)->words) return w;
+  tr_list *l = (tr_list *)w;
+  int64_t out = tr_wide_new(l->len, k);
+  tr_list *o = (tr_list *)out;
+  for (int64_t i = 0; i < l->len; i++) memcpy(o->d + i * k, (void *)l->d[i], (size_t)k * 8);
+  o->len = l->len;
+  tr_drop(w);
+  return out;
+}
+
+API int64_t tr_wide_sort_by(int64_t lw, int64_t before, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  int64_t n = tr_wide_narrow(lw, k);
+  int64_t len = l->len;
+  tr_sort_by(n, before);
+  if (l->len != len) tr_die("sort_by: the list changed length while it was being sorted");
+  for (int64_t i = 0; i < len; i++) memcpy(l->d + i * k, (void *)((tr_list *)n)->d[i], (size_t)k * 8);
+  tr_drop(n);
+  return 0;
+}
+
 static int tr_same(int64_t a, int64_t b) {
   if (a == b) return 1;
   /* (One of them in its word, the other perhaps in a block.) */
@@ -2328,6 +2510,7 @@ static int tr_same(int64_t a, int64_t b) {
     case TR_LIST: {
       tr_list *x = (tr_list *)a, *y = (tr_list *)b;
       if (x->len != y->len) return 0;
+      if (ha->words) return memcmp(x->d, y->d, (size_t)(x->len * ha->words) * 8) == 0;
       if (!ha->refs) return memcmp(x->d, y->d, (size_t)x->len * 8) == 0;
       for (int64_t i = 0; i < x->len; i++)
         if (!tr_same(x->d[i], y->d[i])) return 0;

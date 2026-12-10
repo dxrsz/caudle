@@ -1455,3 +1455,16 @@ copied in at most two variables, the copy of the called function made
 for that call calls it by name, so the C compiler can put it in line.
 The same sort: 0.21 s to 0.14 s, level with the one written for ints
 by hand (0.59 s before either change).
+
+Tried, and left off: a list of structs whose fields are all numbers
+holding the fields themselves, with no block for any item. A loop over
+fields by index went from 0.06 s to 0.01 s (50 million updates), and
+such a list takes the memory of its numbers alone. But an item taken
+out whole is then a block made on the spot, where before it shared the
+item's block: the round-fourteen simulator as first written, whose
+Dijkstra keeps a heap of structs and moves whole items, went from 9.4 s
+to 11.2 s on a loaded machine (10.5 s on the build before typed copies
+of type-parameter functions, which alone gave the 9.4). The code is in
+and tested (`CAUDLE_WIDE=1` turns it on for a build); it becomes the
+rule when a struct of numbers can be held in a variable without a
+block, as a small enum value already is.

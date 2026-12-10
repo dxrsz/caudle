@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-44";
+pub const VERSION: &str = "cgen-45";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -298,6 +298,31 @@ type Given = Vec<(usize, Fixed)>;
 
 thread_local! {
     static INSTS: std::cell::RefCell<Option<Insts>> = const { std::cell::RefCell::new(None) };
+    /// Whether lists of structs of numbers hold the fields themselves (see
+    /// the runtime's `tr_wide_new`), and whether some call of a function
+    /// with type parameters could not be given a function of its own: the
+    /// one function for all types knows nothing of such lists, so the
+    /// program is then written again without them.
+    static WIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UNTYPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a list of structs whose fields are all numbers, in a program whose
+/// lists of them hold the fields: how many fields.
+fn wide(db: &Db, list: &Ty) -> Option<usize> {
+    if !WIDE.with(|w| w.get()) {
+        return None;
+    }
+    let Ty::List(item) = list else { return None };
+    let Ty::Struct(n) = &**item else { return None };
+    let ItemKind::Struct(fields) = &db.get(n).ok()?.item.kind else { return None };
+    (!fields.is_empty() && fields.len() <= 64 && fields.iter().all(|f| matches!(f.ty, Ty::Int | Ty::Float | Ty::Bool))).then_some(fields.len())
+}
+
+/// `list[i]` where the list is such a one: the list, the index, the fields.
+fn wide_item<'e>(db: &Db, e: &'e Expr) -> Option<(&'e Expr, &'e Expr, usize)> {
+    let EK::Index(l, i) = &unheld(e).kind else { return None };
+    wide(db, &l.ty).map(|k| (&**l, &**i, k))
 }
 
 /// The function a call is of, when it is one written for the types of this
@@ -323,6 +348,7 @@ fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty, given: Given) -> Opti
         if chosen.iter().any(has_var) {
             return None;
         }
+
         let fixed: Vec<String> = given
             .iter()
             .map(|(slot, g)| match g {
@@ -345,6 +371,7 @@ fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty, given: Given) -> Opti
         // (A function that calls itself with ever larger types has no end
         // of them: past a number, the one function for all types serves.)
         if insts.defs.len() >= 4000 {
+            UNTYPED.with(|u| u.set(true));
             return None;
         }
         let mut def = f.clone();
@@ -598,6 +625,12 @@ impl Uses {
             SK::Assign(target, value) => {
                 match (&target.kind, g) {
                     (EK::Index(l, i), Some(_)) if !all && path_of(l).is_some() => {
+                        self.item(l, true);
+                        ex(self, i);
+                    }
+                    // (A field of an item whose list holds the fields.)
+                    (EK::Field(o, _, _), Some(g)) if !all && wide_item(g.db, o).is_some_and(|(l, _, _)| path_of(l).is_some()) => {
+                        let (l, i, _) = wide_item(g.db, o).unwrap();
                         self.item(l, true);
                         ex(self, i);
                     }
@@ -928,6 +961,13 @@ impl<'a> Gen<'a> {
             EK::Local(_, slot) if self.mutp[*slot] => return format!("(int64_t *)v{slot}"),
             EK::Local(_, slot) => return format!("&v{slot}"),
             EK::Context(_, id, _) => format!("(int64_t *)tr_ctx_slot(INT64_C({id}))"),
+            // (A field of an item whose list holds the fields themselves.)
+            EK::Field(o, _, idx) if wide_item(self.db, o).is_some() => {
+                let (l, _, k) = wide_item(self.db, o).unwrap();
+                let p = self.place(l, keys);
+                let i = keys.next().unwrap();
+                format!("&tr_wide_at(tr_own((int64_t){p}), {}, {k})[{idx}]", i.c)
+            }
             EK::Field(o, _, idx) => {
                 let p = self.place(o, keys);
                 format!("&((int64_t *)tr_own((int64_t){p}))[{idx}]")
@@ -1100,6 +1140,17 @@ impl<'a> Gen<'a> {
                     self.moved(v);
                 }
                 self.fresh(t, Repr::W, true)
+            }
+            EK::ListLit(items) if wide(self.db, &e.ty).is_some() => {
+                let k = wide(self.db, &e.ty).unwrap();
+                let t = self.temp(&format!("tr_wide_new({}, {k})", items.len()));
+                let made = self.fresh(t.clone(), Repr::W, true);
+                for x in items {
+                    let v = self.word(x);
+                    self.line(&format!("tr_wide_push({t}, {}, {k});", v.c));
+                    self.done(&v);
+                }
+                made
             }
             EK::ListLit(items) => {
                 let t = self.temp(&format!("tr_list_new({})", items.len()));
@@ -1326,6 +1377,27 @@ impl<'a> Gen<'a> {
                 self.done(&m);
                 v
             }
+            // A struct written out and pushed onto a list that holds its
+            // items' fields: each field goes straight to its place.
+            EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "push" && wide(self.db, &args[0].ty).is_some() && matches!(unheld(&args[1]).kind, EK::StructLit(..)) => {
+                let k = wide(self.db, &args[0].ty).unwrap();
+                let EK::StructLit(_, fields) = &unheld(&args[1]).kind else { unreachable!() };
+                let mut keys = Vec::new();
+                self.keys(&args[0], &mut keys);
+                let mut vals = Vec::new();
+                for (_, x, idx) in fields {
+                    let v = self.expr(x);
+                    vals.push((*idx, self.temp(&v)));
+                }
+                let at = self.place(&args[0], &mut keys.into_iter());
+                self.tmp += 1;
+                let q = format!("q{}", self.tmp);
+                self.line(&format!("int64_t *{q} = tr_wide_room(tr_own((int64_t){at}), {k});"));
+                for (idx, v) in vals {
+                    self.line(&format!("{q}[{idx}] = {v};"));
+                }
+                plain("0".into())
+            }
             // `sort_by` hands the runtime the address of the comparing function.
             EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "sort_by" => {
                 let at = self.place_now(&args[0]);
@@ -1343,7 +1415,10 @@ impl<'a> Gen<'a> {
                 if let Some(id) = lent {
                     self.line(&format!("tr_ctx_lend(INT64_C({id}));"));
                 }
-                let t = self.temp(&format!("tr_sort_by({}, {before})", list.c));
+                let t = match wide(self.db, &args[0].ty) {
+                    Some(k) => self.temp(&format!("tr_wide_sort_by({}, {before}, {k})", list.c)),
+                    None => self.temp(&format!("tr_sort_by({}, {before})", list.c)),
+                };
                 if let Some(id) = lent {
                     self.line(&format!("tr_ctx_unlend(INT64_C({id}));"));
                 }
@@ -1397,6 +1472,7 @@ impl<'a> Gen<'a> {
                 // Then the places, in order. A local held out of the heap
                 // goes in as a block and comes back out of it.
                 let mut back: Vec<(usize, String)> = Vec::new();
+                let mut items_back: Vec<String> = Vec::new();
                 for (i, x) in args.iter().enumerate() {
                     if !changed(i) {
                         continue;
@@ -1406,6 +1482,18 @@ impl<'a> Gen<'a> {
                         _ => None,
                     };
                     let at = match outside {
+                        // An item of a list that holds its items' fields
+                        // goes in as a block and comes back out of it.
+                        None if !matches!(callee, Callee::Rt(_)) && wide_item(self.db, x).is_some() => {
+                            let (l, _, k) = wide_item(self.db, x).unwrap();
+                            let mut keys = std::mem::take(&mut ways[i]).into_iter();
+                            let p = self.place(l, &mut keys);
+                            let ix = keys.next().unwrap();
+                            let ix = self.temp(&ix.c);
+                            let w = self.temp(&format!("tr_wide_get(tr_own((int64_t){p}), {ix}, {k})"));
+                            items_back.push(format!("tr_wide_set(tr_own((int64_t){p}), {ix}, {w}, {k}); tr_drop({w});"));
+                            format!("&{w}")
+                        }
                         Some(slot) => {
                             let r = self.slots[slot];
                             let w = self.temp(&r.boxed(&r.keep(&format!("v{slot}"))));
@@ -1448,10 +1536,34 @@ impl<'a> Gen<'a> {
                         self.callees.insert(*id);
                         format!("c{id}({})", codes.join(", "))
                     }
-                    Callee::Rt(i) => format!("tr_{}({})", RT[*i].0, codes.join(", ")),
+                    Callee::Rt(i) => {
+                        // (The same on a list that holds its items' fields.)
+                        let k = args.iter().map(|a| &a.ty).chain(std::iter::once(&e.ty)).find_map(|t| wide(self.db, t));
+                        let name = RT[*i].0;
+                        let known = match name {
+                            "push" | "pop" | "insert" | "remove_at" | "repeat" | "reverse" | "slice" => Some(name),
+                            "list_get" => Some("get"),
+                            "list_set" => Some("set"),
+                            "list_new" => Some("new"),
+                            "list_concat" => Some("concat"),
+                            "list_index_of" => Some("index_of"),
+                            "list_contains" => Some("contains"),
+                            _ => None,
+                        };
+                        let passes = matches!(name, "list_len" | "truncate" | "eq" | "copy" | "held" | "itself" | "map_get" | "map_get_or" | "map_set" | "map_has" | "map_remove" | "map_len");
+                        match (k, known) {
+                            (Some(k), Some(n)) => format!("tr_wide_{n}({}, {k})", codes.join(", ")),
+                            (Some(k), None) if !passes && wide(self.db, &e.ty).is_some() => format!("tr_widen(tr_{name}({}), {k})", codes.join(", ")),
+                            (Some(_), None) if !passes => panic!("`{name}` is not written for a list that holds its items' fields"),
+                            _ => format!("tr_{name}({})", codes.join(", ")),
+                        }
+                    }
                     Callee::Unresolved => unreachable!(),
                 };
                 let t = self.temp_as(gives, &call);
+                for line in &items_back {
+                    self.line(line);
+                }
                 for id in &lent {
                     self.line(&format!("tr_ctx_unlend(INT64_C({id}));"));
                 }
@@ -1483,6 +1595,45 @@ impl<'a> Gen<'a> {
             // change the local before this statement is done with the part
             // (the checker has marked any argument that a later one could
             // change under it, to be held). So no reference is taken.
+            // A field of an item of a list that holds the fields themselves:
+            // read where it is.
+            EK::Field(o, _, idx) if wide_item(self.db, o).is_some() => {
+                let (l, i, k) = wide_item(self.db, o).unwrap();
+                if let Some((_, len, items, _)) = self.lifted(l) {
+                    let within = self.inside(l, i).is_some();
+                    let i = self.expr(i);
+                    let i = self.temp(&i);
+                    return plain(self.temp(&if within {
+                        format!("{items}[{i} * {k} + {idx}]")
+                    } else {
+                        format!("((uint64_t){i} >= (uint64_t){len} ? (tr_range({i}, {len}), 0) : {items}[{i} * {k} + {idx}])")
+                    }));
+                }
+                let l = self.word(l);
+                let i = self.expr(i);
+                let t = self.temp(&format!("tr_wide_at({}, {i}, {k})[{idx}]", l.c));
+                self.done(&l);
+                plain(t)
+            }
+            EK::Index(l, i) if wide(self.db, &l.ty).is_some() => {
+                let k = wide(self.db, &l.ty).unwrap();
+                if let Some((_, len, items, _)) = self.lifted(l) {
+                    let within = self.inside(l, i).is_some();
+                    let i = self.expr(i);
+                    let i = self.temp(&i);
+                    if !within {
+                        self.line(&format!("if ((uint64_t){i} >= (uint64_t){len}) tr_range({i}, {len});"));
+                    }
+                    let t = self.temp(&format!("tr_wide_block({items} + {i} * {k}, {k})"));
+                    return self.fresh(t, Repr::W, true);
+                }
+                let l = self.word(l);
+                let i = self.expr(i);
+                let t = self.temp(&format!("tr_wide_get({}, {i}, {k})", l.c));
+                let v = self.fresh(t, Repr::W, true);
+                self.done(&l);
+                v
+            }
             EK::Field(o, _, idx) => {
                 // (A variant's field, named by a `match mut`, may be in
                 // the word itself.)
@@ -1725,7 +1876,7 @@ impl<'a> Gen<'a> {
             }
             // (One written to holds numbers, which need no counting.)
             let Ty::List(elem) = &l.ty else { continue };
-            if *writes > 0 && !matches!(**elem, Ty::Int | Ty::Float | Ty::Bool) {
+            if *writes > 0 && !matches!(**elem, Ty::Int | Ty::Float | Ty::Bool) && wide(self.db, &l.ty).is_none() {
                 continue;
             }
             found.push((p.clone(), *writes, l.clone()));
@@ -1929,6 +2080,21 @@ impl<'a> Gen<'a> {
         lists.iter().find(|x| x.0 == p).map(|x| x.1)
     }
 
+    /// Where the fields of item `i` of a lifted list that holds them are,
+    /// for a write: the list made this code's own and the index tested
+    /// first, where the loop has not seen to both.
+    fn wide_slot(&mut self, l: &Expr, i: &str, k: usize, within: Option<bool>) -> String {
+        let (list, len, items, own) = self.lifted(l).unwrap();
+        if within != Some(true) {
+            let at = self.place(l, &mut Vec::new().into_iter());
+            self.line(&format!("if (!{own}) {{ {list} = tr_own((int64_t){at}); {len} = ((tr_list *){list})->len; {items} = ((tr_list *){list})->d; {own} = 1; }}"));
+        }
+        if within.is_none() {
+            self.line(&format!("if ((uint64_t){i} >= (uint64_t){len}) tr_range({i}, {len});"));
+        }
+        format!("({items} + {i} * {k})")
+    }
+
     /// The lifted list an expression names, if it is one.
     fn lifted(&self, l: &Expr) -> Option<(String, String, String, String)> {
         if self.hoisted.is_empty() {
@@ -1973,6 +2139,27 @@ impl<'a> Gen<'a> {
                 }
                 // Indexes and keys, then the value, then the way to where
                 // it goes.
+                EK::Index(l, i) if wide(self.db, &l.ty).is_some() && self.lifted(l).is_some() => {
+                    let k = wide(self.db, &l.ty).unwrap();
+                    let within = self.inside(l, i);
+                    let i = self.expr(i);
+                    let i = self.temp(&i);
+                    let v = self.word(value);
+                    let at = self.wide_slot(l, &i, k, within);
+                    self.line(&format!("memcpy({at}, (void *){}, {k} * 8);", v.c));
+                    self.done(&v);
+                }
+                EK::Index(l, i) if wide(self.db, &l.ty).is_some() => {
+                    let k = wide(self.db, &l.ty).unwrap();
+                    let mut keys = Vec::new();
+                    self.keys(l, &mut keys);
+                    let i = self.expr(i);
+                    let v = self.word(value);
+                    let v = self.hold(v, &value.ty);
+                    let at = self.place(l, &mut keys.into_iter());
+                    self.line(&format!("tr_wide_set(tr_own((int64_t){at}), {i}, {}, {k});", v.c));
+                    self.done(&v);
+                }
                 EK::Index(l, i) if self.lifted(l).is_some() => {
                     let (list, len, items, own) = self.lifted(l).unwrap();
                     let within = self.inside(l, i);
@@ -2013,6 +2200,16 @@ impl<'a> Gen<'a> {
                 // The statement before set another field of the same
                 // thing, and nothing since could have given it a second
                 // holder: it is still this code's alone, at the same address.
+                EK::Field(o, _, idx) if wide_item(self.db, o).is_some_and(|(l, _, _)| self.lifted(l).is_some()) => {
+                    let (l, i, k) = wide_item(self.db, o).unwrap();
+                    let within = self.inside(l, i);
+                    let i = self.expr(i);
+                    let i = self.temp(&i);
+                    let v = self.word(value);
+                    let at = self.wide_slot(l, &i, k, within);
+                    self.line(&format!("{at}[{idx}] = {};", v.c));
+                    self.done(&v);
+                }
                 EK::Field(o, _, idx) if self.again(o, value).is_some() => {
                     let b = self.again(o, value).unwrap();
                     let v = self.held_word(value);
@@ -2024,8 +2221,19 @@ impl<'a> Gen<'a> {
                     let mut keys = Vec::new();
                     self.keys(o, &mut keys);
                     let v = self.held_word(value);
-                    let at = self.place(o, &mut keys.into_iter());
-                    let b = self.temp(&format!("tr_own((int64_t){at})"));
+                    let mut keys = keys.into_iter();
+                    let b = match wide_item(self.db, o) {
+                        // (Where the item's fields are in its list.)
+                        Some((l, _, k)) => {
+                            let p = self.place(l, &mut keys);
+                            let i = keys.next().unwrap();
+                            self.temp(&format!("(int64_t)tr_wide_at(tr_own((int64_t){p}), {}, {k})", i.c))
+                        }
+                        None => {
+                            let at = self.place(o, &mut keys);
+                            self.temp(&format!("tr_own((int64_t){at})"))
+                        }
+                    };
                     // (Only where working the value out could not have changed
                     // what names the place: an index variable, say.)
                     if still(o) && quiet(value) {
@@ -2118,7 +2326,10 @@ impl<'a> Gen<'a> {
                 if !self.release {
                     self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
                 }
-                let item = self.temp(&format!("tr_list_get({h}, {i})"));
+                let item = match wide(self.db, &list.ty) {
+                    Some(k) => self.temp(&format!("tr_wide_get({h}, {i}, {k})")),
+                    None => self.temp(&format!("tr_list_get({h}, {i})")),
+                };
                 let Ty::List(of) = &list.ty else { unreachable!() };
                 self.init_word(*slot, item, of);
                 for st in body {
@@ -2333,6 +2544,24 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
 /// `only` limits the functions included (a browser build takes just what it
 /// needs); `visible` makes the runtime's functions linkable from outside.
 pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize], only: Option<&BTreeSet<usize>>, visible: bool) -> String {
+    // (Linked Rust code, and a page, are given lists of blocks.) Not yet
+    // the rule: a loop over the fields of such a list is several times
+    // faster, but taking a whole item out makes a block where before it
+    // shared one, and code that moves whole items (a heap of structs)
+    // measured a fifth slower. CAUDLE_WIDE=1 turns it on, until a struct
+    // of numbers can be held in a variable without a block too.
+    WIDE.with(|w| w.set(!visible && rust.is_empty() && std::env::var_os("CAUDLE_WIDE").is_some()));
+    UNTYPED.with(|u| u.set(false));
+    let mut c = release_unit_once(db, main, runtime, rust, only, visible);
+    if UNTYPED.with(|u| u.get()) && WIDE.with(|w| w.get()) {
+        WIDE.with(|w| w.set(false));
+        c = release_unit_once(db, main, runtime, rust, only, visible);
+    }
+    WIDE.with(|w| w.set(false));
+    c
+}
+
+fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize], only: Option<&BTreeSet<usize>>, visible: bool) -> String {
     let mut c = format!("#define TR_STATIC\n{}{runtime}\n", if rust.is_empty() && !visible { "" } else { "#define TR_EXTERN\n" });
     for id in rust {
         c.push_str(&format!("extern int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
