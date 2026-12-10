@@ -1,0 +1,161 @@
+// Every value is its own: another name, a parameter, a field or an item is
+// a separate value, and a change is made only through a `var`, a `mut`
+// parameter, or a field, item or map entry of one.
+struct Point { x: int, y: int }
+struct Shape { name: text, points: list[Point], tags: map[text, int] }
+struct World { shapes: list[Shape], count: int }
+
+enum Mark { None, Num(n: int), Word(w: text) }
+
+fn show(s: Shape) -> text {
+  var out = s.name + ":"
+  for p in s.points { out = out + " " + str(p.x) + "," + str(p.y) }
+  for k in keys(s.tags) { out = out + " " + k + "=" + str(s.tags[k]) }
+  return out
+}
+
+fn square(name: text) -> Shape {
+  return Shape { name: name, points: [Point { x: 0, y: 0 }, Point { x: 1, y: 1 }], tags: {"sides": 4} }
+}
+
+// Changes its own copy: the caller's is as it was.
+fn widened(s: Shape) -> Shape {
+  var wide = s
+  wide.points[1].x = 9
+  wide.tags["wide"] = 1
+  return wide
+}
+
+// Changes the caller's.
+fn move_by(mut s: Shape, dx: int) {
+  for i in 0..len(s.points) { s.points[i].x += dx }
+  s.name = s.name + "'"
+}
+
+fn bump(mut n: int) { n += 1 }
+
+fn next(mut m: Mark) {
+  match m {
+    None { m = Mark.Num(1) }
+    Num(n) { m = if n < 2 { Mark.Num(n + 1) } else { Mark.Word("many") } }
+    Word(_) {}
+  }
+}
+
+fn mark_text(m: Mark) -> text {
+  match m {
+    None { return "none" }
+    Num(n) { return str(n) }
+    Word(w) { return w }
+  }
+  return "?"
+}
+
+fn add_all(mut to: list[int], from: list[int]) {
+  for x in from { push(to, x) }
+}
+
+fn grow(mut w: World, name: text) {
+  push(w.shapes, square(name))
+  w.count += 1
+  move_by(w.shapes[len(w.shapes) - 1], w.count)
+}
+
+fn replace_with(mut xs: list[int], ys: list[int]) {
+  xs = ys
+  push(xs, 100)
+}
+
+fn apply(f: fn(mut list[int], list[int]), mut xs: list[int]) {
+  f(xs, [7, 8])
+}
+
+fn total(xs: list[int]) -> int {
+  var t = 0
+  for x in xs { t += x }
+  return t
+}
+
+fn main() {
+  // Another name is another value.
+  var a = [1, 2, 3]
+  var b = a
+  push(b, 4)
+  b[0] = 10
+  print(str(total(a)) + " " + str(total(b)))
+  var s = square("s")
+  var t = s
+  t.points[0].y = 5
+  t.tags["sides"] = 5
+  push(t.points, Point { x: 2, y: 2 })
+  print(show(s))
+  print(show(t))
+  let w = widened(s)
+  print(show(s))
+  print(show(w))
+
+  // A value held in a list or map is its own too.
+  var grid = repeat(repeat(0, 2), 3)
+  grid[1][0] = 7
+  print(str(grid[0][0]) + str(grid[1][0]) + str(grid[2][0]))
+  var shapes = [s, s]
+  shapes[0].name = "first"
+  print(shapes[0].name + " " + shapes[1].name + " " + s.name)
+  var by_name: map[text, list[int]] = {"a": a}
+  push(by_name["a"], 99)
+  by_name["b"] = by_name["a"]
+  by_name["b"][0] = -1
+  print(str(len(a)) + " " + str(total(by_name["a"])) + " " + str(total(by_name["b"])))
+
+  // `mut` parameters change the caller's value, however it is reached.
+  move_by(s, 3)
+  print(show(s))
+  var world = World { shapes: [], count: 0 }
+  grow(world, "one")
+  grow(world, "two")
+  move_by(world.shapes[0], 10)
+  print(str(world.count) + " | " + show(world.shapes[0]) + " | " + show(world.shapes[1]))
+  var n = 5
+  bump(n)
+  bump(n)
+  print(n)
+  var m = Mark.None
+  var seen = ""
+  for i in 0..4 {
+    seen = seen + mark_text(m) + " "
+    next(m)
+  }
+  print(seen + mark_text(m))
+  var marks = [Mark.None, Mark.Num(2)]
+  next(marks[0])
+  next(marks[1])
+  print(mark_text(marks[0]) + " " + mark_text(marks[1]))
+
+  // What is read is the value as it was; a change does not show through it.
+  add_all(a, a)
+  print(str(len(a)) + " " + str(total(a)))
+  var snapshot = 0
+  for x in a {
+    if x == 2 { push(a, 50) }
+    snapshot += 1
+  }
+  print(str(snapshot) + " " + str(len(a)))
+  var c = [1]
+  replace_with(c, a)
+  print(str(len(c)) + " " + str(len(a)))
+  apply(add_all, c)
+  apply(replace_with, c)
+  print(str(len(c)) + " " + str(total(c)))
+
+  // Enough of it that memory is reused while values are shared and split.
+  var rows: list[list[int]] = []
+  for i in 0..300 {
+    var row = if i == 0 { [0] } else { rows[i - 1] }
+    push(row, i)
+    if i % 7 == 0 { row[0] = i }
+    push(rows, row)
+  }
+  var sum = 0
+  for r in rows { sum += total(r) }
+  print(str(len(rows[299])) + " " + str(rows[0][0]) + " " + str(rows[299][0]) + " " + str(sum))
+}

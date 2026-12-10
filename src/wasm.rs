@@ -65,7 +65,7 @@ pub fn closure(db: &Db, names: &[String]) -> R<(Vec<usize>, BTreeSet<usize>, BTr
             Ty::Result(t) => converts(t),
             t => converts(t),
         };
-        if !ret_ok || f.params.iter().any(|p| !converts(&p.ty)) {
+        if !ret_ok || f.params.iter().any(|p| !converts(&p.ty) || p.mutable) {
             return Err(format!(
                 "`{n}` cannot be called from the browser: its parameters and result must be int, bool, float, text, or lists and tuples of those (the result may also be a result[...] of those)"
             ));

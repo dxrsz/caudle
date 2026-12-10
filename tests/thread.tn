@@ -33,7 +33,7 @@ fn report(total: int) -> int {
 fn main() {
   print(rules::total(Order { qty: 3, price: 250, rounding: 1 }))
   print(report(99))
-  let xs = [30, 10, 20]
+  var xs = [30, 10, 20]
   sort_by(xs, before)
   print(xs[0])
 }

@@ -2,17 +2,17 @@ struct Node { val: int, kids: list[Node] }
 struct Pair { a: int, b: Inner }
 struct Inner { tag: text, n: int }
 
-fn note(log: list[int], v: int) -> int {
+fn note(mut log: list[int], v: int) -> int {
   push(log, v)
   return v
 }
 
-fn yes(log: list[int], v: int) -> bool {
+fn yes(mut log: list[int], v: int) -> bool {
   push(log, v)
   return true
 }
 
-fn no(log: list[int], v: int) -> bool {
+fn no(mut log: list[int], v: int) -> bool {
   push(log, v)
   return false
 }
@@ -30,12 +30,12 @@ fn show(log: list[int]) {
 }
 
 fn order() {
-  let log: list[int] = []
+  var log: list[int] = []
   print(note(log, 1) + note(log, 2) * note(log, 3))
   print(three(note(log, 4), note(log, 5), note(log, 6)))
   let p = Pair { b: Inner { tag: "t", n: note(log, 7) }, a: note(log, 8) }
   print(p.a - p.b.n)
-  let xs = [note(log, 9), note(log, 10)]
+  var xs = [note(log, 9), note(log, 10)]
   xs[note(log, 11) - 11] = note(log, 12)
   print(xs[0])
   print(yes(log, 13) || yes(log, 14))
@@ -75,7 +75,7 @@ fn is_odd(n: int) -> bool {
 }
 
 fn tree(depth: int, seed: int) -> Node {
-  let kids: list[Node] = []
+  var kids: list[Node] = []
   if depth > 0 {
     for i in 0..3 {
       push(kids, tree(depth - 1, seed * 3 + i))
@@ -127,8 +127,8 @@ fn loops() {
   print(found)
   for k in 5..5 { print(k) }
   for k in 5..3 { print(k) }
-  let xs = [3, 1, 2]
-  let ys = xs
+  var xs = [3, 1, 2]
+  var ys = xs
   ys[0] = 99
   push(ys, 7)
   print(xs[0] + len(xs))
@@ -148,7 +148,7 @@ fn texts() {
   print("ab" == "a" + "b")
   print(str(true) + str(-5) + str(false))
   print(classify(-3) + classify(0) + classify(7) + classify(70))
-  let p = Pair { a: 1, b: Inner { tag: "x", n: 2 } }
+  var p = Pair { a: 1, b: Inner { tag: "x", n: 2 } }
   p.b.n = p.b.n + 40
   p.b = Inner { tag: p.b.tag + "y", n: p.b.n }
   print(p.b.tag + str(p.b.n))

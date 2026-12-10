@@ -61,7 +61,7 @@ fn floats() {
   print(str(floor(-1.5)) + " " + str(abs(-0.25)) + " " + str(min(1.5, -2.0)) + " " + str(max(1.5, 2.0)))
   print(pow(2.0, 10.0) + parse_float("0.5") + parse_float("-1e2"))
   print(1.0 / 0.0)
-  let s = Stats { count: 3, mean: 2.0 }
+  var s = Stats { count: 3, mean: 2.0 }
   s.mean = s.mean * float(s.count)
   print(s.mean)
   print(describe(mean([1.0, 2.0, 4.5])) + "; " + describe(mean([])))
@@ -95,7 +95,7 @@ fn tuples() {
   print(lo * 100 + hi)
   let pair = ("k", (1, 2.5))
   print(pair.0 + str(pair.1.0) + str(pair.1.1))
-  let ps: list[(text, int)] = [("b", 2), ("a", 1)]
+  var ps: list[(text, int)] = [("b", 2), ("a", 1)]
   push(ps, ("c", 3))
   var names = ""
   for p in ps { names = names + p.0 + str(p.1) }
@@ -103,7 +103,7 @@ fn tuples() {
   var (x, _) = (1, "unused")
   x += 41
   print(x)
-  let m: map[text, (int, int)] = {}
+  var m: map[text, (int, int)] = {}
   m["o"] = (3, 4)
   m["o"].0 = 30
   print(m["o"].0 + m["o"].1)

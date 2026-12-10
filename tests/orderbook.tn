@@ -12,7 +12,7 @@ struct Book {
 
 // The space-separated fields of a line.
 fn fields(line: text) -> list[text] {
-  let out: list[text] = []
+  var out: list[text] = []
   var start = -1
   for i in 0..len(line) {
     if ord(line, i) == 32 {
@@ -53,7 +53,7 @@ fn find(orders: list[Order], id: text) -> int {
 }
 
 // Removes position `at`, keeping the order of the rest.
-fn remove_at(orders: list[Order], at: int) {
+fn remove_at(mut orders: list[Order], at: int) {
   for i in at..len(orders) - 1 {
     orders[i] = orders[i + 1]
   }
@@ -74,10 +74,10 @@ fn best_match(resting: list[Order], buying: bool, price: int) -> int {
   return best
 }
 
-fn place(book: Book, buying: bool, id: text, price: int, quantity: int) {
+fn place(mut book: Book, buying: bool, id: text, price: int, quantity: int) {
   push(book.used, id)
-  var resting = book.bids
-  if buying { resting = book.asks }
+  // The side this order trades against, taken out, changed and put back.
+  var resting = if buying { book.asks } else { book.bids }
   var qty = quantity
   while qty > 0 {
     let at = best_match(resting, buying, price)
@@ -94,31 +94,37 @@ fn place(book: Book, buying: bool, id: text, price: int, quantity: int) {
     book.volume = book.volume + t
     book.notional = book.notional + t * o.price
     qty = qty - t
-    o.qty = o.qty - t
-    if o.qty == 0 { remove_at(resting, at) }
+    resting[at].qty = o.qty - t
+    if o.qty == t { remove_at(resting, at) }
   }
+  if buying { book.asks = resting } else { book.bids = resting }
   if qty > 0 {
     let rest = Order { id: id, price: price, qty: qty }
     if buying { push(book.bids, rest) } else { push(book.asks, rest) }
   }
 }
 
-fn cancel(book: Book, id: text) {
-  var side = book.bids
-  var at = find(side, id)
+fn cancel(mut book: Book, id: text) {
+  var bids = true
+  var at = find(book.bids, id)
   if at < 0 {
-    side = book.asks
-    at = find(side, id)
+    bids = false
+    at = find(book.asks, id)
   }
   if at < 0 {
     print("NOTFOUND " + id)
     return
   }
-  print("CANCELLED " + id + " " + str(side[at].qty))
-  remove_at(side, at)
+  if bids {
+    print("CANCELLED " + id + " " + str(book.bids[at].qty))
+    remove_at(book.bids, at)
+  } else {
+    print("CANCELLED " + id + " " + str(book.asks[at].qty))
+    remove_at(book.asks, at)
+  }
 }
 
-fn sort_ints(xs: list[int]) {
+fn sort_ints(mut xs: list[int]) {
   for i in 1..len(xs) {
     let v = xs[i]
     var j = i
@@ -139,7 +145,7 @@ fn has_int(xs: list[int], v: int) -> bool {
 
 fn print_levels(title: text, orders: list[Order], descending: bool) {
   print(title)
-  let prices: list[int] = []
+  var prices: list[int] = []
   for i in 0..len(orders) {
     if !has_int(prices, orders[i].price) { push(prices, orders[i].price) }
   }
@@ -176,7 +182,7 @@ fn print_top(book: Book) {
 }
 
 // Handles one input line. Returns false when the line is rejected.
-fn handle(book: Book, f: list[text]) -> bool {
+fn handle(mut book: Book, f: list[text]) -> bool {
   let cmd = f[0]
   if cmd == "BUY" || cmd == "SELL" {
     if len(f) != 4 { return false }
@@ -201,7 +207,7 @@ fn handle(book: Book, f: list[text]) -> bool {
 }
 
 fn main() {
-  let book = Book { bids: [], asks: [], used: [], trades: 0, volume: 0, notional: 0 }
+  var book = Book { bids: [], asks: [], used: [], trades: 0, volume: 0, notional: 0 }
   let lines = input()
   for n in 0..len(lines) {
     let f = fields(lines[n])

@@ -24,6 +24,9 @@ pub enum Ty {
     Result(Box<Ty>),
     /// `fn(A, B) -> R`: a function, by name. Its value is the definition's id.
     Fn(Vec<Ty>, Box<Ty>),
+    /// `mut T`, in the parameters of a function type only: a parameter the
+    /// function changes for its caller.
+    Mut(Box<Ty>),
     Struct(String),
     /// The type of a binding whose value failed to check; it only exists
     /// while more errors are being collected.
@@ -42,6 +45,7 @@ impl std::fmt::Display for Ty {
             Ty::Float => write!(f, "float"),
             Ty::Big => write!(f, "big"),
             Ty::Result(t) => write!(f, "result[{t}]"),
+            Ty::Mut(t) => write!(f, "mut {t}"),
             Ty::Fn(ps, r) => {
                 let parts: Vec<String> = ps.iter().map(|t| t.to_string()).collect();
                 write!(f, "fn({})", parts.join(", "))?;
@@ -177,6 +181,8 @@ pub struct Arm {
 pub struct Param {
     pub name: String,
     pub ty: Ty,
+    /// `mut name: type`: the function changes it for its caller.
+    pub mutable: bool,
 }
 
 #[derive(Clone)]
@@ -657,7 +663,12 @@ impl Parser {
             self.expect("(")?;
             let mut params = Vec::new();
             while !self.is_sym(")") {
-                params.push(self.ty()?);
+                if matches!(self.peek(), Tok::Ident(s) if s == "mut") {
+                    self.p += 1;
+                    params.push(Ty::Mut(Box::new(self.ty()?)));
+                } else {
+                    params.push(self.ty()?);
+                }
                 if !self.eat(",") {
                     break;
                 }
@@ -703,9 +714,15 @@ impl Parser {
     }
 
     fn param(&mut self) -> R<Param> {
+        // `mut name: type`: a parameter the function changes for its caller.
+        // (`mut` on its own is still an ordinary name.)
+        let mutable = matches!(self.peek(), Tok::Ident(s) if s == "mut") && matches!(self.toks.get(self.p + 1).map(|t| &t.0), Some(Tok::Ident(_)));
+        if mutable {
+            self.p += 1;
+        }
         let name = self.ident("a name")?;
         self.expect(":")?;
-        Ok(Param { name, ty: self.ty()? })
+        Ok(Param { name, ty: self.ty()?, mutable })
     }
 
     fn raw(&mut self, what: &str) -> R<String> {

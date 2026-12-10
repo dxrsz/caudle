@@ -12,7 +12,7 @@ fn main() {
   print("before")
   if which == 1 { print(pick([1, 2, 3], 3)) }
   if which == 2 { print(ratio(1, 0)) }
-  if which == 3 { let xs: list[int] = []
+  if which == 3 { var xs: list[int] = []
     print(pop(xs)) }
   if which == 4 { fault("custom " + str(which)) }
   if which == 5 { print(substr("abc", 2, 9)) }

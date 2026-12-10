@@ -154,6 +154,7 @@ impl<'a> Pr<'a> {
             Ty::Map(k, v) => format!("{}[{}, {}]", if self.py { "dict" } else { "map" }, self.ty(k), self.ty(v)),
             Ty::Struct(n) => (self.namer)(n),
             Ty::Result(t) => format!("result[{}]", self.ty(t)),
+            Ty::Mut(t) => format!("mut {}", self.ty(t)),
             Ty::Fn(ps, r) => {
                 let parts: Vec<String> = ps.iter().map(|t| self.ty(t)).collect();
                 if self.py {
@@ -487,7 +488,7 @@ impl<'a> Pr<'a> {
         let name = (self.namer)(&item.name);
         match &item.kind {
             ItemKind::Fn(f) => {
-                let p: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
+                let p: Vec<String> = f.params.iter().map(|p| format!("{}{}: {}", if p.mutable { "mut " } else { "" }, p.name, self.ty(&p.ty))).collect();
                 let ret = if f.ret == Ty::Unit { String::new() } else { format!(" -> {}", self.ty(&f.ret)) };
                 let kw = if self.py { "def" } else { "fn" };
                 format!("{kw} {name}({}){ret}", p.join(", "))
@@ -497,7 +498,7 @@ impl<'a> Pr<'a> {
                 format!("struct {name} {{ {} }}", p.join(", "))
             }
             ItemKind::RustFn { params, ret, .. } => {
-                let p: Vec<String> = params.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
+                let p: Vec<String> = params.iter().map(|p| format!("{}{}: {}", if p.mutable { "mut " } else { "" }, p.name, self.ty(&p.ty))).collect();
                 let ret = if *ret == Ty::Unit { String::new() } else { format!(" -> {}", self.ty(ret)) };
                 format!("rust fn {name}({}){ret}", p.join(", "))
             }
@@ -513,11 +514,11 @@ impl<'a> Pr<'a> {
     pub fn interface(&self, item: &Item) -> String {
         match &item.kind {
             ItemKind::Fn(f) => {
-                let p: Vec<String> = f.params.iter().map(|p| self.ty(&p.ty)).collect();
+                let p: Vec<String> = f.params.iter().map(|p| format!("{}{}", if p.mutable { "mut " } else { "" }, self.ty(&p.ty))).collect();
                 format!("fn({}) -> {}", p.join(", "), self.ty(&f.ret))
             }
             ItemKind::RustFn { params, ret, .. } => {
-                let p: Vec<String> = params.iter().map(|p| self.ty(&p.ty)).collect();
+                let p: Vec<String> = params.iter().map(|p| format!("{}{}", if p.mutable { "mut " } else { "" }, self.ty(&p.ty))).collect();
                 format!("fn({}) -> {}", p.join(", "), self.ty(ret))
             }
             // Nothing depends on a test.

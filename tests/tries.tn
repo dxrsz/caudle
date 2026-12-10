@@ -41,7 +41,7 @@ fn in_cond(a: text) -> result[text] {
 }
 
 fn in_map(a: text) -> result[int] {
-  let m = {"x": num(a)?, "y": 2}
+  var m = {"x": num(a)?, "y": 2}
   m["z"] = num(a)? + 1
   return ok(m["x"] + m["y"] + m["z"])
 }

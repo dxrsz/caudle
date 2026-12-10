@@ -845,7 +845,7 @@ type Map<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 fn rename_ty(t: &mut Ty, map: Map) {
     match t {
-        Ty::List(t) | Ty::Result(t) => rename_ty(t, map),
+        Ty::List(t) | Ty::Result(t) | Ty::Mut(t) => rename_ty(t, map),
         Ty::Fn(ps, r) => {
             ps.iter_mut().for_each(|t| rename_ty(t, map));
             rename_ty(r, map);

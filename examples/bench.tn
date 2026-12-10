@@ -1,5 +1,5 @@
 fn sieve(n: int) -> int {
-  let composite: list[bool] = []
+  var composite: list[bool] = []
   for i in 0..n + 1 { push(composite, false) }
   var count = 0
   for i in 2..n + 1 {
@@ -46,7 +46,7 @@ fn safe(cols: list[int], row: int, col: int) -> bool {
   return true
 }
 
-fn queens(cols: list[int], row: int, n: int) -> int {
+fn queens(mut cols: list[int], row: int, n: int) -> int {
   if row == n { return 1 }
   var total = 0
   for col in 0..n {
@@ -61,7 +61,7 @@ fn queens(cols: list[int], row: int, n: int) -> int {
 fn main() {
   print(sieve(5000000))
   print(longest_collatz(1000000))
-  let cols: list[int] = []
+  var cols: list[int] = []
   for i in 0..10 { push(cols, 0) }
   print(queens(cols, 0, 10))
 }

@@ -291,7 +291,7 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let stack_floor = if cfg!(target_os = "macos") { (&marker as *const u8 as usize).saturating_sub(480 << 20) } else { 0 };
     let fault = check::rt_id("fault");
     let machine =
-        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, retain: check::rt_id("retain"), handles: handles(db), slot_refs: Default::default(), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0), bail: std::cell::Cell::new(false), bail_value: std::cell::Cell::new(0) };
+        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, retain: check::rt_id("retain"), handles: handles(db), muts: mut_params(db), cur: Default::default(), slot_refs: Default::default(), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0), bail: std::cell::Cell::new(false), bail_value: std::cell::Cell::new(0) };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
@@ -400,6 +400,8 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
         fault: check::rt_id("fault"),
         retain: check::rt_id("retain"),
         handles: handles(db),
+        muts: mut_params(db),
+        cur: Default::default(),
         slot_refs: Default::default(),
         ctx: check::rt_id("ctx_push"),
         literal: |_| {},
@@ -1680,4 +1682,14 @@ fn main() {
 /// The names of the database's `rust type`s, whose values are not counted blocks.
 fn handles(db: &Db) -> std::collections::HashSet<String> {
     db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::RustType(_))).map(|d| d.item.name.clone()).collect()
+}
+
+/// For each definition id, a bit for each `mut` parameter of that function.
+fn mut_params(db: &Db) -> Vec<u8> {
+    let mut out = vec![0u8; db.defs.keys().next_back().map_or(0, |m| m + 1)];
+    for d in db.defs.values() {
+        let (ItemKind::Fn(FnDef { params, .. }) | ItemKind::RustFn { params, .. }) = &d.item.kind else { continue };
+        out[d.id] = params.iter().enumerate().filter(|(_, p)| p.mutable).fold(0, |m, (i, _)| m | 1 << i);
+    }
+    out
 }

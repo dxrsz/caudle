@@ -77,6 +77,15 @@ export TERN_RC_CHECK=1
 check unboxed /dev/null "$W/want" "and with no freed block ever reused"
 unset TERN_RC_CHECK
 
+# Every value is its own, and changes are made through `var` and `mut`.
+load values
+{ cat tests/values.out; echo "exit 0"; } > "$W/want"
+export TERN_RC_CHECK=1
+check values /dev/null "$W/want" "values are their own, and mut parameters change the caller's"
+unset TERN_RC_CHECK
+left=$(TERN_RC_STATS=1 "$W/values.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
+[ "$left" = 0 ]; reg0=$?; [ $reg0 = 0 ] && echo "ok   and every block of it is freed" || { echo "FAIL blocks were never freed (${left:-?})"; fail=1; }
+
 load scopes
 { cat tests/scopes.out; echo "exit 0"; } > "$W/want"
 check scopes /dev/null "$W/want" "scopes: nearest name wins, :: for the top, built-ins taken over in one scope"
@@ -174,8 +183,16 @@ t mv cube g > "$W/o" 2>&1; grep -q 'has a variable called `g`' "$W/o"; reg $? "a
 # Inputs that used to be stored in a form that could not be read back.
 printf 'fn f() -> float {\n  return 1e400\n}\n' | t put > "$W/o" 2>&1; grep -q 'too large for a float' "$W/o"; reg $? "a float literal that overflows is refused"
 printf 'fn f() -> int {\n  let o = (7,)\n  return 1\n}\n' | t put > "$W/o" 2>&1; grep -q 'two or more parts' "$W/o"; reg $? "a one-part tuple is refused"
-printf 'fn nxt(c: list[int]) -> int {\n  push(c, 1)\n  return len(c)\n}\nfn f() {\n  let xs = [0, 0, 0]\n  let c: list[int] = []\n  xs[nxt(c)] += 5\n}\n' | t put > "$W/o" 2>&1
+printf 'fn nxt(mut c: list[int]) -> int {\n  push(c, 1)\n  return len(c)\n}\nfn f() {\n  var xs = [0, 0, 0]\n  var c: list[int] = []\n  xs[nxt(c)] += 5\n}\n' | t put > "$W/o" 2>&1
 grep -q 'evaluated twice' "$W/o"; reg $? "a compound assignment whose target has a call is refused"
+printf 'fn f() -> int {\n  let xs = [1]\n  push(xs, 2)\n  return len(xs)\n}\n' | t put > "$W/o" 2>&1; grep -q 'declared with `let`, so it never changes; declare it with `var`' "$W/o"; reg $? "changing a let is refused, with the fix"
+printf 'fn f(xs: list[int]) {\n  push(xs, 2)\n}\n' | t put > "$W/o" 2>&1; grep -q 'declare it `mut xs: list\[int\]`' "$W/o"; reg $? "changing a parameter is refused, with the fix"
+printf 'struct P { n: int }\nfn f(mut ps: list[P]) {\n  for p in ps { p.n = 0 }\n}\n' | t put > "$W/o" 2>&1; grep -q '`p` is a copy of the item' "$W/o"; reg $? "changing a loop variable is refused"
+printf 'fn make() -> list[int] {\n  return [1]\n}\nfn f() {\n  push(make(), 2)\n}\n' | t put > "$W/o" 2>&1; grep -q 'a change to it would be lost' "$W/o"; reg $? "changing a value that has no name is refused"
+printf 'fn two(mut a: list[int], mut b: list[int]) {\n  push(a, len(b))\n}\nfn f() {\n  var xs = [1]\n  two(xs, xs)\n}\n' | t put > "$W/o" 2>&1; grep -q 'twice as something it changes' "$W/o"; reg $? "one variable cannot be changed through two parameters"
+printf 'fn inc(mut n: int) {\n  n += 1\n}\nfn f() -> int {\n  let n = 1\n  inc(n)\n  return n\n}\n' | t put > "$W/o" 2>&1; grep -q '`inc` changes its argument 1' "$W/o"; reg $? "a mut argument must be changeable, and the message says which function wants it"
+printf 'struct B { xs: list[int] }\nfn f(mut b: B) -> int {\n  var xs = b.xs\n  push(xs, 1)\n  return 0\n}\n' | t put > "$W/o" 2>&1; grep -q '`xs` is a copy of `b.xs`' "$W/o" && grep -q 'b.xs = xs' "$W/o"; reg $? "a copy that is changed and then dropped gets a note"
+printf 'struct B { xs: list[int] }\nfn g(mut b: B) -> int {\n  var xs = b.xs\n  push(xs, 1)\n  b.xs = xs\n  return len(xs)\n}\n' | t put > "$W/o" 2>&1; ! grep -q 'is a copy of' "$W/o"; reg $? "and no note when it is written back"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 
 # Small syntax points.
@@ -184,7 +201,7 @@ printf 'struct S {\n  a: int,\n  b: int // last\n}\nenum E {\n  A,\n  B // last\
 printf 'fn cr() -> int {\n  return len("a\\rb") + '"'"'\\r'"'"'\n}\n' | t put > /dev/null 2>&1; t show cr | t put > /dev/null 2>&1; reg $? "the \\r escape reads back"
 
 # `m[k] = f()?` is accepted, reads back, and behaves the same every way.
-printf 'fn half(n: int) -> result[int] {\n  if n %% 2 == 1 { return err("odd " + str(n)) }\n  return ok(n / 2)\n}\nfn fill(m: map[text, int], n: int) -> result[int] {\n  m["h"] = half(n)?\n  return ok(m["h"])\n}\nfn main() {\n  let m: map[text, int] = {}\n  match fill(m, 8) { Ok(v) { print(v) } Err(e) { print(e) } }\n  match fill(m, 7) { Ok(v) { print(v) } Err(e) { print(e) } }\n  var i = 0\n  let xs = [1]\n  while xs[i] > 0 {\n    i = i + 1\n  }\n}\n' | t put > /dev/null
+printf 'fn half(n: int) -> result[int] {\n  if n %% 2 == 1 { return err("odd " + str(n)) }\n  return ok(n / 2)\n}\nfn fill(mut m: map[text, int], n: int) -> result[int] {\n  m["h"] = half(n)?\n  return ok(m["h"])\n}\nfn main() {\n  var m: map[text, int] = {}\n  match fill(m, 8) { Ok(v) { print(v) } Err(e) { print(e) } }\n  match fill(m, 7) { Ok(v) { print(v) } Err(e) { print(e) } }\n  var i = 0\n  let xs = [1]\n  while xs[i] > 0 {\n    i = i + 1\n  }\n}\n' | t put > /dev/null
 t check > /dev/null 2>&1 && t warm > /dev/null && [ "$(t run --interp --no-warm 2>/dev/null | tr '\n' ' ')" = "4 odd 7 " ] && [ "$(t run --no-warm 2>/dev/null | tr '\n' ' ')" = "4 odd 7 " ]
 reg $? "map assignment with ? is stored, read back and run"
 
@@ -199,7 +216,7 @@ f=$(grep -l 'return 41' "$D"/defs/*.tn); sleep 1; sed -i.bak 's/return 41/return
 
 # Scopes as the tool sees them.
 SD="$W/scopes.db"; st() { "$T" --db "$SD" "$@"; }
-st index | grep -q '^  sort::    (3 definitions)$' && st index geo::sort | grep -q '^  fn biggest(shapes: list\[Shape\]) -> Shape$'; reg $? "index shows scopes as a tree, names as written from inside"
+st index | grep -q '^  sort::    (3 definitions)$' && st index geo::sort | grep -q '^  fn biggest(mut shapes: list\[Shape\]) -> Shape$'; reg $? "index shows scopes as a tree, names as written from inside"
 [ "$(st find --reaches area | wc -l | tr -d ' ')" = 5 ] && st find --reaches geo::area | grep -q 'fn main()' && st find --in geo --text 'area(' | grep -q 'return ::area(w, h)'; reg $? "find by what is reached and by text"
 st show geo:: > "$W/geo.tn" && [ "$(grep -c '^fn \|^enum ' "$W/geo.tn")" = 6 ] && st put "$W/geo.tn" | grep -q '6 definition(s) submitted are the same as stored'; reg $? "a scope shown and put back is unchanged"
 cp -R "$SD/defs" "$W/defs.before"

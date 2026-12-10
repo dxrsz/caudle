@@ -41,7 +41,7 @@ fn len(s: Shape) -> int {
   return area(s) / 10
 }
 
-fn biggest(shapes: list[Shape]) -> Shape {
+fn biggest(mut shapes: list[Shape]) -> Shape {
   var area = 0
   sort_by(shapes, before)
   for s in shapes { area += len(s) }
@@ -58,11 +58,11 @@ fn bracket(t: text) -> text {
 scope
 
 fn main() {
-  let shapes = [geo::Shape.Rect(2, 3), geo::Shape.Circle(4), geo::Shape.Empty]
+  var shapes = [geo::Shape.Rect(2, 3), geo::Shape.Circle(4), geo::Shape.Empty]
   let top = geo::sort::biggest(shapes)
   print(geo::area(top))
   print(area(5, 6))
-  let xs = [3, 1, 2]
+  var xs = [3, 1, 2]
   sort_by(xs, before)
   print(util::strings::bracket(str(xs[0]) + str(len(xs))))
   let p = geo::origin()

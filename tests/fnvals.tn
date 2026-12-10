@@ -26,7 +26,7 @@ fn by_name(a: Op, b: Op) -> bool {
 fn main() {
   print(apply_twice(double, 5))
   print(fold([1, 2, 3, 4], 0, add) + fold([1, 2, 3, 4], 1, mul))
-  let ops = [Op { name: "times", apply: mul }, Op { name: "plus", apply: add }]
+  var ops = [Op { name: "times", apply: mul }, Op { name: "plus", apply: add }]
   sort_by(ops, by_name)
   for op in ops {
     let f = op.apply

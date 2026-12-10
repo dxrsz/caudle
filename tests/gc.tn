@@ -20,8 +20,8 @@ fn size(t: Tree) -> int {
 }
 
 fn round(seed: int) -> int {
-  let ps: list[Point] = []
-  let m: map[text, int] = {}
+  var ps: list[Point] = []
+  var m: map[text, int] = {}
   var i = 0
   while i < 1000 {
     let p = Point { x: i, y: seed, tag: "p" + str(i % 50) }
@@ -53,7 +53,7 @@ fn wide(n: int) -> int {
 fn main() {
   let rounds = parse_int(input()[0])
   var total = 0
-  let keep: list[text] = []
+  var keep: list[text] = []
   var i = 0
   while i < rounds {
     total += round(i) + wide(i)

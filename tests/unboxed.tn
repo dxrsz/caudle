@@ -131,10 +131,10 @@ fn main() {
   var xs: list[V] = []
   for i in 0..10 { push(xs, make(i - 1)) }
   print(show(V.L(xs)))
-  let seen: map[text, V] = {}
+  var seen: map[text, V] = {}
   for x in xs { seen[show(x)] = keep(x) }
   print(show(seen["<7>"]) + " " + show(seen["nil"]) + " " + str(len(seen)))
-  let c = Cell { name: "c", value: xs[8], last: checked(500) }
+  var c = Cell { name: "c", value: xs[8], last: checked(500) }
   print(show(c.value) + " / " + show_r(c.last))
   c.value = V.Nil
   c.last = sum(4, 5)

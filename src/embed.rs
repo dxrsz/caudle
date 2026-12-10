@@ -114,6 +114,14 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         fault: rt_id("fault"),
         retain: rt_id("retain"),
         handles: Default::default(),
+        muts: items
+            .iter()
+            .map(|item| match &item.kind {
+                ItemKind::Fn(f) => f.params.iter().enumerate().filter(|(_, p)| p.mutable).fold(0, |m, (i, _)| m | 1 << i),
+                _ => 0,
+            })
+            .collect(),
+        cur: Default::default(),
         slot_refs: Default::default(),
         ctx: rt_id("ctx_push"),
         // The stack here starts just above address zero and grows down. A

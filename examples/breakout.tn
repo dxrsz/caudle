@@ -125,7 +125,7 @@ fn rgb(r: int, g: int, b: int) -> int {
 
 fn make_bricks() -> list[Brick] {
   let colors = [rgb(230, 70, 70), rgb(240, 150, 60), rgb(240, 220, 80), rgb(90, 200, 110), rgb(80, 160, 240), rgb(170, 110, 230)]
-  let bricks: list[Brick] = []
+  var bricks: list[Brick] = []
   for row in 0..len(colors) {
     for col in 0..10 {
       push(bricks, Brick { x: 6 + col * 31, y: 34 + row * 13, color: colors[row], alive: true })
@@ -149,7 +149,7 @@ fn new_game() -> Game {
 }
 
 // Puts a finished game back to its starting state, in place.
-fn restart(g: Game) {
+fn restart(mut g: Game) {
   let fresh = new_game()
   g.paddle = fresh.paddle
   g.bricks = fresh.bricks
@@ -165,69 +165,67 @@ fn clamp(x: float, lo: float, hi: float) -> float {
 
 // Where the ball leaves the paddle decides its angle: the middle sends it
 // straight up, the ends send it out sideways. Speed stays the same.
-fn bounce_off_paddle(g: Game) {
-  let b = g.ball
+fn bounce_off_paddle(mut g: Game) {
   let half = paddle_w() / 2
-  let offset = clamp((b.x - (g.paddle + half)) / half, -1.0, 1.0)
-  b.vx = offset * ball_speed() * 0.85
-  b.vy = -sqrt(ball_speed() * ball_speed() - b.vx * b.vx)
-  b.y = paddle_y() - 3
+  let offset = clamp((g.ball.x - (g.paddle + half)) / half, -1.0, 1.0)
+  g.ball.vx = offset * ball_speed() * 0.85
+  g.ball.vy = -sqrt(ball_speed() * ball_speed() - g.ball.vx * g.ball.vx)
+  g.ball.y = paddle_y() - 3
 }
 
 // Breaks the first brick the ball is inside. Which way the ball came from
 // decides whether it bounces back vertically or sideways.
-fn hit_bricks(g: Game) {
-  let b = g.ball
-  for brick in g.bricks {
+fn hit_bricks(mut g: Game) {
+  for i in 0..len(g.bricks) {
+    let brick = g.bricks[i]
     if !brick.alive { continue }
-    let inside_x = b.x >= float(brick.x) - 2 && b.x <= float(brick.x + brick_w()) + 2
-    let inside_y = b.y >= float(brick.y) - 2 && b.y <= float(brick.y + brick_h()) + 2
+    let inside_x = g.ball.x >= float(brick.x) - 2 && g.ball.x <= float(brick.x + brick_w()) + 2
+    let inside_y = g.ball.y >= float(brick.y) - 2 && g.ball.y <= float(brick.y + brick_h()) + 2
     if !inside_x || !inside_y { continue }
-    brick.alive = false
+    g.bricks[i].alive = false
     g.left -= 1
     g.score += 10
-    let before = b.y - b.vy
+    let before = g.ball.y - g.ball.vy
     if before < float(brick.y) - 2 || before > float(brick.y + brick_h()) + 2 {
-      b.vy = -b.vy
+      g.ball.vy = -g.ball.vy
     } else {
-      b.vx = -b.vx
+      g.ball.vx = -g.ball.vx
     }
     break
   }
 }
 
-fn move_ball(g: Game) {
-  let b = g.ball
+fn move_ball(mut g: Game) {
   let w = float(screen_w())
-  b.x += b.vx
-  b.y += b.vy
-  if b.x < 3.0 {
-    b.x = 3.0
-    b.vx = abs(b.vx)
+  g.ball.x += g.ball.vx
+  g.ball.y += g.ball.vy
+  if g.ball.x < 3.0 {
+    g.ball.x = 3.0
+    g.ball.vx = abs(g.ball.vx)
   }
-  if b.x > w - 3 {
-    b.x = w - 3
-    b.vx = -abs(b.vx)
+  if g.ball.x > w - 3 {
+    g.ball.x = w - 3
+    g.ball.vx = -abs(g.ball.vx)
   }
-  if b.y < 22.0 {
-    b.y = 22.0
-    b.vy = abs(b.vy)
+  if g.ball.y < 22.0 {
+    g.ball.y = 22.0
+    g.ball.vy = abs(g.ball.vy)
   }
-  let over_paddle = b.x >= g.paddle - 3 && b.x <= g.paddle + paddle_w() + 3
-  if b.vy > 0.0 && over_paddle && b.y >= paddle_y() - 3 && b.y <= paddle_y() + 5 {
+  let over_paddle = g.ball.x >= g.paddle - 3 && g.ball.x <= g.paddle + paddle_w() + 3
+  if g.ball.vy > 0.0 && over_paddle && g.ball.y >= paddle_y() - 3 && g.ball.y <= paddle_y() + 5 {
     bounce_off_paddle(g)
   }
   hit_bricks(g)
   if g.left == 0 {
     g.phase = Phase.Won
-  } else if b.y > float(screen_h()) + 6 {
+  } else if g.ball.y > float(screen_h()) + 6 {
     g.lives -= 1
     g.phase = if g.lives == 0 { Phase.Lost } else { Phase.Serve }
   }
 }
 
 // Advances the game by one frame.
-fn step(g: Game, input: Input) {
+fn step(mut g: Game, input: Input) {
   g.frame += 1
   if input.left { g.paddle -= 4.5 }
   if input.right { g.paddle += 4.5 }
@@ -335,7 +333,7 @@ fn main() {
   let limit = env_int("TERN_FRAMES", 0)
   let headless = env_int("TERN_HEADLESS", 0) == 1
   let auto = headless || env_int("TERN_AUTOPLAY", 0) == 1
-  let g = new_game()
+  var g = new_game()
   if headless {
     while !finished(g) && g.frame < if limit > 0 { limit } else { 200000 } {
       step(g, auto_input(g))

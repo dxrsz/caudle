@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-11";
+const VERSION: &str = "glue-12";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -45,6 +45,7 @@ fn is_handle(t: &Ty, db: &Db) -> bool {
 fn callback_type(t: &Ty, db: &Db) -> String {
     match t {
         Ty::Unit => "()".into(),
+        Ty::Mut(_) => "tern::Mut".into(),
         t if crate::check::converts(t) => arg_type(t, db),
         _ => "tern::Any".into(),
     }
@@ -121,6 +122,11 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
                     .iter()
                     .enumerate()
                     .map(|(k, t)| {
+                        // What the function changes goes to it as it came:
+                        // the address of the caller's value.
+                        if matches!(t, Ty::Mut(_)) {
+                            return format!("p{k}.0");
+                        }
                         let m = if crate::check::converts(t) { marker(t) } else { "tern::Opaque".into() };
                         format!("tern::IntoTern::<{m}>::into_tern(p{k})")
                     })
@@ -131,6 +137,10 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
                     t => (callback_type(t, db), format!("{{ let w = {call}; unsafe {{ tern::FromTern::from_tern(w) }} }}")),
                 };
                 lib.push_str(&format!("        let {} = move |{}| -> {ret} {body};\n", p.name, args.join(", ")));
+                continue;
+            }
+            if p.mutable {
+                lib.push_str(&format!("        let {}: tern::Mut = tern::Mut(a{i});\n", p.name));
                 continue;
             }
             let conv = if is_handle(&p.ty, db) {
@@ -340,6 +350,12 @@ pub mod tern {
     pub fn roots(_words: &[i64]) -> Roots {
         Roots
     }
+
+    /// A `mut` parameter: the caller's value, where it is. Rust can pass it
+    /// on to a Tern function that takes a `mut` parameter, and that is all;
+    /// it is good only until the `rust fn` returns.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Mut(pub i64);
 
     /// A Tern value Rust cannot look inside (a struct, enum, map, ...). It can
     /// be kept, copied, and handed back to Tern.

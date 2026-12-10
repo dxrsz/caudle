@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-12";
+pub const VERSION: &str = "cgen-13";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -133,6 +133,12 @@ struct Gen<'a> {
     slots: Vec<Repr>,
     refs: Vec<bool>,
     owns: Vec<bool>,
+    /// Which locals are `mut` parameters: each holds the address of the word
+    /// the caller's value is in.
+    mutp: Vec<bool>,
+    /// For a local that holds a function: which of that function's
+    /// parameters are `mut`.
+    fn_muts: Vec<Vec<bool>>,
     ret: Repr,
     /// Owned temporaries not yet handed on or dropped, for a `?` that leaves
     /// from the middle of an expression.
@@ -193,7 +199,8 @@ fn repr(db: &Db, unbox: bool, ty: &Ty) -> Repr {
 /// build compiles (a Rust function takes and gives words).
 fn shape(db: &Db, unbox: bool, id: usize) -> (Vec<Repr>, Repr) {
     match &db.defs[&id].item.kind {
-        ItemKind::Fn(f) => (f.params.iter().map(|p| repr(db, unbox, &p.ty)).collect(), repr(db, unbox, &f.ret)),
+        // A `mut` parameter is an address, which is a word.
+        ItemKind::Fn(f) => (f.params.iter().map(|p| if p.mutable { Repr::W } else { repr(db, unbox, &p.ty) }).collect(), repr(db, unbox, &f.ret)),
         _ => (vec![Repr::W; arity(db, id)], Repr::W),
     }
 }
@@ -202,6 +209,14 @@ fn head(db: &Db, unbox: bool, id: usize) -> String {
     let (ps, r) = shape(db, unbox, id);
     let list: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("{} v{i}", p.c())).collect();
     format!("{} tn_f{id}({})", r.c(), if list.is_empty() { "void".to_string() } else { list.join(", ") })
+}
+
+/// Which of a function's parameters are `mut`.
+fn muts(db: &Db, id: usize) -> Vec<bool> {
+    match &db.defs[&id].item.kind {
+        ItemKind::Fn(FnDef { params, .. }) | ItemKind::RustFn { params, .. } => params.iter().map(|p| p.mutable).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The name by which a function is called with words: itself, or a wrapper.
@@ -353,8 +368,77 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Evaluates, in the order written, the indexes and keys on the way to
+    /// what an expression names. `place` then uses them.
+    fn keys(&mut self, e: &Expr, out: &mut Vec<Val>) {
+        match &e.kind {
+            EK::Field(o, _, _) => self.keys(o, out),
+            EK::Index(l, i) => {
+                self.keys(l, out);
+                let i = self.expr(i);
+                out.push(plain(i));
+            }
+            EK::Call(_, args, _) => {
+                self.keys(&args[0], out);
+                let k = self.word(&args[1]);
+                out.push(k);
+            }
+            _ => {}
+        }
+    }
+
+    /// The address of the word that holds what an expression names, with
+    /// every block on the way there made this code's alone (see the
+    /// runtime). Nothing is evaluated here: `keys` did that, and this comes
+    /// after everything else a statement evaluates, so that nothing can move
+    /// what the address points into.
+    fn place(&mut self, e: &Expr, keys: &mut std::vec::IntoIter<Val>) -> String {
+        let at = match &e.kind {
+            EK::Local(_, slot) if self.mutp[*slot] => return format!("(int64_t *)v{slot}"),
+            EK::Local(_, slot) => return format!("&v{slot}"),
+            EK::Field(o, _, idx) => {
+                let p = self.place(o, keys);
+                format!("&((int64_t *)tr_own((int64_t){p}))[{idx}]")
+            }
+            EK::Index(l, _) => {
+                let p = self.place(l, keys);
+                let i = keys.next().unwrap();
+                format!("(int64_t *)tr_list_slot(tr_own((int64_t){p}), {})", i.c)
+            }
+            EK::Call(_, args, _) => {
+                let p = self.place(&args[0], keys);
+                let k = keys.next().unwrap();
+                let at = format!("(int64_t *)tr_map_slot(tr_own((int64_t){p}), {})", k.c);
+                self.tmp += 1;
+                let t = format!("p{}", self.tmp);
+                self.line(&format!("int64_t *{t} = {at};"));
+                self.done(&k);
+                return t;
+            }
+            _ => unreachable!("the checker allows only places here"),
+        };
+        self.tmp += 1;
+        let t = format!("p{}", self.tmp);
+        self.line(&format!("int64_t *{t} = {at};"));
+        t
+    }
+
+    /// `keys` and `place` together, for where nothing comes between them.
+    fn place_now(&mut self, e: &Expr) -> String {
+        let mut keys = Vec::new();
+        self.keys(e, &mut keys);
+        self.place(e, &mut keys.into_iter())
+    }
+
     /// Sets a local that already has a value to one this code owns.
     fn set(&mut self, slot: usize, c: &str) {
+        if self.mutp[slot] {
+            if self.refs[slot] {
+                self.line(&format!("tr_drop(*(int64_t *)v{slot});"));
+            }
+            self.line(&format!("*(int64_t *)v{slot} = {c};"));
+            return;
+        }
         if self.refs[slot] {
             let free = self.slots[slot].free(&format!("v{slot}"));
             self.line(&format!("{free};"));
@@ -401,6 +485,7 @@ impl<'a> Gen<'a> {
             EK::FnRef(_, id) => plain(format!("INT64_C({id})")),
             EK::Char(c) => plain(c.to_string()),
             EK::Bool(b) => plain((*b as i64).to_string()),
+            EK::Local(_, slot) if self.mutp[*slot] => plain(format!("(*(int64_t *)v{slot})")),
             EK::Local(_, slot) => Val { c: format!("v{slot}"), r: self.slots[*slot], owned: false },
             // The text of a literal is never counted or freed.
             EK::Str(s, _) => {
@@ -592,7 +677,8 @@ impl<'a> Gen<'a> {
             }
             // `sort_by` hands the runtime the address of the comparing function.
             EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "sort_by" => {
-                let list = self.word(&args[0]);
+                let at = self.place_now(&args[0]);
+                let list = plain(format!("tr_own((int64_t){at})"));
                 let EK::FnRef(_, id) = &args[1].kind else { unreachable!() };
                 let before = if self.release {
                     format!("(int64_t)&{}", entry(self.db, self.unbox, *id))
@@ -613,7 +699,53 @@ impl<'a> Gen<'a> {
                     Callee::Fn(id) if self.unbox => shape(self.db, true, *id),
                     _ => (vec![Repr::W; args.len()], Repr::W),
                 };
-                let a: Vec<Val> = args.iter().zip(&takes).map(|(x, p)| { let v = self.val(x); self.to(v, &x.ty, *p) }).collect();
+                // What it changes where it is: the first argument of some
+                // built-ins, and a function's `mut` parameters.
+                let changes: Vec<bool> = match callee {
+                    Callee::Fn(id) => muts(self.db, *id),
+                    Callee::Local(slot) => self.fn_muts[*slot].clone(),
+                    Callee::Rt(i) if MUTATORS.contains(&RT[*i].0) => vec![true],
+                    _ => Vec::new(),
+                };
+                let changed = |i: usize| changes.get(i).copied().unwrap_or(false);
+                // Everything is evaluated in the order written. A value is
+                // made this code's own if anything is to be changed, so that
+                // the change does not show through it.
+                let mut a: Vec<Val> = Vec::new();
+                let mut ways: Vec<Vec<Val>> = Vec::new();
+                for (i, (x, p)) in args.iter().zip(&takes).enumerate() {
+                    ways.push(Vec::new());
+                    if changed(i) {
+                        self.keys(x, &mut ways[i]);
+                        a.push(plain(String::new()));
+                        continue;
+                    }
+                    let v = self.val(x);
+                    let v = self.to(v, &x.ty, *p);
+                    a.push(if changes.is_empty() { v } else { self.hold(v, &x.ty) });
+                }
+                // Then the places, in order. A local held out of the heap
+                // goes in as a block and comes back out of it.
+                let mut back: Vec<(usize, String)> = Vec::new();
+                for (i, x) in args.iter().enumerate() {
+                    if !changed(i) {
+                        continue;
+                    }
+                    let outside = match &x.kind {
+                        EK::Local(_, slot) if !self.mutp[*slot] && self.slots[*slot] != Repr::W => Some(*slot),
+                        _ => None,
+                    };
+                    let at = match outside {
+                        Some(slot) => {
+                            let r = self.slots[slot];
+                            let w = self.temp(&r.boxed(&r.keep(&format!("v{slot}"))));
+                            back.push((slot, w.clone()));
+                            format!("&{w}")
+                        }
+                        None => self.place(x, &mut std::mem::take(&mut ways[i]).into_iter()),
+                    };
+                    a[i] = plain(if matches!(callee, Callee::Rt(_)) { format!("tr_own((int64_t){at})") } else { format!("(int64_t){at}") });
+                }
                 let codes: Vec<&str> = a.iter().map(|v| v.c.as_str()).collect();
                 let call = match callee {
                     Callee::Local(slot) => {
@@ -643,6 +775,10 @@ impl<'a> Gen<'a> {
                 let v = self.fresh(t, gives, owned);
                 for x in &a {
                     self.done(x);
+                }
+                for (slot, w) in back {
+                    let r = self.slots[slot];
+                    self.set(slot, &r.unboxed(&w));
                 }
                 v
             }
@@ -757,23 +893,29 @@ impl<'a> Gen<'a> {
                     let v = self.own(v, &value.ty, self.slots[*slot]);
                     self.set(*slot, &v);
                 }
+                // Indexes and keys, then the value, then the way to where
+                // it goes.
                 EK::Index(l, i) => {
-                    let l = self.word(l);
+                    let mut keys = Vec::new();
+                    self.keys(l, &mut keys);
                     let i = self.expr(i);
                     let v = self.word(value);
-                    self.line(&format!("tr_list_set({}, {i}, {});", l.c, v.c));
+                    let v = self.hold(v, &value.ty);
+                    let at = self.place(l, &mut keys.into_iter());
+                    self.line(&format!("tr_list_set(tr_own((int64_t){at}), {i}, {});", v.c));
                     self.done(&v);
-                    self.done(&l);
                 }
                 EK::Field(o, _, idx) => {
-                    let o = self.word(o);
+                    let mut keys = Vec::new();
+                    self.keys(o, &mut keys);
                     let v = self.held_word(value);
+                    let at = self.place(o, &mut keys.into_iter());
+                    let b = self.temp(&format!("tr_own((int64_t){at})"));
                     if self.is_ref(&value.ty) {
-                        self.line(&format!("tr_drop(((int64_t *){})[{idx}]);", o.c));
+                        self.line(&format!("tr_drop(((int64_t *){b})[{idx}]);"));
                     }
-                    self.line(&format!("((int64_t *){})[{idx}] = {v};", o.c));
+                    self.line(&format!("((int64_t *){b})[{idx}] = {v};"));
                     self.moved(&v);
-                    self.done(&o);
                 }
                 _ => unreachable!(),
             },
@@ -959,13 +1101,21 @@ impl<'a> Gen<'a> {
     fn function(&mut self, f: &FnDef) {
         let n = f.params.len();
         let types = local_types(f);
-        self.slots = types.iter().map(|t| t.map_or(Repr::W, |t| self.repr(t))).collect();
+        self.mutp = (0..types.len()).map(|i| f.params.get(i).map_or(false, |p| p.mutable)).collect();
+        self.fn_muts = types
+            .iter()
+            .map(|t| match t {
+                Some(Ty::Fn(ps, _)) => ps.iter().map(|p| matches!(p, Ty::Mut(_))).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] { Repr::W } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
         self.refs = types.iter().zip(&self.slots).map(|(t, r)| t.map_or(false, |t| self.tracked(*r, t))).collect();
         self.ret = self.repr(&f.ret);
         let mut owns = vec![false; self.refs.len()];
         assigned(&f.body, &mut owns);
         for (i, own) in owns.iter_mut().enumerate() {
-            *own = self.refs[i] && (i >= n || *own);
+            *own = self.refs[i] && !self.mutp[i] && (i >= n || *own);
         }
         self.owns = owns;
         // The function's own block: it drops the parameters it owns.
@@ -1020,7 +1170,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), refs: Vec::new(), owns: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
+    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
@@ -1084,7 +1234,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), refs: Vec::new(), owns: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
+        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}", db.defs[id].item.name, g.out));

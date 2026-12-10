@@ -39,6 +39,11 @@ pub struct Machine<'a> {
     /// The names of `rust type`s: values of those are Rust's own pointers,
     /// not counted blocks.
     pub handles: std::collections::HashSet<String>,
+    /// For each definition id, a bit for each `mut` parameter; and the bits
+    /// of the function now running. Such a local holds the address of the
+    /// word the caller's value is in.
+    pub muts: Vec<u8>,
+    pub cur: std::cell::Cell<u8>,
     /// For each function run so far, which of its locals hold counted values.
     pub slot_refs: std::cell::RefCell<Vec<Option<std::rc::Rc<Vec<bool>>>>>,
     /// Runtime id of `ctx_push`; `ctx_get` is one before it, `ctx_pop` one after.
@@ -165,6 +170,7 @@ impl<'a> Machine<'a> {
         let n = f.nlocals.max(args.len());
         let tag = ((id as i64) << 24) - base as i64;
         let refs = self.refs_of(id, f);
+        let outer = self.cur.replace(self.muts.get(id).copied().unwrap_or(0));
         let mut small = [0i64; SMALL_FRAME];
         let mut large = Vec::new();
         let frame: &mut [i64] = if n <= SMALL_FRAME {
@@ -191,6 +197,7 @@ impl<'a> Machine<'a> {
             Flow::Ret(v) => v,
             _ => 0,
         };
+        self.cur.set(outer);
         self.depth.set(depth - 1);
         out
     }
@@ -201,7 +208,12 @@ impl<'a> Machine<'a> {
             all.resize(id + 1, None);
         }
         if all[id].is_none() {
-            let refs = local_types(f).iter().map(|t| t.map_or(false, |t| self.counted(t))).collect();
+            // A `mut` parameter is an address, which the frame does not own.
+            let refs = local_types(f)
+                .iter()
+                .enumerate()
+                .map(|(i, t)| t.map_or(false, |t| self.counted(t)) && !f.params.get(i).map_or(false, |p| p.mutable))
+                .collect();
             all[id] = Some(std::rc::Rc::new(refs));
         }
         all[id].clone().unwrap()
@@ -211,7 +223,7 @@ impl<'a> Machine<'a> {
     #[inline]
     fn counted(&self, t: &Ty) -> bool {
         match t {
-            Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Error => false,
+            Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Mut(_) | Ty::Error => false,
             Ty::Struct(n) => self.handles.is_empty() || !self.handles.contains(n),
             _ => true,
         }
@@ -233,7 +245,7 @@ impl<'a> Machine<'a> {
     #[inline]
     fn peek(&self, e: &Expr, f: &mut [i64]) -> (i64, bool) {
         match &e.kind {
-            EK::Local(_, slot) => (f[*slot], false),
+            EK::Local(_, slot) => (self.local(f, *slot), false),
             _ => (self.eval(e, f), self.counted(&e.ty)),
         }
     }
@@ -242,6 +254,76 @@ impl<'a> Machine<'a> {
     fn unpeek(&self, v: (i64, bool)) {
         if v.1 {
             self.drop(v.0);
+        }
+    }
+
+    #[inline]
+    fn is_mut(&self, slot: usize) -> bool {
+        slot < 8 && self.cur.get() >> slot & 1 != 0
+    }
+
+    /// The value of a local: for a `mut` parameter, what its address holds.
+    #[inline]
+    fn local(&self, f: &[i64], slot: usize) -> i64 {
+        if self.is_mut(slot) {
+            unsafe { *(f[slot] as *const i64) }
+        } else {
+            f[slot]
+        }
+    }
+
+    /// The block in the word at an address, as one nothing else refers to.
+    #[inline]
+    fn own(&self, at: *mut i64) -> i64 {
+        self.rt(self.retain + 4, &[at as i64])
+    }
+
+    /// Evaluates, in the order written, the indexes and keys on the way to
+    /// what an expression names. `place` then uses them.
+    fn keys(&self, e: &Expr, f: &mut [i64], out: &mut Vec<(i64, bool)>) {
+        match &e.kind {
+            EK::Field(o, _, _) => self.keys(o, f, out),
+            EK::Index(l, i) => {
+                self.keys(l, f, out);
+                out.push((self.eval(i, f), false));
+            }
+            EK::Call(_, args, _) => {
+                self.keys(&args[0], f, out);
+                out.push(self.peek(&args[1], f));
+            }
+            _ => {}
+        }
+    }
+
+    /// The address of the word that holds what an expression names, with
+    /// every block on the way made this code's alone. Nothing is evaluated
+    /// here: `keys` did that, and this comes after everything else a
+    /// statement evaluates.
+    fn place(&self, e: &Expr, f: &mut [i64], keys: &mut std::vec::IntoIter<(i64, bool)>) -> *mut i64 {
+        match &e.kind {
+            EK::Local(_, slot) if self.is_mut(*slot) => f[*slot] as *mut i64,
+            EK::Local(_, slot) => unsafe { f.as_mut_ptr().add(*slot) },
+            EK::Field(o, _, idx) => unsafe { (self.own(self.place(o, f, keys)) as *mut i64).add(*idx) },
+            EK::Index(l, _) => {
+                let at = self.place(l, f, keys);
+                let i = keys.next().unwrap();
+                self.rt(self.retain + 5, &[self.own(at), i.0]) as *mut i64
+            }
+            EK::Call(_, args, _) => {
+                let at = self.place(&args[0], f, keys);
+                let k = keys.next().unwrap();
+                let slot = self.rt(self.retain + 6, &[self.own(at), k.0]) as *mut i64;
+                self.unpeek(k);
+                slot
+            }
+            _ => unreachable!("the checker allows only places here"),
+        }
+    }
+
+    /// Gives up the keys of a place that will not be reached after all.
+    fn unkeys(&self, keys: Vec<(i64, bool)>) {
+        for k in keys {
+            self.unpeek(k);
         }
     }
 
@@ -326,54 +408,56 @@ impl<'a> Machine<'a> {
                     }
                     Err(e) => return Flow::Ret(e),
                 },
-                SK::Assign(target, value) => match &target.kind {
-                    EK::Local(_, slot) => match self.tried(value, f) {
-                        Ok(v) => self.put(f, *slot, v, self.counted(&value.ty)),
-                        Err(e) => return Flow::Ret(e),
-                    },
-                    EK::Index(l, i) => {
-                        let l = self.peek(l, f);
-                        let i = self.eval(i, f);
-                        if let Some(r) = self.bailed() {
-                            self.unpeek(l);
-                            return Flow::Ret(r);
+                // Indexes and keys, then the value, then the way to where it goes.
+                SK::Assign(target, value) => {
+                    let mut keys = Vec::new();
+                    let (to, index) = match &target.kind {
+                        EK::Index(l, i) => {
+                            self.keys(l, f, &mut keys);
+                            (&**l, Some(self.eval(i, f)))
                         }
-                        let v = match self.tried(value, f) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                self.unpeek(l);
-                                return Flow::Ret(e);
-                            }
-                        };
-                        self.rt(RT_LIST_SET, &[l.0, i, v]);
-                        if self.counted(&value.ty) {
-                            self.drop(v);
+                        EK::Field(o, _, _) => {
+                            self.keys(o, f, &mut keys);
+                            (&**o, None)
                         }
-                        self.unpeek(l);
+                        _ => (target, None),
+                    };
+                    if let Some(r) = self.bailed() {
+                        self.unkeys(keys);
+                        return Flow::Ret(r);
                     }
-                    EK::Field(o, _, idx) => {
-                        let o = self.peek(o, f);
-                        if let Some(r) = self.bailed() {
-                            self.unpeek(o);
-                            return Flow::Ret(r);
+                    let v = match self.tried(value, f) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.unkeys(keys);
+                            return Flow::Ret(e);
                         }
-                        let v = match self.tried(value, f) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                self.unpeek(o);
-                                return Flow::Ret(e);
+                    };
+                    let counted = self.counted(&value.ty);
+                    match (&target.kind, index) {
+                        (EK::Local(_, slot), _) if !self.is_mut(*slot) => self.put(f, *slot, v, counted),
+                        (_, Some(i)) => {
+                            let at = self.place(to, f, &mut keys.into_iter());
+                            self.rt(RT_LIST_SET, &[self.own(at), i, v]);
+                            if counted {
+                                self.drop(v);
                             }
-                        };
-                        let at = unsafe { (o.0 as *mut i64).add(*idx) };
-                        let old = unsafe { *at };
-                        unsafe { *at = v };
-                        if self.counted(&value.ty) {
-                            self.drop(old);
                         }
-                        self.unpeek(o);
+                        // A field, or a `mut` parameter as a whole.
+                        _ => {
+                            let at = self.place(to, f, &mut keys.into_iter());
+                            let at = match &target.kind {
+                                EK::Field(_, _, idx) => unsafe { (self.own(at) as *mut i64).add(*idx) },
+                                _ => at,
+                            };
+                            let old = unsafe { *at };
+                            unsafe { *at = v };
+                            if counted {
+                                self.drop(old);
+                            }
+                        }
                     }
-                    _ => unreachable!(),
-                },
+                }
                 SK::If(c, t, e) => {
                     let c = self.eval(c, f);
                     stop!(self);
@@ -540,7 +624,8 @@ impl<'a> Machine<'a> {
                 SK::Expr(Expr { kind: EK::Call(_, args, Callee::Rt(i)), .. })
                     if *i == self.map_set && args.len() == 3 && matches!(args[2].kind, EK::Try(_)) =>
                 {
-                    let m = self.peek(&args[0], f);
+                    let mut keys = Vec::new();
+                    self.keys(&args[0], f, &mut keys);
                     let k = self.peek(&args[1], f);
                     let v = match self.bailed() {
                         Some(r) => Err(r),
@@ -548,16 +633,16 @@ impl<'a> Machine<'a> {
                     };
                     match v {
                         Ok(v) => {
-                            self.rt(*i, &[m.0, k.0, v]);
+                            let at = self.place(&args[0], f, &mut keys.into_iter());
+                            self.rt(*i, &[self.own(at), k.0, v]);
                             if self.counted(&args[2].ty) {
                                 self.drop(v);
                             }
                             self.unpeek(k);
-                            self.unpeek(m);
                         }
                         Err(e) => {
+                            self.unkeys(keys);
                             self.unpeek(k);
-                            self.unpeek(m);
                             return Flow::Ret(e);
                         }
                     }
@@ -607,7 +692,7 @@ impl<'a> Machine<'a> {
                 v
             }
             EK::Local(_, slot) => {
-                let v = f[*slot];
+                let v = self.local(f, *slot);
                 if self.counted(&e.ty) {
                     self.keep(v);
                 }
@@ -624,11 +709,14 @@ impl<'a> Machine<'a> {
             }
             EK::Call(_, args, Callee::Rt(i)) if *i == self.sort_by => {
                 let EK::FnRef(_, id) = &args[1].kind else { unreachable!() };
-                let list = self.peek(&args[0], f);
+                let mut keys = Vec::new();
+                self.keys(&args[0], f, &mut keys);
                 if self.bail.get() {
-                    self.unpeek(list);
+                    self.unkeys(keys);
                     return 0;
                 }
+                let at = self.place(&args[0], f, &mut keys.into_iter());
+                let list = (self.own(at), false);
                 // A comparison may itself sort, so restore afterwards.
                 let r = unsafe {
                     let outer = SORT_FN;
@@ -692,8 +780,42 @@ impl<'a> Machine<'a> {
             EK::Call(_, args, callee) => {
                 let mut a = [0i64; MAX_PARAMS];
                 let mut owned = [false; MAX_PARAMS];
-                for (i, x) in args.iter().enumerate() {
-                    (a[i], owned[i]) = self.peek(x, f);
+                // What it changes where it is: the first argument of some
+                // built-ins, and a function's `mut` parameters.
+                let changes: u8 = match callee {
+                    Callee::Fn(id) => self.muts.get(*id).copied().unwrap_or(0),
+                    Callee::Rt(i) => MUTATORS.contains(&RT[*i].0) as u8,
+                    Callee::Local(slot) => self.muts.get(f[*slot] as usize).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                if changes == 0 {
+                    for (i, x) in args.iter().enumerate() {
+                        (a[i], owned[i]) = self.peek(x, f);
+                    }
+                } else {
+                    // Everything is evaluated in the order written, each
+                    // value this code's own so that a change does not show
+                    // through it; then come the ways to what is changed.
+                    let mut ways: [Vec<(i64, bool)>; MAX_PARAMS] = Default::default();
+                    for (i, x) in args.iter().enumerate() {
+                        if changes >> i & 1 == 0 {
+                            (a[i], owned[i]) = (self.eval(x, f), self.counted(&x.ty));
+                        } else {
+                            self.keys(x, f, &mut ways[i]);
+                        }
+                    }
+                    for (i, x) in args.iter().enumerate() {
+                        if changes >> i & 1 == 0 {
+                            continue;
+                        }
+                        let keys = std::mem::take(&mut ways[i]);
+                        if self.bail.get() {
+                            self.unkeys(keys);
+                            continue;
+                        }
+                        let at = self.place(x, f, &mut keys.into_iter());
+                        a[i] = if matches!(callee, Callee::Rt(_)) { self.own(at) } else { at as i64 };
+                    }
                 }
                 let v = if self.bail.get() {
                     0

@@ -1085,6 +1085,73 @@ API int64_t tr_map_keys(int64_t mw) {
   return out;
 }
 
+/* ---- changing a value where it is ----
+ *
+ * Every value is its own: giving one another name, passing it or storing it
+ * shares the block, and a block is changed only by whoever holds the one
+ * reference to it. Compiled code and the interpreter reach what they change
+ * through the address of the word that holds it (a local, a field, an item,
+ * a map's value), and call tr_own on each block on the way: a block that
+ * something else also refers to is copied first, and the copy put in the
+ * word. A `mut` parameter is such an address. */
+static int64_t tr_clone(int64_t w) {
+  tr_head *h = TR_H(w);
+  if (h->kind == TR_REC) {
+    int64_t c = tr_alloc(h->words, (int64_t)h->mask);
+    int64_t *from = (int64_t *)w, *to = (int64_t *)c;
+    uint64_t m = h->mask;
+    for (int i = 0; i < h->words; i++) to[i] = i < 64 && ((m >> i) & 1) ? tr_retain(from[i]) : from[i];
+    return c;
+  }
+  if (h->kind == TR_LIST) {
+    tr_list *l = (tr_list *)w;
+    int64_t c = tr_list_new(l->len);
+    tr_list *o = (tr_list *)c;
+    memcpy(o->d, l->d, (size_t)l->len * 8);
+    o->len = l->len;
+    if (h->refs) tr_refs(c, TR_ITEMS);
+    return c;
+  }
+  if (h->kind == TR_MAP) {
+    tr_map *m = (tr_map *)w;
+    int64_t c = tr_map_new(m->text);
+    TR_H(c)->refs = h->refs;
+    for (int64_t i = 0; i < m->used; i++)
+      if (m->e[i].live) tr_map_set(c, m->e[i].key, m->e[i].val);
+    return c;
+  }
+  return tr_retain(w); /* text and big integers are never changed */
+}
+
+/* The block in the word at this address, as one nothing else refers to. */
+API int64_t tr_own(int64_t at) {
+  int64_t *slot = (int64_t *)at, w = *slot;
+  if (TR_H(w)->rc == 1) return w;
+  int64_t c = tr_clone(w);
+  tr_drop(w);
+  *slot = c;
+  return c;
+}
+
+/* The address of a list's item, and of a map's value for a key it has. */
+API int64_t tr_list_slot(int64_t lw, int64_t i) {
+  tr_list *l = (tr_list *)lw;
+  TR_USE(lw);
+  if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
+  return (int64_t)&l->d[i];
+}
+
+API int64_t tr_map_slot(int64_t mw, int64_t k) {
+  tr_map *m = (tr_map *)mw;
+  TR_USE(mw);
+  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  if (at < 0) {
+    tr_drop(tr_map_get(mw, k)); /* faults, saying which key */
+    return 0;
+  }
+  return (int64_t)&m->e[at].val;
+}
+
 /* Pieces of t separated by any byte of seps, with no empty pieces. */
 API int64_t tr_fields_on(int64_t tw, int64_t sw) {
   tr_text *t = (tr_text *)tw, *s = (tr_text *)sw;

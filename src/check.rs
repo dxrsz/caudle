@@ -132,6 +132,9 @@ pub const RT: &[(&str, usize)] = &[
     ("drop", 1),
     ("forever", 1),
     ("refs", 2),
+    ("own", 1),
+    ("list_slot", 2),
+    ("map_slot", 2),
     ("ctx_get", 2),
     ("ctx_push", 3),
     ("ctx_pop", 0),
@@ -139,7 +142,7 @@ pub const RT: &[(&str, usize)] = &[
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 8;
+pub const HIDDEN: usize = 11;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -153,6 +156,21 @@ pub const RT_TEXT_NEW: usize = 6;
 pub const SUGAR: &[&str] =
     &["print", "len", "str", "has", "get", "remove", "keys", "sort", "order", "int", "float", "big", "to_int", "ok", "err"];
 // `sort_by` is in RT so that `is_builtin` knows it; the checker handles it specially.
+
+/// The built-ins that change their first argument where it is.
+pub const MUTATORS: &[&str] =
+    &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop"];
+
+/// The variable a changeable expression starts from: `g` in `g.nodes[i].name`.
+pub fn root_of(x: &Expr) -> Option<String> {
+    match &x.kind {
+        EK::Local(name, _) => Some(name.clone()),
+        EK::Field(o, _, _) => root_of(o),
+        EK::Index(l, _) => root_of(l),
+        EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => root_of(&args[0]),
+        _ => None,
+    }
+}
 
 pub fn rt_id(name: &str) -> usize {
     RT.iter().position(|(n, _)| *n == name).expect("runtime function")
@@ -168,6 +186,8 @@ pub const MAX_PARAMS: usize = 8;
 #[derive(Default)]
 pub struct Env {
     pub fns: HashMap<String, (usize, Vec<Ty>, Ty)>,
+    /// For a function with `mut` parameters: which they are.
+    pub muts: HashMap<String, Vec<bool>>,
     pub structs: HashMap<String, (usize, Vec<(String, Ty)>)>,
     /// Rust types: present in `structs` with no fields, and only obtainable
     /// from a `rust fn`.
@@ -197,7 +217,7 @@ pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
     match t {
         Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) => true,
         Ty::Struct(n) => !handle(n),
-        Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Error => false,
+        Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Mut(_) | Ty::Error => false,
     }
 }
 
@@ -303,6 +323,17 @@ struct Ck<'a> {
     /// Variables made with `let` or `var`: slot, name, line. And the slots
     /// that something has read or assigned.
     lets: Vec<(usize, String, u32)>,
+    /// Loop and `match` variables: each is a copy of an item or a field.
+    copies: std::collections::HashSet<usize>,
+    /// A `var` given some other value to start with: slot, name, line, and
+    /// that value as written. With the line of the statement being checked,
+    /// and for each local the last line that used it and the last that
+    /// changed it where it is: a copy changed and then never used is nearly
+    /// always meant to be a change to what it was copied from.
+    taken: Vec<(usize, String, u32, String)>,
+    at: std::cell::Cell<u32>,
+    last_use: std::cell::RefCell<HashMap<usize, u32>>,
+    last_change: std::cell::RefCell<HashMap<usize, u32>>,
     used: std::cell::RefCell<std::collections::HashSet<usize>>,
     errors: Vec<String>,
     /// Set when the statement being checked reads a binding whose own
@@ -322,9 +353,15 @@ impl Env {
         let name = item.name.clone();
         match &item.kind {
             ItemKind::Fn(f) => {
+                if f.params.iter().any(|p| p.mutable) {
+                    self.muts.insert(name.clone(), f.params.iter().map(|p| p.mutable).collect());
+                }
                 self.fns.insert(name, (id, f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone()));
             }
             ItemKind::RustFn { params, ret, .. } => {
+                if params.iter().any(|p| p.mutable) {
+                    self.muts.insert(name.clone(), params.iter().map(|p| p.mutable).collect());
+                }
                 self.fns.insert(name, (id, params.iter().map(|p| p.ty.clone()).collect(), ret.clone()));
             }
             ItemKind::Struct(fields) => {
@@ -381,12 +418,20 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         in_test: false,
         dropped: 0,
         lets: Vec::new(),
+        copies: std::collections::HashSet::new(),
+        taken: Vec::new(),
+        at: std::cell::Cell::new(0),
+        last_use: Default::default(),
+        last_change: Default::default(),
         used: std::cell::RefCell::new(std::collections::HashSet::new()),
         errors: Vec::new(),
         touched: std::cell::Cell::new(false),
     };
     match &mut item.kind {
         ItemKind::Struct(fields) => {
+            if let Some(f) = fields.iter().find(|f| f.mutable) {
+                return e(line, format!("`mut` is for a function's parameters; a field is changed whenever the struct holding it can be: write `{}: ...`", f.name));
+            }
             if fields.len() > 64 {
                 return e(line, "a struct has at most 64 fields; group some in a struct of their own".into());
             }
@@ -416,7 +461,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             ck.ret = f.ret.clone();
             for p in &f.params {
                 ck.ty(&p.ty, line)?;
-                ck.declare(&p.name, p.ty.clone(), false, line)?;
+                ck.declare(&p.name, p.ty.clone(), p.mutable, line)?;
             }
             ck.scopes.push(Vec::new());
             ck.stmts(&mut f.body)?;
@@ -447,6 +492,17 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
                 }
             }
+            let (uses, changes) = (ck.last_use.borrow(), ck.last_change.borrow());
+            for (slot, name, at, from) in &ck.taken {
+                let Some(changed) = changes.get(slot) else { continue };
+                // (When porting, every changed copy is worth a look.)
+                if uses.get(slot).map_or(true, |u| u <= changed) || std::env::var_os("TERN_NOTE_CALLS").is_some() {
+                    notes.push((
+                        item.name.clone(),
+                        format!("line {at}: `{name}` is a copy of `{from}`, so the changes made to `{name}` (last on line {changed}) are not made to `{from}`, and `{name}` is not used after them. To change the original, change it by its own name, or write the copy back afterwards: `{from} = {name}`"),
+                    ));
+                }
+            }
         }
         ItemKind::Test(f) => {
             if upper {
@@ -474,6 +530,17 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             for (slot, name, at) in &ck.lets {
                 if !used.contains(slot) {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
+                }
+            }
+            let (uses, changes) = (ck.last_use.borrow(), ck.last_change.borrow());
+            for (slot, name, at, from) in &ck.taken {
+                let Some(changed) = changes.get(slot) else { continue };
+                // (When porting, every changed copy is worth a look.)
+                if uses.get(slot).map_or(true, |u| u <= changed) || std::env::var_os("TERN_NOTE_CALLS").is_some() {
+                    notes.push((
+                        item.name.clone(),
+                        format!("line {at}: `{name}` is a copy of `{from}`, so the changes made to `{name}` (last on line {changed}) are not made to `{from}`, and `{name}` is not used after them. To change the original, change it by its own name, or write the copy back afterwards: `{from} = {name}`"),
+                    ));
                 }
             }
         }
@@ -567,9 +634,10 @@ impl<'a> Ck<'a> {
             }
             Ty::Result(t) => self.ty(t, line),
             Ty::Fn(ps, r) => {
-                ps.iter().try_for_each(|t| self.ty(t, line))?;
+                ps.iter().try_for_each(|t| self.ty(if let Ty::Mut(inner) = t { inner } else { t }, line))?;
                 self.ty(r, line)
             }
+            Ty::Mut(_) => e(line, "`mut` goes before a parameter (`mut xs: list[int]`) or a parameter's type in a function type (`fn(mut list[int])`), nowhere else".into()),
             Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.ty(t, line)),
             Ty::Struct(n) => {
                 if !self.env.structs.contains_key(n) && !self.env.enums.contains_key(n) {
@@ -608,6 +676,7 @@ impl<'a> Ck<'a> {
         let v = self.scopes.iter().flatten().find(|v| v.0 == name);
         if let Some(v) = v {
             self.used.borrow_mut().insert(v.1);
+            self.last_use.borrow_mut().insert(v.1, self.at.get());
         }
         if matches!(v, Some((_, _, Ty::Error, _))) {
             self.touched.set(true);
@@ -645,6 +714,37 @@ impl<'a> Ck<'a> {
         Ok(())
     }
 
+    /// Whether an expression names something that can be changed where it
+    /// is: a `var`, a `mut` parameter, or a field, item or map entry of one.
+    /// Everything else is a value, and a change to it would be lost.
+    fn changeable(&self, x: &Expr, what: &str) -> R<()> {
+        match &x.kind {
+            EK::Local(name, slot) => {
+                let Some(v) = self.scopes.iter().flatten().find(|v| v.0 == *name) else { return Ok(()) };
+                if v.3 {
+                    self.last_change.borrow_mut().insert(*slot, self.at.get());
+                    return Ok(());
+                }
+                let ty = &v.2;
+                // Which built-in or function wants to change it, when that
+                // is not plain from the line.
+                let why = if what.starts_with('`') { format!(" ({what} has to be something that can be changed)") } else { String::new() };
+                let msg = if self.scopes[0].iter().any(|p| p.0 == *name) {
+                    format!("`{name}` is a parameter, and a function does not change what it is given unless it says so. To change the caller's value, declare it `mut {name}: {ty}`; to change a copy, make one: `var {name}2 = {name}`")
+                } else if self.copies.contains(slot) {
+                    format!("`{name}` is a copy of the item, so changing it would change nothing else. Change the item where it is (`xs[i]...` in a `for i in 0..len(xs)`), or copy it into a `var` if a changed copy is what you want")
+                } else {
+                    format!("`{name}` was declared with `let`, so it never changes; declare it with `var`")
+                };
+                e(x.line, msg + &why)
+            }
+            EK::Field(o, _, _) => self.changeable(o, what),
+            EK::Index(l, _) => self.changeable(l, what),
+            EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => self.changeable(&args[0], what),
+            _ => e(x.line, format!("{what} must be something that can be changed: a `var`, a `mut` parameter, or a field, item or map entry of one. This is a value, and a change to it would be lost; put it in a `var` first")),
+        }
+    }
+
     fn want(&mut self, x: &mut Expr, ty: &Ty, what: &str) -> R<()> {
         self.expr(x, Some(ty))?;
         if x.ty != *ty {
@@ -673,6 +773,7 @@ impl<'a> Ck<'a> {
 
     fn stmt(&mut self, s: &mut Stmt) -> R<()> {
         let line = s.line;
+        self.at.set(line);
         match &mut s.kind {
             SK::Let { name, mutable, ty, init, slot } => {
                 if let Some(t) = ty {
@@ -698,6 +799,20 @@ impl<'a> Ck<'a> {
                 if name != "_" && !name.starts_with('_') {
                     self.lets.push((*slot, name.clone(), line));
                 }
+                // Something that already existed, not a value made here.
+                // (What a function returned is its caller's own. Code written
+                // when values were shared may think otherwise, and setting
+                // TERN_NOTE_CALLS has those reported too, for porting it.)
+                let calls = std::env::var_os("TERN_NOTE_CALLS").is_some();
+                let made = match &init.kind {
+                    EK::Local(..) | EK::Field(..) | EK::Index(..) => false,
+                    EK::Try(_) | EK::Call(_, _, Callee::Fn(_) | Callee::Local(_)) => !calls,
+                    EK::Call(n, _, Callee::Rt(_)) => !matches!(n.as_str(), "@map_get" | "@map_get_or" | "@list_get"),
+                    _ => true,
+                };
+                if *mutable && !made {
+                    self.taken.push((*slot, name.clone(), line, crate::print::short().expr(init, 0)));
+                }
             }
             SK::Assign(target, value) => {
                 // `m[k] = v` on a map is stored as the call `map_set(m, k, v)`.
@@ -709,6 +824,7 @@ impl<'a> Ck<'a> {
                         if value.ty != *vt {
                             return e(line, format!("the stored value must be {vt}, found {}", value.ty));
                         }
+                        self.changeable(m, "the map being assigned into")?;
                         let SK::Assign(target, value) = std::mem::replace(&mut s.kind, SK::Break) else { unreachable!() };
                         let EK::Index(m, k) = target.kind else { unreachable!() };
                         let call = EK::Call("@map_set".into(), vec![*m, *k, value], Callee::Rt(rt_id("map_set")));
@@ -717,15 +833,17 @@ impl<'a> Ck<'a> {
                     }
                 }
                 self.expr(target, None)?;
-                if let EK::Local(name, _) = &target.kind {
-                    if !self.lookup(name).unwrap().3 {
-                        let own = self.scopes.iter().skip(1).flatten().any(|v| v.0 == *name);
-                        return e(line, if own {
-                            format!("`{name}` cannot be reassigned; declare it with `var`")
-                        } else {
-                            format!("`{name}` is a parameter or loop variable and cannot be reassigned; copy it first: `var {name}2 = {name}`")
-                        });
-                    }
+                // Giving a variable a new value is not a change to the old one.
+                let before = match &target.kind {
+                    EK::Local(_, slot) => Some((*slot, self.last_change.borrow().get(slot).copied())),
+                    _ => None,
+                };
+                self.changeable(target, "what is assigned to")?;
+                if let Some((slot, was)) = before {
+                    match was {
+                        Some(line) => self.last_change.borrow_mut().insert(slot, line),
+                        None => self.last_change.borrow_mut().remove(&slot),
+                    };
                 }
                 let t = target.ty.clone();
                 self.value(value, Some(&t))?;
@@ -830,6 +948,8 @@ impl<'a> Ck<'a> {
                         if arms[i].binds[j].0 != "_" {
                             let bind = arms[i].binds[j].0.clone();
                             arms[i].binds[j].1 = self.declare(&bind, f.1.clone(), false, aline)?;
+                            let slot = arms[i].binds[j].1;
+                            self.copies.insert(slot);
                         }
                     }
                     let r = self.stmts(&mut arms[i].body);
@@ -857,6 +977,7 @@ impl<'a> Ck<'a> {
                 };
                 self.scopes.push(Vec::new());
                 *slot = self.declare(var, elem, false, line)?;
+                self.copies.insert(*slot);
                 self.loops += 1;
                 let r = self.stmts(body);
                 self.loops -= 1;
@@ -901,6 +1022,24 @@ impl<'a> Ck<'a> {
     }
 
     fn expr(&mut self, x: &mut Expr, want: Option<&Ty>) -> R<()> {
+        // Reading a field or an item of a variable is not a use of the
+        // variable as a whole (see `taken`).
+        let part = match &x.kind {
+            EK::Field(o, _, _) | EK::Index(o, _) => match &o.kind {
+                EK::Local(n, _) => self.scopes.iter().flatten().find(|v| v.0 == *n).map(|v| v.1),
+                _ => None,
+            },
+            _ => None,
+        };
+        let before = part.map(|slot| (slot, self.last_use.borrow().get(&slot).copied()));
+        let r = self.expr_inner(x, want);
+        if let Some((slot, Some(was))) = before {
+            self.last_use.borrow_mut().insert(slot, was);
+        }
+        r
+    }
+
+    fn expr_inner(&mut self, x: &mut Expr, want: Option<&Ty>) -> R<()> {
         let line = x.line;
         if let EK::Bin(op, l, r) = &mut x.kind {
             let op = *op;
@@ -981,9 +1120,13 @@ impl<'a> Ck<'a> {
         if let EK::Local(name, _) | EK::FnRef(name, _) = &x.kind {
             if self.lookup(name).is_none() {
                 if let Some((id, params, ret)) = self.env.fns.get(name) {
+                    let params = match self.env.muts.get(name) {
+                        Some(muts) => params.iter().zip(muts).map(|(t, m)| if *m { Ty::Mut(Box::new(t.clone())) } else { t.clone() }).collect(),
+                        None => params.clone(),
+                    };
                     let name = name.clone();
                     self.deps.insert(name.clone());
-                    x.ty = Ty::Fn(params.clone(), Box::new(ret.clone()));
+                    x.ty = Ty::Fn(params, Box::new(ret.clone()));
                     x.kind = EK::FnRef(name, *id);
                     return Ok(());
                 }
@@ -1269,8 +1412,19 @@ impl<'a> Ck<'a> {
             if params.len() != args.len() {
                 return e(line, format!("`{name}` takes {} argument(s), {} given", params.len(), args.len()));
             }
+            let mut roots: Vec<String> = Vec::new();
             for (i, (a, t)) in args.iter_mut().zip(&params).enumerate() {
-                self.want(a, t, &format!("argument {} of `{name}`", i + 1))?;
+                let Ty::Mut(inner) = t else {
+                    self.want(a, t, &format!("argument {} of `{name}`", i + 1))?;
+                    continue;
+                };
+                self.want(a, inner, &format!("argument {} of `{name}`", i + 1))?;
+                self.changeable(a, &format!("`{name}` changes its argument {}, so it", i + 1))?;
+                let root = root_of(a).unwrap_or_default();
+                if roots.contains(&root) {
+                    return e(line, format!("`{root}` is given to `{name}` twice as something it changes; one call can change a variable through one parameter only"));
+                }
+                roots.push(root);
             }
             *callee = Callee::Local(slot);
             return Ok(*ret);
@@ -1292,6 +1446,20 @@ impl<'a> Ck<'a> {
             for (i, (a, t)) in args.iter_mut().zip(params).enumerate() {
                 self.want(a, t, &format!("argument {} of `{name}`", i + 1)).map_err(|err| err + &hint)?;
             }
+            if let Some(muts) = env.muts.get(name.as_str()) {
+                let mut roots: Vec<String> = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    if !muts[i] {
+                        continue;
+                    }
+                    self.changeable(a, &format!("`{name}` changes its argument {}, so it", i + 1))?;
+                    let root = root_of(a).unwrap_or_default();
+                    if roots.contains(&root) {
+                        return e(line, format!("`{root}` is given to `{name}` twice as something it changes; one call can change a variable through one parameter only"));
+                    }
+                    roots.push(root);
+                }
+            }
             *callee = Callee::Fn(*id);
             self.deps.insert(name.clone());
             return Ok(ret.clone());
@@ -1311,11 +1479,12 @@ impl<'a> Ck<'a> {
             let Some((id, params, ret)) = env.fns.get(&fname) else {
                 return e(by.line, format!("`sort_by` needs the name of a function; there is no function `{fname}`"));
             };
-            if params.len() != 2 || params[0] != *t || params[1] != *t || *ret != Ty::Bool {
+            if params.len() != 2 || params[0] != *t || params[1] != *t || *ret != Ty::Bool || env.muts.contains_key(&fname) {
                 return e(by.line, format!("to sort a list[{t}], `{fname}` must be `fn {fname}(a: {t}, b: {t}) -> bool`"));
             }
             by.kind = EK::FnRef(fname.clone(), *id);
             self.deps.insert(fname);
+            self.changeable(list, "`sort_by` sorts the list in place, so it")?;
             *name = "@sort_by".into();
             *callee = Callee::Rt(rt_id("sort_by"));
             return Ok(Ty::Unit);
@@ -1433,6 +1602,9 @@ impl<'a> Ck<'a> {
                 return e(line, format!("`{name}` does not accept ({}); it is {}", got.join(", "), usage(name)));
             }
         };
+        if MUTATORS.contains(&stored) {
+            self.changeable(&args[0], &format!("`{}` changes its first argument, so it", leaf(name).trim_start_matches('@')))?;
+        }
         *name = format!("@{stored}");
         *callee = Callee::Rt(rt_id(stored));
         Ok(ret)

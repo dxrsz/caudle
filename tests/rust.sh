@@ -63,7 +63,7 @@ c=$(TERN_HEADLESS=1 "$W/bo" | head -1)
 # Rust calling back into Tern: every way of running, and the two refusals.
 "$T" --db "$W/cb.db" put tests/callbacks.tn > /dev/null 2>&1 || { echo "FAIL callbacks put"; fail=1; }
 "$T" --db "$W/cb.db" warm > /dev/null; "$T" --db "$W/cb.db" build -o "$W/cb" > /dev/null 2>&1
-want="30 6 A0.0 B0.5 STOP1.0 3 18 3021 done "
+want="30 6 A0.0 B0.5 STOP1.0 3 18 1000 30 3021 done "
 for mode in "run --interp --no-warm" "run --no-warm" "run --mix 0" "run --mix 1"; do
   [ "$("$T" --db "$W/cb.db" $mode < /dev/null | tr '\n' ' ')" = "$want" ] || { echo "FAIL callbacks [$mode]"; fail=1; }
 done

@@ -15,7 +15,7 @@ rust fn cell_sum(c: Cell) -> int {
 }
 
 // Rust drives the loop and calls Tern for each number.
-rust fn each_upto(n: int, state: Tally, visit: fn(Tally, int)) {
+rust fn each_upto(n: int, mut state: Tally, visit: fn(mut Tally, int)) {
     for i in 0..n {
         visit(state, i);
     }
@@ -26,7 +26,7 @@ rust fn map_ints(xs: list[int], f: fn(int) -> int) -> list[int] {
 }
 
 // The callback returns a tuple; Rust stops when it says so.
-rust fn feed(words: list[text], state: Tally, take: fn(Tally, text, float) -> (text, bool)) -> text {
+rust fn feed(words: list[text], mut state: Tally, take: fn(mut Tally, text, float) -> (text, bool)) -> text {
     let mut out = String::new();
     for (i, w) in words.iter().enumerate() {
         let (piece, more) = take(state, w, i as f64 * 0.5);
@@ -38,13 +38,13 @@ rust fn feed(words: list[text], state: Tally, take: fn(Tally, text, float) -> (t
     out
 }
 
-// Hands the opaque value straight back.
+// Hands the opaque value straight back: a value of its own, like any other.
 rust fn same(state: Tally) -> Tally {
     state
 }
 
 // Holds the cell while calling back.
-rust fn with_cell(c: Cell, state: Tally, f: fn(Tally)) {
+rust fn with_cell(c: Cell, mut state: Tally, f: fn(mut Tally)) {
     c.push(100);
     f(state);
 }
@@ -53,20 +53,20 @@ rust fn from_other_thread(f: fn(int) -> int) -> int {
     std::thread::spawn(move || f(1)).join().unwrap()
 }
 
-fn count(t: Tally, i: int) {
+fn count(mut t: Tally, i: int) {
     t.total += i * i
     if i % 2 == 0 { cell_push(t.cell, i) }
 }
 
 fn triple(n: int) -> int { return n * 3 }
 
-fn take(t: Tally, word: text, weight: float) -> (text, bool) {
+fn take(mut t: Tally, word: text, weight: float) -> (text, bool) {
     push(t.seen, word)
     return (upper(word) + str(weight) + " ", word != "stop")
 }
 
 // Calls back into Rust with a different cell: allowed.
-fn nested(t: Tally) {
+fn nested(mut t: Tally) {
     let other = new_cell()
     cell_push(other, 7)
     t.total += cell_sum(other)
@@ -75,18 +75,21 @@ fn nested(t: Tally) {
 }
 
 // Uses the very cell its caller was lent: refused.
-fn greedy(t: Tally) {
+fn greedy(mut t: Tally) {
     cell_push(t.cell, 1)
 }
 
 fn main() {
-    let t = Tally { total: 0, seen: [], cell: new_cell() }
+    var t = Tally { total: 0, seen: [], cell: new_cell() }
     each_upto(5, t, count)
     print(str(t.total) + " " + str(cell_sum(t.cell)))
     print(feed(["a", "b", "stop", "never"], t, take) + str(len(t.seen)))
     let ys = map_ints([1, 2, 3], triple)
     print(ys[0] + ys[1] + ys[2])
-    same(t).total = 1000
+    var copy = same(t)
+    copy.total = 1000
+    print(str(copy.total) + " " + str(t.total))
+    t.total = 1000
     with_cell(new_cell(), t, nested)
     print(t.total)
     let which = len(input())

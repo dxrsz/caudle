@@ -85,18 +85,18 @@ fn main() {
   print(show(eval(Expr.Bin('/', Expr.Unknown, Expr.Num(0)))))
   print(show(eval(Expr.Bin('?', two, two))))
   print(count_kinds([two, Expr.Unknown, Expr.Neg(two), two, two, two, Expr.Neg(two)]))
-  let items = [Item { name: "b", score: 3 }, Item { name: "z", score: 9 }, Item { name: "a", score: 3 }, Item { name: "c", score: 1 }]
+  var items = [Item { name: "b", score: 3 }, Item { name: "z", score: 9 }, Item { name: "a", score: 3 }, Item { name: "c", score: 1 }]
   sort_by(items, better)
   var line = ""
   for it in items { line = line + it.name + str(it.score) + " " }
   print(line)
-  let ws = ["bb", "a", "dddd", "cc", "e"]
+  var ws = ["bb", "a", "dddd", "cc", "e"]
   sort_by(ws, longer)
   print(join(ws, ","))
   let n = len(ws)
   let size = if n > 10 { "big" } else if n > 3 { "medium" } else { "small" }
   print(size + str(if n % 2 == 1 { n * 2 } else { 0 }))
-  let h: list[int] = []
+  var h: list[int] = []
   for v in [5, 3, 8, 1, 9, 2, 3] { heap_push(h, v) }
   var out = ""
   while len(h) > 0 { out = out + str(heap_pop(h)) }
