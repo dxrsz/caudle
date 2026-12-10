@@ -157,6 +157,9 @@ load arms
 { cat tests/arms.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check arms /dev/null "$W/want" "one arm for several variants"
 "$T" --db "$W/arms.db" show kind | grep -q 'Add(_, _), Sub(_, _) {' && echo "ok   arms with the same body are shown as one" || { echo "FAIL arms shown as one"; fail=1; }
+load lamtry
+{ cat tests/lamtry.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check lamtry /dev/null "$W/want" "? inside a function written in place"
 load consts
 { cat tests/consts.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check consts /dev/null "$W/want" "constants, and match on them"
@@ -305,7 +308,7 @@ printf 'enum E { A(xs: list[int]), B }\nfn f(e: E) {\n  match mut e {\n    A(xs)
 printf 'enum E { A(xs: list[int]), B }\ncontext mut ce: E = E.B\nfn f() {\n  match mut ce {\n    A(xs) { push(xs, 1) }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot open a context directly' "$W/o"; reg $? "match mut on a context says what to do instead"
 printf 'fn c(xs: list[int]) -> list[int] {\n  var seen: list[int] = []\n  return filter(xs, |x| push(seen, x))\n}\n' | t put > "$W/o" 2>&1; grep -q "is the function's own" "$W/o"; reg $? "a function written in place cannot change the variables around it"
 printf 'fn a() -> int {\n  let f = |x| x + 1\n  return f(1)\n}\n' | t put > "$W/o" 2>&1; grep -q 'nothing here says what `x` is' "$W/o"; reg $? "a parameter with nothing to say its type is asked for one"
-printf 'fn d(ts: list[text]) -> result[list[int]] {\n  return ok(map(ts, |t| try_int(t)?))\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot be used inside' "$W/o"; reg $? "? is refused inside a function written in place"
+printf 'fn d(ts: list[text]) -> result[list[int]] {\n  return ok(map(ts, |t| try_int(t)?))\n}\n' | t put > "$W/o" 2>&1; grep -q 'must itself give a result' "$W/o"; reg $? "? inside a function written in place needs it to give a result"
 printf 'fn big() -> int {\n  let z = 1\n  let f = |a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int| a + z\n  return 0\n}\n' | t put > "$W/o" 2>&1; grep -q 'can be at most 16' "$W/o"; reg $? "a function written in place with 17 values in all is refused"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 

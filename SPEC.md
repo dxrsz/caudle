@@ -678,7 +678,10 @@ let hello = || "hi"                       // no parameters
   }
   ```
 
-- Not inside it: `?`, `return`, a parameter of its own declared `mut`
+- `?` inside it returns the error from the function written in place, not
+  from the function around it, so its value must itself be a result:
+  `|t: text| ok(parse_size(t)? * 2)`.
+- Not inside it: `return`, a parameter of its own declared `mut`
   (it may read a `mut` parameter of the function around it, as a copy).
   `sort_by` takes a function's name (use `sorted_by` with one written in
   place). A parameter may have the name of a variable around it, which it

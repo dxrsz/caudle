@@ -893,6 +893,8 @@ struct Ck<'a> {
     /// How many functions written with `|...|` enclose what is being
     /// checked, and how many this definition has had so far.
     lambdas: usize,
+    /// The line of a `?` in the `|...|` being checked, if it has one.
+    lam_try: Option<u32>,
     lambda_count: usize,
     arm_want: Option<Ty>,
     /// Whether what is being checked is an arm of a `match` used as a value.
@@ -1030,6 +1032,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         taken: Vec::new(),
         tparams: Vec::new(),
         lambdas: 0,
+        lam_try: None,
         lambda_count: 0,
         arm_want: None,
         arm_value: false,
@@ -1507,6 +1510,7 @@ impl<'a> Ck<'a> {
         let arm_want = self.arm_want.take();
         let arm_value = std::mem::replace(&mut self.arm_value, false);
         self.lambdas += 1;
+        let outer_try = self.lam_try.take();
         let mut checked = Ok(());
         for i in 0..l.params.len() {
             let (name, ty) = (l.params[i].0.clone(), tys[i].clone());
@@ -1524,6 +1528,10 @@ impl<'a> Ck<'a> {
         if checked.is_ok() {
             checked = self.expr(&mut l.body, gives.as_ref());
         }
+        if let (Some(at), true) = (self.lam_try, checked.is_ok() && !matches!(l.body.ty, Ty::Result(_))) {
+            checked = e(at, format!("`?` returns the error from this `|...|`, so the `|...|` must itself give a result[...], and it gives {}: wrap its value in `ok(...)`", l.body.ty));
+        }
+        self.lam_try = outer_try;
         l.nlocals = self.n;
         let result = l.body.ty.clone();
         // Inside, a type parameter is known by the slot of its copied flag.
@@ -1687,8 +1695,12 @@ impl<'a> Ck<'a> {
             return e(line, format!("`?` needs a result[...], found {}", inner.ty));
         };
         // In a test, `?` on an error fails the test with that error.
+        // Inside `|...|`, `?` returns the error from the `|...|` itself,
+        // which must then give a result (checked when its body's type is known).
         if self.lambdas > 0 {
-            return e(line, "`?` cannot be used inside `|...|`: it would have to return from the function around it. Have the `|...|` give the result itself, or write a named function".into());
+            self.lam_try.get_or_insert(line);
+            x.ty = *t;
+            return Ok(());
         }
         if !matches!(self.ret, Ty::Result(_)) && !self.in_test {
             return e(line, "`?` returns the error from this function, so the function must itself return a result[...]".into());

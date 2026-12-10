@@ -1,0 +1,27 @@
+enum Tok { Num(v: int), Word(w: text) }
+fn half(n: int) -> result[int] {
+  if n % 2 == 1 { return err("odd " + str(n)) }
+  return ok(n / 2)
+}
+fn name(n: int) -> result[text] {
+  if n > 5 { return err("big " + str(n)) }
+  return ok("n" + str(n))
+}
+fn apply(f: fn(int) -> result[text], xs: list[int]) -> list[text] {
+  var out: list[text] = []
+  for x in xs {
+    match f(x) { ok(v) { push(out, v) } err(m) { push(out, "E:" + m) } }
+  }
+  return out
+}
+fn main() {
+  let pre = "<"
+  let f = |n: int| ok(pre + name(half(n)?)? + ">")
+  print(join(apply(f, [4, 3, 20, 8]), " "))
+  let g = |t: Tok| match t { Num(v) { let h = half(v)?; ok(h + 1) } Word(w) { ok(len(w)) } }
+  print(is_ok(g(Tok.Num(10))))
+  print(is_ok(g(Tok.Num(7))))
+  print(is_ok(g(Tok.Word("abc"))))
+  let texts = map(["2", "x", "8"], |s: text| ok(try_int(s)? * 2))
+  for r in texts { match r { ok(v) { print(v) } err(m) { print("bad") } } }
+}
