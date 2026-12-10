@@ -723,12 +723,18 @@ let c: Chain[int] = Chain.Link(1, Chain.Link(2, Chain.End))
   They are worked out from the values given; a variant that holds nothing
   of the type (`Lookup.Missing`, `Chain.End`) takes it from where it is
   used: a `let` or `var` with a written type, a `return`, an argument, the
-  other side of `==`, or the other fields of the variant it is put in.
+  other side of `==`, the other items of a list, the other branch of an
+  `if`, or the other fields of the variant or struct it is put in,
+  whichever side says more.
   Where nothing says, the error asks for a written type.
 - Types name it with a type for each parameter, `Lookup[int]`, and every
   type parameter must be the type of some variant's field, or part of one.
 - A variant's field may be the enum itself (`rest: Chain[T]`), as for any
   enum.
+- A function with type parameters called with a struct or an enum of
+  numbers is written once for those types; one whose types grow at each
+  call of itself (`Nest[(T, T)]` inside `Nest[T]`) is written once for all
+  types instead, and then runs a little slower.
 
 ## Functions written in place
 
@@ -986,7 +992,9 @@ continue
   whatever was printed before it kept. How deep that is differs between the
   interpreter, compiled code and a release build, so do not rely on a program
   reaching a particular depth. Interpreted in a browser the limit is 1,000
-  calls.
+  calls. A recursion that never ends and keeps nothing for after each
+  call may, in a release build, run for ever instead of faulting: the C
+  compiler makes a loop of it.
 - `x += e` is stored, and shown by `caudle show`, as `x = x + e`. Because that
   reads the left side twice, the left side may not contain a call: write
   `let i = next(c)` and then `xs[i] += 5`.

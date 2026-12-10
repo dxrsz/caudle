@@ -1701,3 +1701,23 @@ whole number up to 2^46, halves, quarters; not 0.1 or 1/3) is now kept in
 the word too. The spreadsheet bench makes 5.35 million blocks where it made
 9.93 million; its time went from 1.08 to 0.99 s of user time (C 0.39 s),
 so, as with the order book, the blocks were not most of the gap.
+
+Round twenty (hunter, aimed at the day's representation changes: enums and
+tuples of numbers, `mut` parameters by address, generic enums; about 2,350
+generated programs in five ways of running, the built one with reference
+checks). No wrong value, aliasing, leak or use after free in any of it.
+What it did find was elsewhere. Fixed: a build that never ended and took
+13 GB for a function over `Nest[(T, T)]` inside `Nest[T]` (types that
+double at each call passed the depth limit long after memory ran out; the
+limit is now on size); a variant with no fields took its type from a
+neighbour only when the neighbour came first or was wholly typed
+(`Chain.End == Chain.Link(2, Chain.End)`, `[Chain.End, Chain.Link(..)]`,
+`Pair.Two(some(Chain.End), some(Chain.Link(..)))` were refused); two
+messages. Not fixed: a list of number structs read through a generic
+function or handed to a function value makes a block per item, more than
+before the change (308 against 108 in its example; `map`/`filter` about
+twice as many), so "a built program makes fewer blocks" is not true there;
+a release build of a recursion that never ends loops for ever where the
+interpreter faults (the C compiler makes a loop of it; the spec now says
+so); a type parameter is not worked out through a generic call from a
+written type; `struct S { me: S }` is accepted.

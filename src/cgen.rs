@@ -453,17 +453,18 @@ fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty, given: Given) -> Opti
         }
         // (A function that calls itself with ever larger types has no end
         // of them: past a number, the one function for all types serves.)
-        // (Likewise types nested ever deeper: each is larger than the last.)
-        fn depth(t: &Ty) -> usize {
+        // (Likewise types that grow at each call: each is larger than
+        // the last, some twice as large.)
+        fn size(t: &Ty) -> usize {
             match t {
-                Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => 1 + depth(t),
-                Ty::Map(k, v) => 1 + depth(k).max(depth(v)),
-                Ty::Tuple(ts) | Ty::Of(_, ts) => 1 + ts.iter().map(depth).max().unwrap_or(0),
-                Ty::Fn(ps, r) => 1 + ps.iter().map(depth).max().unwrap_or(0).max(depth(r)),
-                _ => 0,
+                Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => 1 + size(t),
+                Ty::Map(k, v) => 1 + size(k) + size(v),
+                Ty::Tuple(ts) | Ty::Of(_, ts) => 1 + ts.iter().map(size).sum::<usize>(),
+                Ty::Fn(ps, r) => 1 + ps.iter().map(size).sum::<usize>() + size(r),
+                _ => 1,
             }
         }
-        if insts.defs.len() >= 4000 || chosen.iter().any(|t| depth(t) > 24) {
+        if insts.defs.len() >= 4000 || chosen.iter().any(|t| size(t) > 48) {
             UNTYPED.with(|u| u.set(true));
             return None;
         }

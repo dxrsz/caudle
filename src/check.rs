@@ -528,6 +528,35 @@ fn retag(e: &mut Expr, at: &[usize]) {
 
 /// Whether an expression has no type of its own and takes one from where
 /// it is used: an empty `[]` or `{}`, `none`, `err(...)`.
+/// The name of the first type parameter a type mentions that is not chosen yet.
+fn open_var(t: &Ty, chosen: &[Option<Ty>]) -> Option<String> {
+    match t {
+        Ty::Var(n, i) => chosen.get(*i).map_or(true, |c| c.is_none()).then(|| n.clone()),
+        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => open_var(t, chosen),
+        Ty::Map(k, v) => open_var(k, chosen).or_else(|| open_var(v, chosen)),
+        Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().find_map(|t| open_var(t, chosen)),
+        Ty::Fn(ps, r) => ps.iter().find_map(|t| open_var(t, chosen)).or_else(|| open_var(r, chosen)),
+        _ => None,
+    }
+}
+
+/// How little an expression says of its own type: 0 for one that says it
+/// all, 2 for one that says nothing (`none`, `[]`, a variant with no
+/// fields), 1 for one with something in it that does (`some(Chain.Link(1,
+/// Chain.End))`). Where two things must be of one type, the one that says
+/// more is looked at first.
+fn vague(a: &Expr) -> u8 {
+    if !untyped(a) {
+        return 0;
+    }
+    let parts: Vec<&Expr> = match &a.kind {
+        EK::Variant(_, _, args, _) | EK::Call(_, args, _) | EK::ListLit(args) | EK::Tuple(args) => args.iter().collect(),
+        EK::StructLit(_, fields) => fields.iter().map(|f| &f.1).collect(),
+        _ => Vec::new(),
+    };
+    if parts.iter().any(|p| vague(p) < 2) { 1 } else { 2 }
+}
+
 fn untyped(a: &Expr) -> bool {
     match &a.kind {
         // (Or a list of such things, or a tuple with one among its parts.)
@@ -539,7 +568,7 @@ fn untyped(a: &Expr) -> bool {
         // (A struct or a variant written out with one in a field may have
         // a type parameter that only that field would say.)
         EK::StructLit(_, fields) => fields.iter().any(|f| untyped(&f.1)),
-        EK::Variant(_, _, args, _) => args.iter().any(untyped),
+        EK::Variant(_, _, args, _) => args.is_empty() || args.iter().any(untyped),
         // (`ok([])` and `some(none)` say no more than what they hold.)
         EK::Call(n, args, _) if matches!(n.as_str(), "ok" | "some" | "@ok" | "@some") && args.len() == 1 => untyped(&args[0]),
         EK::Call(n, _, _) => matches!(n.as_str(), "err" | "@err") || LATE.with(|l| l.borrow().contains(n.trim_start_matches("::"))),
@@ -1726,7 +1755,7 @@ impl<'a> Ck<'a> {
             return Ok(self.n - 1);
         }
         if self.scopes[0].iter().any(|v| v.0 == name) && self.scopes.len() > 1 {
-            return e(line, format!("`{name}` is already a parameter of this function; choose another name"));
+            return e(line, format!("`{name}` is already a parameter of this function (or, in a function written in place, a variable from around it); choose another name"));
         }
         if self.scopes.iter().flatten().any(|v| v.0 == name) {
             return e(line, format!("`{name}` is already defined in this scope or an enclosing one; choose another name"));
@@ -2598,7 +2627,7 @@ impl<'a> Ck<'a> {
             // parameters the other side settles.)
             let made = |a: &Expr| matches!(&a.kind, EK::StructLit(..)) || matches!(&a.kind, EK::Variant(en, ..) if en != "option" && en != "result");
             let empty = |a: &Expr| was(a) || untyped(a) || made(a);
-            if (empty(l) && !empty(r)) || (untyped(l) && !untyped(r)) {
+            if (empty(l) && !empty(r)) || (untyped(l) && !untyped(r)) || vague(l) > vague(r) {
                 self.expr(r, None)?;
                 let t = r.ty.clone();
                 self.expr(l, Some(&t))?;
@@ -3007,9 +3036,10 @@ impl<'a> Ck<'a> {
                 // or a struct holding one, waits for the other fields.)
                 let waits = |a: &Expr| untyped(a) || matches!(&a.kind, EK::StructLit(..)) || matches!(&a.kind, EK::Variant(n, _, xs, _) if n != "option" && n != "result" && xs.is_empty());
                 let mut done = vec![false; given.len()];
-                for (round, i) in (0..given.len()).map(|i| (0, i)).chain((0..given.len()).map(|i| (1, i))) {
+                let count_given = given.len();
+                for (round, i) in (0..3u8).flat_map(|r| (0..count_given).map(move |i| (r, i))) {
                     let (fname, pos) = (given[i].0.clone(), given[i].2);
-                    if done[i] || (round == 0 && has_var_of(&fields[pos].1, &chosen) && waits(&given[i].1)) {
+                    if done[i] || (has_var_of(&fields[pos].1, &chosen) && (round == 0 && waits(&given[i].1) || vague(&given[i].1) > round)) {
                         continue;
                     }
                     done[i] = true;
@@ -3017,6 +3047,11 @@ impl<'a> Ck<'a> {
                     if !has_var_of(&fields[pos].1, &chosen) {
                         self.want(&mut given[i].1, &ft, &format!("field `{fname}`"))?;
                         continue;
+                    }
+                    if vague(&given[i].1) == 2 {
+                        let short = crate::syntax::leaf(name);
+                        let t = open_var(&fields[pos].1, &chosen).unwrap_or_default();
+                        return e(given[i].1.line, format!("nothing here says what `{t}` is for this `{short}`: field `{fname}` is the one that would, and its value does not. Say the type where the value goes, like `let x: {short}[{}] = {short} {{ ... }}`", vec!["int"; count].join(", ")));
                     }
                     self.expr(&mut given[i].1, None)?;
                     if !fit(&fields[pos].1, &given[i].1.ty, &mut chosen) {
@@ -3042,7 +3077,8 @@ impl<'a> Ck<'a> {
                 let bare = |it: &Expr| untyped(it);
                 let mut done = usize::MAX;
                 if elem.is_none() && items.first().map_or(false, |it| bare(it)) {
-                    if let Some(k) = items.iter().position(|it| !bare(it)) {
+                    let least = items.iter().map(vague).min().unwrap_or(0);
+                    if let Some(k) = items.iter().position(|it| !bare(it)).or_else(|| items.iter().position(|it| vague(it) == least).filter(|k| *k > 0)) {
                         self.expr(&mut items[k], None)?;
                         elem = Some(items[k].ty.clone());
                         done = k;
@@ -3134,9 +3170,9 @@ impl<'a> Ck<'a> {
                 // a variant with no fields, waits for the others.)
                 let waits = |a: &Expr| untyped(a) || matches!(&a.kind, EK::Variant(n, _, xs, _) if n != "option" && n != "result" && xs.is_empty());
                 let mut done = vec![false; args.len()];
-                for round in 0..2 {
+                for round in 0..3u8 {
                     for (k, (a, f)) in args.iter_mut().zip(fields).enumerate() {
-                        if done[k] || (round == 0 && has_var_of(&f.1, &chosen) && waits(a)) {
+                        if done[k] || (has_var_of(&f.1, &chosen) && (round == 0 && waits(a) || vague(a) > round)) {
                             continue;
                         }
                         done[k] = true;
@@ -3166,7 +3202,7 @@ impl<'a> Ck<'a> {
                 self.want(c, &Ty::Bool, "an `if` condition")?;
                 // (A first branch that is `none`, `[]` or `err(...)` takes
                 // its type from the second.)
-                if want.is_none() && untyped(a) && !untyped(b) && !diverges(b) {
+                if want.is_none() && untyped(a) && (!untyped(b) || vague(a) > vague(b)) && !diverges(b) {
                     self.expr(b, None)?;
                     let t = b.ty.clone();
                     self.want(a, &t, "the first branch")?;
