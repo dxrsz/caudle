@@ -331,3 +331,38 @@ fn percentile(xs: list[float], p: float) -> float {
 fn median(xs: list[float]) -> float {
   return percentile(xs, 50.0)
 }
+
+// Whether the option holds a value.
+fn is_some[T](o: option[T]) -> bool {
+  match o {
+    some(_) { return true }
+    none { return false }
+  }
+}
+
+// Whether the option holds nothing.
+fn is_none[T](o: option[T]) -> bool {
+  return !is_some(o)
+}
+
+// The option's value, or `default` if it holds nothing.
+fn value_or[T](o: option[T], default: T) -> T {
+  match o {
+    some(v) { return v }
+    none { return default }
+  }
+}
+
+// The first item `f` is true for, or `none`.
+fn find_first[T](xs: list[T], f: fn(T) -> bool) -> option[T] {
+  for x in xs {
+    if f(x) { return some(x) }
+  }
+  return none
+}
+
+// The value for `key`, or `none` if the map does not have it.
+fn lookup[V](m: map[text, V], key: text) -> option[V] {
+  if has(m, key) { return some(m[key]) }
+  return none
+}

@@ -174,9 +174,9 @@ test choice_picks_members_and_refuses_empty {
     seen[c] = get(seen, c, 0) + 1
   }
   expect len(seen) == 3
-  let none: list[int] = []
-  expect !is_ok(choice(r, none))
-  match choice(r, none) {
+  let nothing: list[int] = []
+  expect !is_ok(choice(r, nothing))
+  match choice(r, nothing) {
     ok(v) { expect false }
     err(m) { expect m == "choice: the list is empty, so there is nothing to choose" }
   }
@@ -202,8 +202,8 @@ test weighted_choice_follows_weights {
   expect !is_ok(weighted_choice(r, xs, [1.0, 0.0 / 0.0, 1.0]))
   expect !is_ok(weighted_choice(r, xs, [1.0, 1.0 / 0.0, 1.0]))
   let empty: list[int] = []
-  let none: list[float] = []
-  expect !is_ok(weighted_choice(r, empty, none))
+  let nothing: list[float] = []
+  expect !is_ok(weighted_choice(r, empty, nothing))
   expect weighted_choice(r, [7], [0.5])? == 7
 }
 

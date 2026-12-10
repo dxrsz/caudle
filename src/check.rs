@@ -560,7 +560,7 @@ pub fn converts(t: &Ty) -> bool {
 pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
     match t {
         // (A function value is a block: it may hold values of its own.)
-        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) | Ty::Fn(..) => true,
+        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) | Ty::Opt(_) | Ty::Fn(..) => true,
         Ty::Struct(n) => !handle(n),
         // Not known until the function runs; see `EK::Flag`.
         Ty::Var(..) => false,
@@ -572,7 +572,7 @@ pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
 fn mentions(t: &Ty, i: usize) -> bool {
     match t {
         Ty::Var(_, v) => *v == i,
-        Ty::List(t) | Ty::Result(t) | Ty::Mut(t) => mentions(t, i),
+        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => mentions(t, i),
         Ty::Map(k, v) => mentions(k, i) || mentions(v, i),
         Ty::Tuple(ts) => ts.iter().any(|t| mentions(t, i)),
         Ty::Fn(ps, r) => ps.iter().any(|t| mentions(t, i)) || mentions(r, i),
@@ -584,7 +584,7 @@ fn mentions(t: &Ty, i: usize) -> bool {
 pub fn has_var(t: &Ty) -> bool {
     match t {
         Ty::Var(..) => true,
-        Ty::List(t) | Ty::Result(t) | Ty::Mut(t) => has_var(t),
+        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => has_var(t),
         Ty::Map(k, v) => has_var(k) || has_var(v),
         Ty::Tuple(ts) => ts.iter().any(has_var),
         Ty::Fn(ps, r) => ps.iter().any(has_var) || has_var(r),
@@ -596,7 +596,7 @@ pub fn has_var(t: &Ty) -> bool {
 fn has_var_of(t: &Ty, chosen: &[Option<Ty>]) -> bool {
     match t {
         Ty::Var(_, i) => chosen.get(*i).map_or(false, |c| c.is_none()),
-        Ty::List(t) | Ty::Result(t) | Ty::Mut(t) => has_var_of(t, chosen),
+        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => has_var_of(t, chosen),
         Ty::Map(k, v) => has_var_of(k, chosen) || has_var_of(v, chosen),
         Ty::Tuple(ts) => ts.iter().any(|t| has_var_of(t, chosen)),
         Ty::Fn(ps, r) => ps.iter().any(|t| has_var_of(t, chosen)) || has_var_of(r, chosen),
@@ -610,6 +610,7 @@ fn subst(t: &Ty, chosen: &[Option<Ty>]) -> Ty {
         Ty::Var(_, i) => chosen[*i].clone().unwrap_or_else(|| t.clone()),
         Ty::List(t) => Ty::List(Box::new(subst(t, chosen))),
         Ty::Result(t) => Ty::Result(Box::new(subst(t, chosen))),
+        Ty::Opt(t) => Ty::Opt(Box::new(subst(t, chosen))),
         Ty::Mut(t) => Ty::Mut(Box::new(subst(t, chosen))),
         Ty::Map(k, v) => Ty::Map(Box::new(subst(k, chosen)), Box::new(subst(v, chosen))),
         Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| subst(t, chosen)).collect()),
@@ -629,7 +630,7 @@ fn fit(param: &Ty, arg: &Ty, chosen: &mut Vec<Option<Ty>>) -> bool {
                 true
             }
         },
-        (Ty::List(p), Ty::List(a)) | (Ty::Result(p), Ty::Result(a)) | (Ty::Mut(p), Ty::Mut(a)) => fit(p, a, chosen),
+        (Ty::List(p), Ty::List(a)) | (Ty::Result(p), Ty::Result(a)) | (Ty::Opt(p), Ty::Opt(a)) | (Ty::Mut(p), Ty::Mut(a)) => fit(p, a, chosen),
         (Ty::Map(pk, pv), Ty::Map(ak, av)) => fit(pk, ak, chosen) && fit(pv, av, chosen),
         (Ty::Tuple(ps), Ty::Tuple(az)) => ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)),
         (Ty::Fn(ps, pr), Ty::Fn(az, ar)) => ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)) && fit(pr, ar, chosen),
@@ -1189,7 +1190,8 @@ impl<'a> Ck<'a> {
                 }
                 self.ty(v, line)
             }
-            Ty::Result(t) => self.ty(t, line),
+            Ty::Opt(t) if **t == Ty::Unit => e(line, "an option holds a value; for yes or no, use bool".into()),
+            Ty::Result(t) | Ty::Opt(t) => self.ty(t, line),
             Ty::Fn(ps, r) => {
                 ps.iter().try_for_each(|t| self.ty(if let Ty::Mut(inner) = t { inner } else { t }, line))?;
                 self.ty(r, line)
@@ -1216,6 +1218,9 @@ impl<'a> Ck<'a> {
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, line: u32) -> R<usize> {
         if leaf(name).as_bytes()[0].is_ascii_uppercase() {
             return e(line, format!("variable names start with a lowercase letter: `{name}`"));
+        }
+        if name == "none" {
+            return e(line, "`none` is the option that holds nothing, so it cannot name a variable".into());
         }
         // `_` holds a value nobody will read: it can be written any number of
         // times and cannot be used.
@@ -1461,7 +1466,7 @@ impl<'a> Ck<'a> {
             // (A float inside something else is compared exactly, bit for
             // bit. Two floats on their own compare as numbers.)
             Ty::Fn(..) | Ty::Mut(_) => Some("a function"),
-            Ty::List(t) | Ty::Result(t) => self.incomparable(t, seen),
+            Ty::List(t) | Ty::Result(t) | Ty::Opt(t) => self.incomparable(t, seen),
             Ty::Map(_, v) => self.incomparable(v, seen),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.incomparable(t, seen)),
             Ty::Struct(n) => {
@@ -1681,8 +1686,22 @@ impl<'a> Ck<'a> {
                         ];
                         &of_result
                     }
+                    // An option matches like `enum { Some(value: T), None }`.
+                    Ty::Opt(t) => {
+                        of_result = vec![("Some".to_string(), vec![("value".to_string(), (**t).clone())]), ("None".to_string(), Vec::new())];
+                        &of_result
+                    }
                     t => return e(line, format!("`match` needs an enum value, found {t}")),
                 };
+                if matches!(subject.ty, Ty::Opt(_)) {
+                    for arm in arms.iter_mut() {
+                        if arm.variant == "some" {
+                            arm.variant = "Some".into();
+                        } else if arm.variant == "none" {
+                            arm.variant = "None".into();
+                        }
+                    }
+                }
                 // A result is made with `ok(...)` and `err(...)`, so its arms
                 // may be written that way too. They are stored capitalised.
                 if matches!(subject.ty, Ty::Result(_)) {
@@ -1936,7 +1955,7 @@ impl<'a> Ck<'a> {
         if let EK::Bin(op, l, r) = &mut x.kind {
             let op = *op;
             // An empty `[]` or `{}` on one side takes its type from the other.
-            let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty()) || matches!(&a.kind, EK::Call(n, _, _) if n == "err" || n == "@err");
+            let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty()) || matches!(&a.kind, EK::Call(n, _, _) if matches!(n.as_str(), "err" | "@err" | "some" | "@some")) || matches!(&a.kind, EK::Local(n, _) if n == "none") || matches!(&a.kind, EK::Variant(en, v, _, _) if en == "option" && v == "None");
             if empty(l) && !empty(r) {
                 self.expr(r, None)?;
                 let t = r.ty.clone();
@@ -2084,6 +2103,52 @@ impl<'a> Ck<'a> {
             x.ty = v.ty.clone();
             x.kind = EK::Call(format!("@{p}"), vec![*v], Callee::Rt(rt_id(p)));
             return Ok(());
+        }
+        // `some(v)` builds an option.
+        if let EK::Call(n, args, _) = &mut x.kind {
+            let bare = n.trim_start_matches('@').to_string();
+            if bare == "some" && (n.starts_with('@') || !self.env.fns.contains_key(&bare)) {
+                if args.len() != 1 {
+                    return e(line, "`some` takes one value; an option with nothing in it is `none`".into());
+                }
+                let inner = match want {
+                    Some(Ty::Opt(t)) => Some((**t).clone()),
+                    _ => None,
+                };
+                self.expr(&mut args[0], inner.as_ref())?;
+                let t = inner.unwrap_or_else(|| args[0].ty.clone());
+                if args[0].ty != t || t == Ty::Unit {
+                    return e(line, format!("this `some` must hold {t}, found {}", args[0].ty));
+                }
+                let EK::Call(_, args, _) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                x.kind = EK::Variant("option".into(), "Some".into(), args, 0);
+                x.ty = Ty::Opt(Box::new(t));
+                return Ok(());
+            }
+        }
+        // `none` is the option with nothing in it; which option comes from
+        // where it is used.
+        if matches!(&x.kind, EK::Local(n, _) if n == "none") && self.lookup("none").is_none() {
+            let Some(Ty::Opt(t)) = want else {
+                return e(line, "cannot tell which option type this `none` is; use it where one is expected (a `return`, an argument, beside `==`), or write `let x: option[int] = none`".into());
+            };
+            x.kind = EK::Variant("option".into(), "None".into(), Vec::new(), 1);
+            x.ty = Ty::Opt(t.clone());
+            return Ok(());
+        }
+        if let EK::Variant(en, v, args, _) = &mut x.kind {
+            if en == "option" {
+                let ty = match (v.as_str(), want) {
+                    ("None", Some(Ty::Opt(t))) => (**t).clone(),
+                    ("None", _) => return e(line, "cannot tell which option type this `none` is".into()),
+                    _ => {
+                        self.expr(&mut args[0], None)?;
+                        args[0].ty.clone()
+                    }
+                };
+                x.ty = Ty::Opt(Box::new(ty));
+                return Ok(());
+            }
         }
         // `ok(v)` and `err(message)` build a result; which result an `err`
         // is comes from where it is used.

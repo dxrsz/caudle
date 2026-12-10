@@ -22,6 +22,8 @@ pub enum Ty {
     Tuple(Vec<Ty>),
     /// `result[T]`: a T, or an error message.
     Result(Box<Ty>),
+    /// A value or nothing: `option[T]`.
+    Opt(Box<Ty>),
     /// `fn(A, B) -> R`: a function, by name. Its value is the definition's id.
     Fn(Vec<Ty>, Box<Ty>),
     /// `mut T`, in the parameters of a function type only: a parameter the
@@ -49,6 +51,7 @@ impl std::fmt::Display for Ty {
             Ty::Big => write!(f, "big"),
             Ty::Result(t) if **t == Ty::Unit => write!(f, "result"),
             Ty::Result(t) => write!(f, "result[{t}]"),
+            Ty::Opt(t) => write!(f, "option[{t}]"),
             Ty::Mut(t) => write!(f, "mut {t}"),
             Ty::Var(n, _) => write!(f, "{n}"),
             Ty::Fn(ps, r) => {
@@ -779,6 +782,12 @@ impl Parser {
                         let t = self.ty()?;
                         self.expect("]")?;
                         Ty::Result(Box::new(t))
+                    }
+                    "option" if self.is_sym("[") => {
+                        self.p += 1;
+                        let t = self.ty()?;
+                        self.expect("]")?;
+                        Ty::Opt(Box::new(t))
                     }
                     // (Success or an error, with no value.)
                     "result" => Ty::Result(Box::new(Ty::Unit)),

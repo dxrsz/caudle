@@ -1,0 +1,94 @@
+struct User { name: text, age: option[int], tags: list[text] }
+enum Node { Leaf(v: int), Pair(left: option[Node2], right: option[Node2]) }
+struct Node2 { label: text, next: option[text] }
+
+fn find_user(users: list[User], name: text) -> option[User] {
+  for u in users {
+    if u.name == name { return some(u) }
+  }
+  return none
+}
+
+fn age_text(u: User) -> text {
+  return match u.age {
+    some(a) { str(a) }
+    none { "unknown" }
+  }
+}
+
+fn oldest(users: list[User]) -> option[text] {
+  var best: option[User] = none
+  for u in users {
+    let a = value_or(u.age, -1)
+    let b = match best { some(x) { value_or(x.age, -1) } none { -2 } }
+    if a > b { best = some(u) }
+  }
+  match best {
+    some(u) { return some(u.name) }
+    none { return none }
+  }
+}
+
+fn bump(mut u: User) {
+  match mut u.age {
+    some(a) { a += 1 }
+    none { }
+  }
+}
+
+fn parse_port(t: text) -> option[int] {
+  let n = match try_int(t) { ok(v) { v } err(_) { return none } }
+  if n < 1 || n > 65535 { return none }
+  return some(n)
+}
+
+test options {
+  expect parse_port("80") == some(80)
+  expect parse_port("x") == none
+  expect none == parse_port("0")
+  expect is_none(find_first([1, 2, 3], |x| x > 5))
+  expect find_first([1, 2, 3], |x| x > 1) == some(2)
+  let m = {"a": [1], "b": [2, 3]}
+  expect lookup(m, "b") == some([2, 3])
+  expect is_none(lookup(m, "z"))
+  expect value_or(lookup({"k": "v"}, "q"), "dflt") == "dflt"
+}
+
+fn main() {
+  var users = [
+    User { name: "ann", age: some(31), tags: ["a"] },
+    User { name: "bob", age: none, tags: [] },
+    User { name: "cy", age: some(44), tags: ["x", "y"] },
+  ]
+  for u in users { print(u.name + ": " + age_text(u)) }
+  match find_user(users, "cy") {
+    some(u) { print(len(u.tags)) }
+    none { print("no cy") }
+  }
+  print(is_some(find_user(users, "dee")))
+  print(value_or(oldest(users), "nobody"))
+  let empty: list[User] = []
+  print(value_or(oldest(empty), "nobody"))
+  bump(users[0])
+  bump(users[1])
+  print(age_text(users[0]) + " " + age_text(users[1]))
+  let ports = map(["22", "http", "99999", "8080"], |t| parse_port(t))
+  print(join(map(ports, |p| match p { some(n) { str(n) } none { "-" } }), " "))
+  let nested: option[option[int]] = some(none)
+  print(nested == some(none))
+  let n2 = Node2 { label: "l", next: some("r") }
+  let tree = Node.Pair(some(n2), none)
+  match tree {
+    Leaf(v) { print(v) }
+    Pair(l, r) { print(is_some(l) && is_none(r)) }
+  }
+  var slots: list[option[text]] = [none, some("b"), none]
+  slots[0] = some("a")
+  print(count(slots, |s| is_some(s)))
+  var total = 0
+  for i in 0..300000 {
+    let p = if i % 3 == 0 { some(i) } else { none }
+    total += value_or(p, 1)
+  }
+  print(total)
+}

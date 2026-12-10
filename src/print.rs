@@ -162,6 +162,7 @@ impl<'a> Pr<'a> {
             Ty::Struct(n) => (self.namer)(n),
             Ty::Result(t) if **t == Ty::Unit => "result".to_string(),
             Ty::Result(t) => format!("result[{}]", self.ty(t)),
+            Ty::Opt(t) => format!("option[{}]", self.ty(t)),
             Ty::Mut(t) => format!("mut {}", self.ty(t)),
             Ty::Var(n, _) => n.clone(),
             Ty::Fn(ps, r) => {
@@ -335,6 +336,14 @@ impl<'a> Pr<'a> {
                     .collect();
                 let head = if params.is_empty() { "||".to_string() } else { format!("|{}|", params.join(", ")) };
                 Self::wrap(format!("{head} {}", self.expr(&l.body, 0)), 1, min)
+            }
+            // An option is `some(v)` or `none`.
+            EK::Variant(en, v, args, _) if en == "option" => {
+                if v == "None" {
+                    return "none".to_string();
+                }
+                let mark = if !self.py && (!self.sugar || (self.user)("some")) { "@" } else { "" };
+                format!("{mark}some({})", self.expr(&args[0], 1))
             }
             // A result is built with `ok(v)` or `err(message)`.
             EK::Variant(en, v, args, _) if en == "result" => {

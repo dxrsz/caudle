@@ -329,6 +329,7 @@ fn main() {
 | `map[K, V]` | K is `int` or `text`. Remembers the order keys were first added. |
 | `(A, B)` | A tuple of two or more values, possibly of different types. |
 | `result[T]` | Either a `T` or an error message (see "Results"). |
+| `option[T]` | Either a `T` or nothing (see "Options"). |
 | `fn(A, B) -> R` | A function (see "Functions as values"). |
 | `Name` | A struct, or an enum: one of several variants (see "Enums"). |
 
@@ -533,6 +534,41 @@ when the definition is stored.
   accepted capitalised, which is how `caudle show` prints them).
   `is_ok(r)` tests without unpacking. An arm binds each field to one name; if
   the value is a tuple, take it apart inside the arm: `Ok(p) { let (a, b) = p }`.
+
+## Options
+
+`option[T]` holds either a value of type `T` or nothing. Use it where there
+may be no answer and no reason needs giving (where one does, use a result).
+
+```
+struct User { name: text, age: option[int] }
+
+fn find_user(users: list[User], name: text) -> option[User] {
+  for u in users {
+    if u.name == name { return some(u) }
+  }
+  return none
+}
+
+let label = match u.age {
+  some(a) { str(a) }
+  none { "unknown" }
+}
+let age = value_or(u.age, 0)
+```
+
+- `some(v)` holds `v`; `none` holds nothing. Which option a `none` is comes
+  from where it is used: a `return`, an argument, a field, the other side of
+  `==`, or a written type (`var best: option[User] = none`).
+- `match` on an option has the arms `some(value)` and `none` (printed
+  capitalised by `caudle show`). `match mut` changes the value where it is.
+- Options compare with `==` when what they hold does: `port == some(80)`,
+  `found == none`.
+- From the library: `is_some(o)`, `is_none(o)`, `value_or(o, default)`,
+  `find_first(xs, f)` (the first item `f` is true for) and
+  `lookup(m, key)` for a `map[text, V]`.
+- `?` is for results, not options. To leave on `none`:
+  `let u = match find_user(users, n) { some(u) { u } none { return err("no user " + n) } }`.
 
 ## Functions as values
 

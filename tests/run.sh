@@ -125,6 +125,10 @@ load matchlit
 { cat tests/matchlit.out; echo "exit 0"; } > "$W/want"
 check matchlit /dev/null "$W/want" "match on numbers and text"
 
+load option
+{ cat tests/option.out; echo "exit 0"; } > "$W/want"
+check option /dev/null "$W/want" "option[T]: some, none, match, ==, in structs and lists"
+
 load leave
 { cat tests/leave.out; echo "exit 0"; } > "$W/want"
 check leave /dev/null "$W/want" "return and fault as arms and branches of a value"
