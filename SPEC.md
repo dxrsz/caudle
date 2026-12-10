@@ -959,6 +959,7 @@ Text (positions count bytes, from 0):
 | `substr(t, from, to)` | Bytes `from` up to but not including `to`. Fault unless `0 <= from <= to <= len(t)`. |
 | `ord(t, i)` | The byte at position `i` as an int. Fault if out of range. |
 | `chr(n)` | A one-byte text, `n` from 0 to 255. |
+| `from_bytes(xs)`, `bytes(t)` | The text with the bytes in a `list[int]` (each 0 to 255, or a fault), and the bytes of a text. To build binary output, push ints onto a list and convert once: far cheaper than joining one-byte texts. |
 | `find(t, part)`, `find(t, part, from)` | Position of the first occurrence of `part`, or `-1`; with `from`, the first at or after that byte, so a loop can walk every occurrence. |
 | `split(t, sep)` | The pieces of `t` between occurrences of `sep`. `split("a,,b", ",")` is `["a", "", "b"]`; `split("", ",")` is `[""]`. `sep` must not be empty. |
 | `fields(t)` | The pieces of `t` separated by runs of spaces, tabs and line ends (`\r`, `\n`), with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
@@ -1030,6 +1031,7 @@ Maps:
 | `m[k]` | The value for `k`. Fault if absent. |
 | `m[k] = v` | Adds or replaces. |
 | `remove(m, k)` | Removes the key if present. |
+| `add_to(m, k, n)` | Adds `n` to the int under `k`, which counts as 0 if absent: `add_to(counts, word, 1)`. One lookup, where `m[k] = get(m, k, 0) + n` makes two. |
 | `keys(m)` | A new `list[K]` of the keys, in the order they were added. A key that is removed and added again goes to the end. |
 
 `m[k] += 1` needs the key to exist (a missing key is a fault when it runs,

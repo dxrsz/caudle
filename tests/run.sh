@@ -163,6 +163,9 @@ CAUDLE_RC_CHECK=1 check lamtry /dev/null "$W/want" "? inside a function written 
 load alias
 { cat tests/alias.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check alias /dev/null "$W/want" "arguments lent from a variable stay as they were"
+load lib3
+{ cat tests/lib3.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check lib3 /dev/null "$W/want" "add_to, from_bytes and bytes"
 load consts
 { cat tests/consts.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check consts /dev/null "$W/want" "constants, and match on them"

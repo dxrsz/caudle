@@ -42,6 +42,9 @@ pub const RT: &[(&str, usize)] = &[
     ("map_has", 2),
     ("map_get_or", 3),
     ("map_remove", 2),
+    ("add_to", 3),
+    ("from_bytes", 1),
+    ("bytes", 1),
     ("map_keys", 1),
     ("map_len", 1),
     ("sort_ints", 1),
@@ -499,7 +502,7 @@ fn hold(x: &mut Expr) {
 
 /// The built-ins that change their first argument where it is.
 pub const MUTATORS: &[&str] =
-    &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_floats", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop"];
+    &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_floats", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop", "add_to"];
 
 /// An expression without the checker's "hold this" mark, if it has one.
 pub fn unheld(x: &Expr) -> &Expr {
@@ -3114,6 +3117,9 @@ impl<'a> Ck<'a> {
             ("substr", [Text, Int, Int]) => ("substr", Text),
             ("ord", [Text, Int]) => ("ord", Int),
             ("chr", [Int]) => ("chr", Text),
+            ("from_bytes", [List(t)]) if **t == Int => ("from_bytes", Text),
+            ("bytes", [Text]) => ("bytes", List(Box::new(Int))),
+            ("add_to", [Map(k, v), k2, Int]) if **k == *k2 && **v == Int => ("add_to", Unit),
             ("parse_int", [Text]) => ("parse_int", Int),
             ("input", []) => ("input", List(Box::new(Text))),
             ("fault", [Text]) => ("fault", Unit),

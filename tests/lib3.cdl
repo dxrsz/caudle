@@ -1,0 +1,17 @@
+fn main() {
+  var m: map[text, int] = {}
+  var c: map[int, int] = {}
+  let before = m
+  for w in ["a", "b", "a", "c", "a"] {
+    add_to(m, w, 1)
+    add_to(c, len(w) * 7, 2)
+  }
+  add_to(m, "b", -5)
+  print(str(m["a"]) + " " + str(m["b"]) + " " + str(m["c"]) + " " + str(c[7]) + " " + str(len(before)))
+  let t = from_bytes([104, 105, 0, 255])
+  print(len(t))
+  print(sum(bytes("hi" + chr(200))))
+  print(from_bytes(bytes("round trip")) == "round trip")
+  let e: list[int] = []
+  print(from_bytes(e) == "")
+}

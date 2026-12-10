@@ -770,6 +770,28 @@ API int64_t tr_chr(int64_t c) {
   return tr_text_new((int64_t)&b, 1);
 }
 
+/* The text with these bytes, and the bytes of a text. */
+API int64_t tr_from_bytes(int64_t lw) {
+  tr_list *l = (tr_list *)lw;
+  char *buf = tr_mem_bytes((size_t)l->len + 1);
+  for (int64_t i = 0; i < l->len; i++) {
+    if (l->d[i] < 0 || l->d[i] > 255) tr_die("from_bytes needs values from 0 to 255");
+    buf[i] = (char)l->d[i];
+  }
+  int64_t t = tr_text_new((int64_t)buf, l->len);
+  tr_free_block(buf);
+  return t;
+}
+
+API int64_t tr_bytes(int64_t tw) {
+  tr_text *t = (tr_text *)tw;
+  int64_t l = tr_list_new(t->len);
+  tr_list *o = (tr_list *)l;
+  for (int64_t i = 0; i < t->len; i++) o->d[i] = (unsigned char)t->d[i];
+  o->len = t->len;
+  return l;
+}
+
 API int64_t tr_int_to_text(int64_t n) {
   char buf[32], *p = buf + sizeof buf;
   uint64_t m = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
@@ -1323,6 +1345,16 @@ HOT int64_t tr_list_slot(int64_t lw, int64_t i) {
   TR_USE(lw);
   if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
   return (int64_t)&l->d[i];
+}
+
+/* Adds to the number under a key, which starts at 0: one search. */
+API int64_t tr_add_to(int64_t mw, int64_t k, int64_t n) {
+  tr_map *m = (tr_map *)mw;
+  TR_USE(mw);
+  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  if (at >= 0) m->e[at].val = (int64_t)((uint64_t)m->e[at].val + (uint64_t)n);
+  else tr_map_set(mw, k, n);
+  return 0;
 }
 
 API int64_t tr_map_slot(int64_t mw, int64_t k) {
