@@ -1510,3 +1510,11 @@ wanted there. The same in the interpreter, both kinds of build and the
 read-backs; `add-field`, `rm-field` and `mv` work on them unchanged. Not
 yet: enums with type parameters, and holding an all-number one
 (`Pair[int, int]`) without a block.
+
+Comments in the middle of things are kept. A comment among a call's
+arguments or a list's items over several lines, after an operator that
+continues a line, before `else`, between a `match`'s arms, or among a
+struct's fields, an enum's variants or a function's parameters was
+dropped without a word (rounds twelve and thirteen each noted some of
+these). It is now moved above the statement, or joins the comment above
+the definition, and reads back the same from there.

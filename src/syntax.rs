@@ -420,8 +420,15 @@ thread_local! {
     static RADIX: std::cell::RefCell<std::collections::HashMap<usize, u8>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+thread_local! {
+    /// For the text last given to `lex`: the comments inside brackets, and
+    /// the line of each.
+    static INNER: std::cell::RefCell<Vec<(u32, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
     RADIX.with(|r| r.borrow_mut().clear());
+    INNER.with(|c| c.borrow_mut().clear());
     let b = src.as_bytes();
     let (mut i, mut line, mut depth) = (0usize, 1u32, 0i32);
     let mut out = Vec::new();
@@ -457,6 +464,10 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             }
             if depth == 0 {
                 out.push((Tok::Comment(src[s..i].trim().to_string()), line));
+            } else {
+                // (Inside brackets a line does not end; the parser puts
+                // the comment above the statement it is in.)
+                INNER.with(|c| c.borrow_mut().push((line, src[s..i].trim().to_string())));
             }
         } else if c == b'0' && matches!(b.get(i + 1), Some(b'x' | b'b')) {
             // 0xFF and 0b1010: all 64 bits, so 0xFFFFFFFFFFFFFFFF is -1.
@@ -714,6 +725,11 @@ fn rust_block(src: &str, open: usize) -> Option<(usize, u32)> {
 }
 
 struct Parser {
+    /// Comments passed over where no line ends, to be put above the
+    /// statement or definition being read; and those inside brackets,
+    /// with their lines.
+    stray: Vec<String>,
+    inner: Vec<(u32, String)>,
     toks: Vec<(Tok, u32)>,
     p: usize,
     /// Set by a `scope a::b` line: where the definitions after it go.
@@ -815,13 +831,34 @@ impl Parser {
     /// Skips line ends, comments and `;`.
     fn skip(&mut self) {
         while matches!(self.peek(), Tok::Nl | Tok::Comment(_)) || self.is_sym(";") {
+            if let Tok::Comment(c) = self.peek().clone() {
+                self.stray.push(c);
+            }
             self.p += 1;
         }
     }
     fn skip_nl(&mut self) {
         while matches!(self.peek(), Tok::Nl | Tok::Comment(_)) {
+            // (A comment where a statement or definition goes on: kept,
+            // and put above it.)
+            if let Tok::Comment(c) = self.peek().clone() {
+                self.stray.push(c);
+            }
             self.p += 1;
         }
+    }
+
+    /// The comments inside brackets on these lines, taken.
+    fn inner(&mut self, from: u32, to: u32) -> Vec<String> {
+        let mut out = Vec::new();
+        self.inner.retain(|(l, c)| {
+            let take = from <= *l && *l <= to;
+            if take {
+                out.push(c.clone());
+            }
+            !take
+        });
+        out
     }
 
     fn ty(&mut self) -> R<Ty> {
@@ -1105,11 +1142,22 @@ impl Parser {
     }
 
     fn block(&mut self) -> R<Vec<Stmt>> {
+        let open = self.line();
         self.expect("{")?;
         let mut out = Vec::new();
+        // (Comments met on the way here belong to the statement around this block.)
+        let around = std::mem::take(&mut self.stray);
         loop {
             while matches!(self.peek(), Tok::Nl) || self.is_sym(";") {
                 self.p += 1;
+            }
+            // (A block inside brackets, as a function written in place has:
+            // its comments on lines of their own.)
+            let here = self.line();
+            if here > open {
+                for c in self.inner(open, here - 1) {
+                    out.push(Stmt { kind: SK::Comment(c), line: here });
+                }
             }
             if let Tok::Comment(c) = self.peek().clone() {
                 out.push(Stmt { kind: SK::Comment(c), line: self.line() });
@@ -1117,9 +1165,19 @@ impl Parser {
                 continue;
             }
             if self.eat("}") {
+                let mut all = around;
+                all.append(&mut self.stray);
+                self.stray = all;
                 return Ok(out);
             }
             let st = self.stmt()?;
+            // Comments inside the statement, where no line ends (in
+            // brackets, after an operator, before `else`), go above it.
+            let mut within = std::mem::take(&mut self.stray);
+            within.extend(self.inner(st.line, self.toks[self.p - 1].1));
+            for c in within {
+                out.push(Stmt { kind: SK::Comment(c), line: st.line });
+            }
             // A comment after a statement on its line is kept on the line above it.
             if let Tok::Comment(c) = self.peek().clone() {
                 if self.p > 0 && self.toks[self.p].1 == self.toks[self.p - 1].1 {
@@ -1452,7 +1510,7 @@ impl Parser {
         self.p += 1;
         let c = self.expr()?;
         let then = self.block()?;
-        let save = self.p;
+        let (save, strays) = (self.p, self.stray.len());
         self.skip_nl();
         let els = if self.is_kw("else") {
             self.p += 1;
@@ -1463,6 +1521,7 @@ impl Parser {
             }
         } else {
             self.p = save;
+            self.stray.truncate(strays);
             Vec::new()
         };
         Ok(Stmt { kind: SK::If(c, then, els), line })
@@ -1936,7 +1995,8 @@ thread_local! {
 /// definition are kept as its documentation.
 pub fn parse_items(src: &str) -> R<Vec<Item>> {
     APART.with(|a| a.borrow_mut().clear());
-    let mut p = Parser { toks: lex(src)?, p: 0, scope: String::new(), tparams: Vec::new() };
+    let mut p = Parser { toks: lex(src)?, p: 0, scope: String::new(), tparams: Vec::new(), stray: Vec::new(), inner: Vec::new() };
+    p.inner = INNER.with(|c| std::mem::take(&mut *c.borrow_mut()));
     // `n // 2` is integer division in Python and a comment here, which
     // would quietly store `n`. A comment after code that is just a number is
     // taken to be that mistake.
@@ -2014,7 +2074,12 @@ pub fn parse_items(src: &str) -> R<Vec<Item>> {
             }
             continue;
         }
+        let from = p.line();
         items.push(p.item(doc)?);
         ended = p.toks[p.p - 1].1;
+        // (Comments among a definition's fields, variants or parameters.)
+        let mut within = std::mem::take(&mut p.stray);
+        within.extend(p.inner(from, ended));
+        items.last_mut().unwrap().doc.extend(within);
     }
 }

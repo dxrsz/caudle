@@ -838,4 +838,7 @@ both "truec "; reg $? "a struct with a type parameter reads back from show and s
 r4 'struct Slot[T] { label: text, held: option[T] }\nfn f(s: Slot) -> int { return 1 }\nfn main() { print(1) }\n' | grep -q '`Slot` takes 1 type: write it with a type, like `Slot\[int\]`'; reg $? "a struct with type parameters named without them: the fix"
 r4 'struct Bad[T] { n: int }\nfn main() { print(1) }\n' | grep -q 'no field of `Bad` uses the type parameter `T`'; reg $? "an unused type parameter of a struct"
 
+r4 'struct P {\n  // across\n  x: int,\n}\nfn add(a: int, b: int) -> int { return a + b }\nfn main() {\n  let x = add(\n    1, // the first\n    2\n  )\n  let y = 1 +\n    // why two\n    2\n  if x > y {\n    print(1)\n  }\n  // before else\n  else {\n    print(2)\n  }\n  match x {\n    // about three\n    3 { print(3) }\n    else {}\n  }\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" show --all | grep -c -e '// across' -e '// the first' -e '// why two' -e '// before else' -e '// about three')" = 5 ] && both "2 3 "; reg $? "comments in the middle of a statement or definition are kept, above it"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

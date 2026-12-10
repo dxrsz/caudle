@@ -93,8 +93,11 @@ fn main() {
   inside a body. A comment that a blank line sets apart from the definition
   below it (a heading for a group of definitions, say) belongs to none and
   is not kept; `put` says so. The same goes for a comment above a `scope` line or after the last definition. A comment at the end of a line of code is moved to the line above
-  it. (Comments inside a struct, an enum, a `match` between its arms, or a
-  list written over several lines are not kept.)
+  it. A comment in the middle of a statement (among a call's arguments or
+  a list's items written over several lines, after an operator, before
+  `else`, between a `match`'s arms) is moved above the statement, and one
+  among a struct's fields, an enum's variants or a function's parameters
+  joins the comment above the definition.
 - A write notes any variable that is set but never used.
 
 ### Tests
@@ -665,7 +668,7 @@ struct Entry[K, V] { key: K, value: V, seen: int }
 
 fn fill[T](mut s: Slot[T], x: T) { s.held = some(x) }
 
-fn keys[K, V](es: list[Entry[K, V]]) -> list[K] {
+fn all_keys[K, V](es: list[Entry[K, V]]) -> list[K] {
   var out: list[K] = []
   for e in es { push(out, e.key) }
   return out
