@@ -597,7 +597,7 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
   (`push(book.pages, p)`) does not.
 - `rust type` values are never freed, nor is any Caudle value handed to Rust as
   `caudle::Any`.
-- There are no closures and no concurrency. Functions take type parameters
+- There is no concurrency. Functions take type parameters
   (`fn last[T](xs: list[T]) -> T`); structs and enums do not.
 - Tests are interpreted and each runs in its own process: quick to start,
   slower than compiled code for heavy computation. A test that reaches the
@@ -607,8 +607,9 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
   a call.
 - In the browser, Caudle cannot call Rust or keep values between calls, and a
   fault stops the page's WebAssembly call with no recovery.
-- Functions are values, but only named ones: there are no closures. A
-  function held in a struct field or list must be put in a variable to call it. It is not yet a systems language; it shows the tooling shape
+- Functions are values: named ones, and ones written in place (`|x| x + n`),
+  which copy in the variables they use and cannot change them. A function
+  held in a struct field or list must be put in a variable to call it. It is not yet a systems language; it shows the tooling shape
   around a small one.
 - Comments inside a body are kept, but a comment at the end of a line of code
   moves to the line above it, and comments inside a struct, an enum or a

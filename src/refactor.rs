@@ -65,6 +65,7 @@ fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                     walk(o, f)
                 }
             }
+            EK::Lambda(l) => walk(&mut l.body, f),
             EK::Index(a, b) | EK::Bin(_, a, b) => {
                 walk(a, f);
                 walk(b, f);

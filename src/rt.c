@@ -2147,18 +2147,8 @@ API int64_t tr_copy(int64_t w) { return tr_retain(w); }
 extern void *tr_fn_table[];
 #endif
 
-API int64_t tr_call(int64_t id, int64_t *a, int64_t n) {
-#ifdef TR_STATIC
-  void *f = tr_fn_table[id];
-#else
-  int64_t at = tr_at;
-  void *f = tr_slots[id];
-  if (!f) {
-    int64_t r = tr_host(id, a, n);
-    tr_at = at;
-    return r;
-  }
-#endif
+/* A call of the code at `f` with n words. */
+static int64_t tr_call_ptr(void *f, int64_t *a, int64_t n) {
   int64_t r = 0;
   switch (n) {
     case 0: r = ((int64_t (*)(void))f)(); break;
@@ -2179,8 +2169,47 @@ API int64_t tr_call(int64_t id, int64_t *a, int64_t n) {
     case 15: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14]); break;
     default: r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]); break;
   }
-#ifndef TR_STATIC
-  tr_at = at;
-#endif
   return r;
 }
+
+/* A function value is a block: [kind, target, captured values...].
+ *   kind 0: the function with the id `target`.
+ *   kind 1: compiled code at `target`, given the captured values after its
+ *           arguments.
+ *   kind 2: a function written inside one that is being interpreted; the
+ *           host knows it by `target`. */
+API int64_t tr_call(int64_t fw, int64_t *a, int64_t n) {
+  int64_t *b = (int64_t *)fw, kind = b[0], id = b[1], extra = (int64_t)TR_H(b)->words - 2;
+  int64_t all[32];
+  if (kind != 0) {
+    if (n + extra > 16) tr_die("a function value was called with more than 16 values in all");
+    for (int64_t i = 0; i < n; i++) all[i] = a[i];
+    for (int64_t i = 0; i < extra; i++) all[n + i] = b[2 + i];
+    a = all;
+    n += extra;
+    if (kind == 1) return tr_call_ptr((void *)id, a, n);
+  }
+#ifdef TR_STATIC
+  if (kind != 0) tr_die("internal error: an interpreted function value in a built program");
+  return tr_call_ptr(tr_fn_table[id], a, n);
+#else
+  int64_t at = tr_at, r;
+  void *f = kind == 0 ? tr_slots[id] : NULL;
+  /* (The host tells the two kinds apart by the sign.) */
+  r = f ? tr_call_ptr(f, a, n) : tr_host(kind == 0 ? id : -1 - id, a, n);
+  tr_at = at;
+  return r;
+#endif
+}
+
+/* The same, for a caller that passes its arguments' address as a word. */
+API int64_t tr_call_value(int64_t fw, int64_t a, int64_t n) { return tr_call(fw, (int64_t *)a, n); }
+
+/* A function value made where a function is written inside another. */
+API int64_t tr_closure(int64_t kind, int64_t target, int64_t extra, int64_t mask) {
+  int64_t *b = (int64_t *)tr_alloc(2 + extra, (int64_t)((uint64_t)mask << 2));
+  b[0] = kind;
+  b[1] = target;
+  return (int64_t)b;
+}
+

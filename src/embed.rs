@@ -124,6 +124,8 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         cur: Default::default(),
         frame: std::cell::Cell::new(std::ptr::null()),
         slot_refs: Default::default(),
+        fn_values: Default::default(), cur_id: Default::default(), lifted: Default::default(),
+        closure: rt_id("closure"),
         ctx: rt_id("ctx_push"),
         // The stack here starts just above address zero and grows down. A
         // call this close to the bottom is refused with a fault, which names

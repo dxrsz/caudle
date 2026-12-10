@@ -323,6 +323,18 @@ impl<'a> Pr<'a> {
             EK::Try(v) => format!("{}?", self.expr(v, 7)),
             EK::Leave(Some(v)) => format!("return {}", self.expr(v, 1)),
             EK::Leave(None) => "return".to_string(),
+            EK::Lambda(l) => {
+                let params: Vec<String> = l
+                    .params
+                    .iter()
+                    .map(|p| match &p.1 {
+                        Some(t) => format!("{}: {}", p.0, self.ty(t)),
+                        None => p.0.clone(),
+                    })
+                    .collect();
+                let head = if params.is_empty() { "||".to_string() } else { format!("|{}|", params.join(", ")) };
+                Self::wrap(format!("{head} {}", self.expr(&l.body, 0)), 1, min)
+            }
             // A result is built with `ok(v)` or `err(message)`.
             EK::Variant(en, v, args, _) if en == "result" => {
                 let name = if v == "Ok" { "ok" } else { "err" };

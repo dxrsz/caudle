@@ -1,0 +1,107 @@
+struct Item { name: text, price: int, tags: list[text] }
+struct Rule { label: text, test: fn(Item) -> bool }
+enum Shape { Dot, Line(n: int) }
+
+fn cheap(items: list[Item], limit: int) -> list[text] {
+  let under = filter(items, |it| it.price < limit)
+  return map(sorted_by(under, |a, b| a.price < b.price), |it| it.name)
+}
+
+fn adder(n: int) -> fn(int) -> int {
+  return |x| x + n
+}
+
+fn compose(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int {
+  return |x| g(f(x))
+}
+
+fn apply_all(fs: list[fn(int) -> int], x: int) -> int {
+  var v = x
+  for f in fs { v = f(v) }
+  return v
+}
+
+fn tagged(items: list[Item], tag: text) -> int {
+  return count(items, |it| any(it.tags, |t| t == tag))
+}
+
+fn keeper(seen: list[text]) -> fn(text) -> bool {
+  return |t| !contains(seen, t)
+}
+
+fn grow(mut xs: list[int], by: int) -> fn(int) -> int {
+  push(xs, by)
+  let snapshot = xs
+  return |i| snapshot[i] + len(xs)
+}
+
+fn widths(shapes: list[Shape], scale: int) -> list[int] {
+  return map(shapes, |s| match s { Dot { scale } Line(n) { n * scale } })
+}
+
+fn matrix(n: int) -> list[list[int]] {
+  return map(range(0, n), |i| map(range(0, n), |j| i * n + j))
+}
+
+fn twice(f: fn(text) -> text, t: text) -> text {
+  return f(f(t))
+}
+
+test lambdas_in_a_test {
+  let base = 10
+  expect map([1, 2], |x| x + base) == [11, 12]
+  expect apply_all([adder(1), |x| x * 3], 2) == 9
+}
+
+fn main() {
+  let items = [
+    Item { name: "pen", price: 3, tags: ["desk", "small"] },
+    Item { name: "lamp", price: 40, tags: ["desk"] },
+    Item { name: "cup", price: 8, tags: ["kitchen", "small"] },
+  ]
+  print(join(cheap(items, 10), ","))
+  print(join(cheap(items, 100), ","))
+  let add5 = adder(5)
+  print(add5(1))
+  let label = "n="
+  let show = |n: int| label + str(n)
+  print(show(7))
+  print(apply_all([adder(1), adder(10), |x| x * 2], 0))
+  print(tagged(items, "small"))
+  print(reduce(items, 0, |acc, it| acc + it.price))
+  print(join(map(items, |it| upper(it.name)), " "))
+  let hello = || "hi"
+  print(hello())
+  var counter = 0
+  let bump = |k: int| counter + k
+  counter = 100
+  print(bump(1))
+  let inc_then_double = compose(adder(1), |x| x * 2)
+  print(inc_then_double(4))
+  let fresh = keeper(["a", "b"])
+  print(join(filter(["a", "c", "b", "d"], fresh), ""))
+  var xs = [1, 2]
+  let g = grow(xs, 7)
+  push(xs, 99)
+  print(g(2))
+  print(join(map(widths([Shape.Dot, Shape.Line(4)], 3), |w| str(w)), " "))
+  print(join(map(matrix(3), |row| join(map(row, |v| str(v)), ",")), ";"))
+  let rules = [Rule { label: "cheap", test: |it| it.price < 5 }, Rule { label: "desk", test: |it| contains(it.tags, "desk") }]
+  for r in rules {
+    let t = r.test
+    print(r.label + ": " + join(map(filter(items, t), |it| it.name), ","))
+  }
+  let table = {"double": |x: int| x * 2, "neg": |x: int| 0 - x}
+  let f = table["neg"]
+  print(f(5))
+  print(twice(|t| t + "!", "hey"))
+  var total = 0
+  for i in 0..200000 {
+    let k = i % 7
+    let h = |x: int| x + k
+    total += h(1)
+  }
+  print(total)
+  let big = range(0, 100000)
+  print(sum(map(filter(big, |x| x % 3 == 0), |x| x * 2)))
+}

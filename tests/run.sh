@@ -113,6 +113,10 @@ load order
 export CAUDLE_RC_CHECK=1
 check order /dev/null "$W/want" "an argument keeps its value when a later one changes its variable"
 
+load lambda
+{ cat tests/lambda.out; echo "exit 0"; } > "$W/want"
+check lambda /dev/null "$W/want" "functions written in place, with the variables around them copied in"
+
 load leave
 { cat tests/leave.out; echo "exit 0"; } > "$W/want"
 check leave /dev/null "$W/want" "return and fault as arms and branches of a value"
@@ -251,6 +255,9 @@ printf 'enum E { A(xs: list[int]), B }\nfn f(mut es: list[E]) {\n  var i = 0\n  
 printf 'enum I { X(n: int), Y }\nenum E { A(inner: I), B }\nfn f(mut e: E) {\n  match mut e {\n    A(inner) {\n      match mut inner {\n        X(n) {\n          inner = I.Y\n          n = 5\n        }\n        Y { }\n      }\n    }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'is open in a `match mut`' "$W/o"; reg $? "an outer arm's name cannot be replaced while an inner match mut has it open"
 printf 'enum E { A(xs: list[int]), B }\nfn f(e: E) {\n  match mut e {\n    A(xs) { push(xs, 1) }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'is a parameter, and a function does not change' "$W/o"; reg $? "match mut needs something that can be changed"
 printf 'enum E { A(xs: list[int]), B }\ncontext mut ce: E = E.B\nfn f() {\n  match mut ce {\n    A(xs) { push(xs, 1) }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot open a context directly' "$W/o"; reg $? "match mut on a context says what to do instead"
+printf 'fn c(xs: list[int]) -> list[int] {\n  var seen: list[int] = []\n  return filter(xs, |x| push(seen, x))\n}\n' | t put > "$W/o" 2>&1; grep -q "is the function's own" "$W/o"; reg $? "a function written in place cannot change the variables around it"
+printf 'fn a() -> int {\n  let f = |x| x + 1\n  return f(1)\n}\n' | t put > "$W/o" 2>&1; grep -q 'nothing here says what `x` is' "$W/o"; reg $? "a parameter with nothing to say its type is asked for one"
+printf 'fn d(ts: list[text]) -> result[list[int]] {\n  return ok(map(ts, |t| try_int(t)?))\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot be used inside' "$W/o"; reg $? "? is refused inside a function written in place"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 
 # A number read before a later operand changes its variable, in compiled code too.

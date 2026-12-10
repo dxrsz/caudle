@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-19";
+pub const VERSION: &str = "cgen-21";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -113,6 +113,12 @@ fn plain(c: String) -> Val {
 }
 
 struct Gen<'a> {
+    /// When this generates a function written with `|...|`: its C name.
+    /// Such a function takes and gives words, as anything called through a
+    /// function value does.
+    lam: Option<String>,
+    /// The functions written with `|...|` inside this one, as C.
+    lambdas: String,
     db: &'a Db,
     release: bool,
     /// Whether results and flat enums are kept out of the heap.
@@ -568,7 +574,15 @@ impl<'a> Gen<'a> {
         match &e.kind {
             EK::Int(n) => plain(format!("INT64_C({n})")),
             EK::Float(x) => plain(format!("(int64_t)UINT64_C({})", x.to_bits())),
-            EK::FnRef(_, id) => plain(format!("INT64_C({id})")),
+            // A function as a value: one block that is never counted.
+            EK::FnRef(_, id) => {
+                self.lit += 1;
+                let name = format!("fv{}_{}", self.id, self.lit);
+                self.statics.push_str(&format!(
+                    "static const struct {{ uint32_t rc; uint8_t kind, refs; uint16_t words; uint64_t mask; int64_t w[2]; }} {name} = {{ UINT32_MAX, 1, 0, 2, 0, {{ 0, {id} }} }};\n"
+                ));
+                plain(format!("(int64_t){name}.w"))
+            }
             EK::Char(c) => plain(c.to_string()),
             EK::Bool(b) => plain((*b as i64).to_string()),
             EK::Local(_, slot) if self.mutp[*slot] && !(self.shaky[*slot] && !self.refs[*slot] && self.slots[*slot] == Repr::W) => Val { c: format!("(*(int64_t *)v{slot})"), r: self.slots[*slot], owned: false },
@@ -674,6 +688,56 @@ impl<'a> Gen<'a> {
                     self.done(&key);
                 }
                 made
+            }
+            // A function written here: its code is beside this function's,
+            // and its value is a block with a copy of each variable it names.
+            EK::Lambda(l) => {
+                let name = format!("tn_l{}_{}", self.id, l.index);
+                let def = l.lifted();
+                let mut g = Gen {
+                    db: self.db,
+                    release: self.release,
+                    unbox: self.unbox,
+                    id: self.id,
+                    out: String::new(),
+                    statics: String::new(),
+                    callees: BTreeSet::new(),
+                    tmp: 0,
+                    lit: self.lit,
+                    withs: 0,
+                    loops: Vec::new(),
+                    ind: 0,
+                    tag: self.tag,
+                    at: 0,
+                    slots: Vec::new(),
+                    shaky: Vec::new(),
+                    refs: Vec::new(),
+                    owns: Vec::new(),
+                    mutp: Vec::new(),
+                    fn_muts: Vec::new(),
+                    ret: Repr::W,
+                    live: Vec::new(),
+                    hidden: 0,
+                    scopes: Vec::new(),
+                    loop_scopes: Vec::new(),
+                    lam: Some(name.clone()),
+                    lambdas: String::new(),
+                };
+                g.function(&def);
+                self.lit = g.lit;
+                self.statics.push_str(&g.statics);
+                self.callees.extend(g.callees);
+                self.lambdas.push_str(&g.lambdas);
+                self.lambdas.push_str(&g.out);
+                let vals: Vec<String> = l.captures.iter().map(|c| self.held_word(&c.1)).collect();
+                let h = handle(self.db);
+                let mask = l.captures.iter().enumerate().filter(|(_, c)| is_ref(&c.1.ty, &h)).fold(0u64, |m, (i, _)| m | 1 << i);
+                let t = self.temp(&format!("tr_closure(1, (int64_t)&{name}, {}, INT64_C({mask}))", vals.len()));
+                for (i, v) in vals.iter().enumerate() {
+                    self.line(&format!("((int64_t *){t})[{}] = {v};", i + 2));
+                    self.moved(v);
+                }
+                self.fresh(t, Repr::W, true)
             }
             // `return` where a value was expected. What the expression
             // around it has in hand goes, as for an error met by `?`.
@@ -1322,9 +1386,10 @@ impl<'a> Gen<'a> {
             }
         });
         self.shaky = shaky;
-        self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] || blocks.contains(&i) { t.map_or(Repr::W, |t| self.wrepr(t)) } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
+        let words = self.lam.is_some();
+        self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] || blocks.contains(&i) || (words && i < n) { t.map_or(Repr::W, |t| self.wrepr(t)) } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
         self.refs = types.iter().zip(&self.slots).map(|(t, r)| t.map_or(false, |t| self.tracked(*r, t))).collect();
-        self.ret = self.repr(&f.ret);
+        self.ret = if words { self.wrepr(&f.ret) } else { self.repr(&f.ret) };
         let mut owns = vec![false; self.refs.len()];
         assigned(&f.body, &mut owns);
         for (i, own) in owns.iter_mut().enumerate() {
@@ -1340,8 +1405,12 @@ impl<'a> Gen<'a> {
         self.end_scope();
         self.ind -= 1;
         let body = std::mem::take(&mut self.out);
-        let head = if self.unbox { head(self.db, true, self.id) } else { format!("int64_t tn_f{}({})", self.id, params(n, "v")) };
-        self.line(&format!("{}{head} {{", if self.release { "static " } else { "" }));
+        let head = match &self.lam {
+            Some(name) => format!("int64_t {name}({})", params(n, "v")),
+            None if self.unbox => head(self.db, true, self.id),
+            None => format!("int64_t tn_f{}({})", self.id, params(n, "v")),
+        };
+        self.line(&format!("{}{head} {{", if self.release || self.lam.is_some() { "static " } else { "" }));
         for i in n..f.nlocals {
             self.line(&format!("  {} v{i} = {};", self.slots[i].c(), self.slots[i].zero()));
         }
@@ -1383,11 +1452,11 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
+    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), lam: None, lambdas: String::new() };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
-    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_list_at(int64_t, int64_t);\nextern int64_t tr_map_at(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
+    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_closure(int64_t, int64_t, int64_t, int64_t);\nextern int64_t tr_list_at(int64_t, int64_t);\nextern int64_t tr_map_at(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
     c.push_str(&rt_protos());
     c.push_str(&g.statics);
     for callee in &g.callees {
@@ -1402,6 +1471,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
             if n == 0 { "0".to_string() } else { names.join(", ") },
         ));
     }
+    c.push_str(&g.lambdas);
     c.push_str(&g.out);
     c
 }
@@ -1447,10 +1517,10 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
+        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), lam: None, lambdas: String::new() };
         g.function(f);
         c.push_str(&g.statics);
-        bodies.push_str(&format!("// {}\n{}", db.defs[id].item.name, g.out));
+        bodies.push_str(&format!("// {}\n{}{}", db.defs[id].item.name, g.lambdas, g.out));
     }
     c.push_str(&bodies);
     // Every function by id, for calls through a function value.

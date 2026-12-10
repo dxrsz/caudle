@@ -943,6 +943,17 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
                 rename_expr(v, map, values)
             }
         }
+        EK::Lambda(l) => {
+            for p in l.params.iter_mut() {
+                if let Some(t) = &mut p.1 {
+                    rename_ty(t, map);
+                }
+            }
+            for c in l.captures.iter_mut() {
+                rename_expr(&mut c.1, map, values);
+            }
+            rename_expr(&mut l.body, map, values)
+        }
         EK::Context(n, _, _) => {
             if let (true, Some(to)) = (values, map(n)) {
                 *n = to;

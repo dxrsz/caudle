@@ -187,10 +187,12 @@ pub const RT: &[(&str, usize)] = &[
     ("ctx_slot", 1),
     ("ctx_lend", 1),
     ("ctx_unlend", 1),
+    ("closure", 4),
+    ("call_value", 3),
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 14;
+pub const HIDDEN: usize = 16;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -212,6 +214,8 @@ pub fn kids(e: &Expr) -> Vec<&Expr> {
         EK::StructLit(_, fields) => fields.iter().map(|f| &f.1).collect(),
         EK::MapLit(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
         EK::Leave(o) => o.iter().map(|o| &**o).collect(),
+        // (Its body is a function of its own; what it copies in is read here.)
+        EK::Lambda(l) => l.captures.iter().map(|c| &c.1).collect(),
         EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Context(_, _, o) => vec![&**o],
         EK::Index(a, b) | EK::Bin(_, a, b) => vec![&**a, &**b],
         EK::IfElse(a, b, c) => vec![&**a, &**b, &**c],
@@ -249,6 +253,8 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
                 entries.iter().flat_map(|(k, v)| [k, v]).collect()
             }
             EK::Leave(o) => o.iter().map(|o| &**o).collect(),
+        // (Its body is a function of its own; what it copies in is read here.)
+        EK::Lambda(l) => l.captures.iter().map(|c| &c.1).collect(),
         EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Context(_, _, o) => vec![&**o],
             EK::Index(a, b) | EK::Bin(_, a, b) => vec![&**a, &**b],
             EK::IfElse(a, b, c) => vec![&**a, &**b, &**c],
@@ -299,6 +305,49 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
             }
             SK::Return(Some(v)) | SK::Expr(v) | SK::Expect(v) => expr(v, s.line, out),
             _ => {}
+        }
+    }
+}
+
+/// The names an expression uses, in the order met, each once: variables
+/// read and functions called. (For an expression not yet checked.)
+fn free_names(e: &Expr, out: &mut Vec<String>) {
+    let add = |n: &String, out: &mut Vec<String>| {
+        if !out.contains(n) {
+            out.push(n.clone());
+        }
+    };
+    match &e.kind {
+        EK::Local(n, _) | EK::FnRef(n, _) => add(n, out),
+        EK::Call(n, _, _) => add(n, out),
+        _ => {}
+    }
+    match &e.kind {
+        EK::Lambda(l) => {
+            let mut inner = Vec::new();
+            free_names(&l.body, &mut inner);
+            for n in inner {
+                if !l.params.iter().any(|p| p.0 == n) {
+                    add(&n, out);
+                }
+            }
+        }
+        EK::Match(st) => {
+            if let SK::Match { subject, arms, els, .. } = &st.kind {
+                free_names(subject, out);
+                for body in arms.iter().map(|a| &a.body).chain(els.iter()) {
+                    for s in body {
+                        if let SK::Expr(v) = &s.kind {
+                            free_names(v, out);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            for k in kids(e) {
+                free_names(k, out);
+            }
         }
     }
 }
@@ -507,11 +556,12 @@ pub fn converts(t: &Ty) -> bool {
 /// says whether a named type is a `rust type`.
 pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
     match t {
-        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) => true,
+        // (A function value is a block: it may hold values of its own.)
+        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) | Ty::Fn(..) => true,
         Ty::Struct(n) => !handle(n),
         // Not known until the function runs; see `EK::Flag`.
         Ty::Var(..) => false,
-        Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Mut(_) | Ty::Error => false,
+        Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Mut(_) | Ty::Error => false,
     }
 }
 
@@ -726,6 +776,10 @@ struct Ck<'a> {
     /// The type parameters of the function being checked.
     tparams: Vec<String>,
     /// What the arms of the `match` being checked as a value are to give.
+    /// How many functions written with `|...|` enclose what is being
+    /// checked, and how many this definition has had so far.
+    lambdas: usize,
+    lambda_count: usize,
     arm_want: Option<Ty>,
     /// Whether what is being checked is an arm of a `match` used as a value.
     arm_value: bool,
@@ -845,6 +899,8 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         counters: std::collections::HashSet::new(),
         taken: Vec::new(),
         tparams: Vec::new(),
+        lambdas: 0,
+        lambda_count: 0,
         arm_want: None,
         arm_value: false,
         remarks: Vec::new(),
@@ -1221,6 +1277,105 @@ impl<'a> Ck<'a> {
     /// Whether an expression names something that can be changed where it
     /// is: a `var`, a `mut` parameter, or a field, item or map entry of one.
     /// Everything else is a value, and a change to it would be lost.
+    /// A function written where it is used. Its parameters' types are
+    /// written, or come from where it is used; each variable of the
+    /// function around it that its body names is copied in when it is made.
+    fn lambda(&mut self, l: &mut Lambda, want: Option<Vec<Ty>>, line: u32) -> R<Ty> {
+        if !self.tparams.is_empty() {
+            return e(line, "a function with type parameters cannot yet hold a function written with `|...|`; write a named function and pass its name".into());
+        }
+        if let Some(w) = &want {
+            if w.len() != l.params.len() {
+                return e(line, format!("a function of {} parameter(s) is wanted here; this `|...|` has {}", w.len(), l.params.len()));
+            }
+        }
+        let mut tys = Vec::new();
+        for i in 0..l.params.len() {
+            if self.lookup(&l.params[i].0).is_some() {
+                let name = &l.params[i].0;
+                return e(line, format!("`{name}` is already a variable of the function around this `|...|`; choose another name for the parameter"));
+            }
+            let t = match (&l.params[i].1, want.as_ref().map(|w| &w[i])) {
+                (Some(t), _) => {
+                    let t = t.clone();
+                    self.ty(&t, line)?;
+                    t
+                }
+                (None, Some(Ty::Mut(_))) => return e(line, "a function that changes its argument cannot be written with `|...|`; write a named function with a `mut` parameter".into()),
+                (None, Some(t)) if !has_var(t) => t.clone(),
+                _ => {
+                    let name = &l.params[i].0;
+                    return e(line, format!("nothing here says what `{name}` is; write its type: `|{name}: int| ...`"));
+                }
+            };
+            l.params[i].1 = Some(t.clone());
+            tys.push(t);
+        }
+        // What the body names of the function around it.
+        let mut names = Vec::new();
+        free_names(&l.body, &mut names);
+        l.captures.clear();
+        for name in names {
+            if l.params.iter().any(|p| p.0 == name) || self.lookup(&name).is_none() {
+                continue;
+            }
+            let mut read = Expr { kind: EK::Local(name.clone(), 0), ty: Ty::Unit, line };
+            self.expr(&mut read, None)?;
+            l.captures.push((name, read, 0));
+        }
+        l.index = self.lambda_count;
+        self.lambda_count += 1;
+        // The body is checked as a function of its own.
+        let scopes = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
+        let n = std::mem::replace(&mut self.n, 0);
+        let loops = std::mem::replace(&mut self.loops, 0);
+        let in_test = std::mem::replace(&mut self.in_test, false);
+        let copies = std::mem::take(&mut self.copies);
+        let counters = std::mem::take(&mut self.counters);
+        let parts = std::mem::take(&mut self.parts);
+        let opened = std::mem::take(&mut self.opened);
+        let taken = std::mem::take(&mut self.taken);
+        let last_use = std::mem::take(&mut *self.last_use.borrow_mut());
+        let last_change = std::mem::take(&mut *self.last_change.borrow_mut());
+        let arm_want = self.arm_want.take();
+        let arm_value = std::mem::replace(&mut self.arm_value, false);
+        self.lambdas += 1;
+        let mut checked = Ok(());
+        for i in 0..l.params.len() {
+            let (name, ty) = (l.params[i].0.clone(), tys[i].clone());
+            match self.declare(&name, ty, false, line) {
+                Ok(slot) => l.params[i].2 = slot,
+                Err(err) => checked = Err(err),
+            }
+        }
+        for c in l.captures.iter_mut() {
+            match self.declare(&c.0, c.1.ty.clone(), false, line) {
+                Ok(slot) => c.2 = slot,
+                Err(err) => checked = Err(err),
+            }
+        }
+        if checked.is_ok() {
+            checked = self.expr(&mut l.body, None);
+        }
+        l.nlocals = self.n;
+        self.lambdas -= 1;
+        self.scopes = scopes;
+        self.n = n;
+        self.loops = loops;
+        self.in_test = in_test;
+        self.copies = copies;
+        self.counters = counters;
+        self.parts = parts;
+        self.opened = opened;
+        self.taken = taken;
+        *self.last_use.borrow_mut() = last_use;
+        *self.last_change.borrow_mut() = last_change;
+        self.arm_want = arm_want;
+        self.arm_value = arm_value;
+        checked?;
+        Ok(Ty::Fn(tys, Box::new(l.body.ty.clone())))
+    }
+
     /// Whether a place is the same place each time it is worked out: its
     /// indexes and keys are constants or names that never change.
     fn steady(&self, x: &Expr) -> bool {
@@ -1270,7 +1425,9 @@ impl<'a> Ck<'a> {
                 // Which built-in or function wants to change it, when that
                 // is not plain from the line.
                 let why = if what.starts_with('`') { format!(" ({what} has to be something that can be changed)") } else { String::new() };
-                let msg = if self.scopes[0].iter().any(|p| p.0 == *name) {
+                let msg = if self.lambdas > 0 && self.scopes[0].iter().any(|p| p.0 == *name) {
+                    format!("inside `|...|`, `{name}` is the function's own: a parameter, or a copy of the variable outside, which a change here would not reach. Have the function return the new value instead")
+                } else if self.scopes[0].iter().any(|p| p.0 == *name) {
                     format!("`{name}` is a parameter, and a function does not change what it is given unless it says so. To change the caller's value, declare it `mut {name}: {ty}`; to change a copy, make one: `var {name}2 = {name}`")
                 } else if self.counters.contains(slot) {
                     format!("`{name}` is the loop's counter, which the loop sets; to step some other way, use a `while` loop with a `var`")
@@ -1355,6 +1512,9 @@ impl<'a> Ck<'a> {
             return e(line, format!("`?` needs a result[...], found {}", inner.ty));
         };
         // In a test, `?` on an error fails the test with that error.
+        if self.lambdas > 0 {
+            return e(line, "`?` cannot be used inside `|...|`: it would have to return from the function around it. Have the `|...|` give the result itself, or write a named function".into());
+        }
         if !matches!(self.ret, Ty::Result(_)) && !self.in_test {
             return e(line, "`?` returns the error from this function, so the function must itself return a result[...]".into());
         }
@@ -2005,7 +2165,7 @@ impl<'a> Ck<'a> {
                         x.ty = ty;
                         return Ok(());
                     }
-                    None if RT.iter().skip(HIDDEN).any(|r| r.0 == name.as_str()) || SUGAR.contains(&name.as_str()) => {
+                    None if RT[..RT.len() - HIDDEN].iter().any(|r| r.0 == name.as_str()) || SUGAR.contains(&name.as_str()) => {
                         return e(line, format!("`{name}` is built in, and a built-in can be called but is not a value to pass: wrap it in a function of your own, `fn my_{name}(...) {{ return {name}(...) }}`, and pass that"))
                     }
                     None => return e(line, format!("unknown variable `{name}`")),
@@ -2199,6 +2359,16 @@ impl<'a> Ck<'a> {
                     t
                 }
             }
+            EK::Lambda(l) => {
+                let wanted = match want {
+                    Some(Ty::Fn(ps, _)) => Some(ps.clone()),
+                    _ => None,
+                };
+                self.lambda(l, wanted, line)?
+            }
+            EK::Leave(_) if self.lambdas > 0 => {
+                return e(line, "`return` cannot be used inside `|...|`, whose body is one expression and is its value".into());
+            }
             EK::Leave(v) => {
                 let ret = self.ret.clone();
                 match v {
@@ -2318,9 +2488,18 @@ impl<'a> Ck<'a> {
             // An empty `[]` or `{}` says nothing about its type, so it waits
             // until the other arguments have had their say.
             let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty());
-            for later in [false, true] {
+            // A function written in place takes its parameters' types from
+            // the other arguments, so it waits for them too.
+            let turn = |a: &Expr| match &a.kind {
+                _ if chosen.is_empty() => 0,
+                EK::Lambda(_) => 1,
+                _ if empty(a) => 2,
+                _ => 0,
+            };
+            let turns: Vec<usize> = args.iter().map(|a| turn(a)).collect();
+            for later in [0, 1, 2] {
                 for (i, (a, t)) in args.iter_mut().zip(params).enumerate() {
-                    if (empty(a) && !chosen.is_empty()) != later {
+                    if turns[i] != later {
                         continue;
                     }
                     let known = subst(t, &chosen);
@@ -2328,7 +2507,8 @@ impl<'a> Ck<'a> {
                         self.want(a, &known, &format!("argument {} of `{name}`", i + 1)).map_err(|err| err + &hint)?;
                         continue;
                     }
-                    self.expr(a, None)?;
+                    let lambda = matches!(a.kind, EK::Lambda(_));
+                    self.expr(a, if lambda { Some(&known) } else { None })?;
                     if !fit(t, &a.ty, &mut chosen) {
                         return e(a.line, format!("argument {} of `{name}` must be {}, found {}", i + 1, subst(t, &chosen), a.ty));
                     }
@@ -2397,6 +2577,7 @@ impl<'a> Ck<'a> {
             let Ty::List(t) = list.ty.clone() else { return e(line, format!("`sort_by` needs a list, found {}", list.ty)) };
             let fname = match &by.kind {
                 EK::Local(n, _) | EK::FnRef(n, _) => n.clone(),
+                EK::Lambda(_) => return e(by.line, "`sort_by` takes the name of a function. With a function written in place, use `sorted_by`, which gives the sorted list: `xs = sorted_by(xs, |a, b| ...)`".into()),
                 _ => return e(by.line, "the second argument of `sort_by` is the name of a function".into()),
             };
             let Some((id, params, ret)) = env.fns.get(&fname) else {

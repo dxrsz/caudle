@@ -529,9 +529,9 @@ let g = table["double"]                  // hold it in a variable to call it
 print(g(21))
 ```
 
-- Only named functions are values. There are no anonymous functions and
-  nothing is captured: to give a function state, pass the state as an
-  argument.
+- A function value is a named function, or one written in place with
+  `|x| ...` (see "Functions written in place"), which carries a copy of the
+  variables it uses.
 - A `mut` parameter is part of the type: `fn on_key(mut game: Game, key: int)`
   is a `fn(mut Game, int)`, and is called with something that can be changed.
   It is a different type from `fn(Game, int)`.
@@ -575,6 +575,41 @@ let open = keep(tasks, is_open)   // T is Task
 - Only functions take type parameters; structs and enums do not.
 - A function with type parameters cannot be used as a value or be a
   `rust fn`, and each type parameter counts as one of its 16 parameters.
+
+## Functions written in place
+
+Where a function is wanted as a value, it can be written there:
+
+```
+let cheap = filter(items, |it| it.price < limit)
+let names = map(sorted_by(cheap, |a, b| a.price < b.price), |it| it.name)
+let add = |x: int, y: int| x + y          // nothing says the types, so they are written
+let hello = || "hi"                       // no parameters
+```
+
+- It is `|parameters| expression`. The body is one expression (which may be
+  an `if` or a `match` used as a value), and is what the function gives.
+- A parameter's type is taken from where the function is used (the
+  parameter it is passed to, the field or variable it is stored in); where
+  nothing says, write it: `|x: int| ...`. `caudle show` always prints them.
+- The body can use the variables of the function around it. Each one it
+  names is **copied in when the function is made**: a later change to the
+  variable is not seen, and the body cannot change the variable (have it
+  return the new value instead). A function can therefore be returned or
+  stored and called later:
+
+  ```
+  fn adder(n: int) -> fn(int) -> int {
+    return |x| x + n
+  }
+  ```
+
+- Not inside it: `?`, `return`, a `mut` parameter. It cannot be written
+  inside a function that has type parameters (pass it to one freely), and
+  `sort_by` takes a function's name (use `sorted_by` with one written in
+  place). A parameter cannot have the name of a variable around it.
+- A function value, however made, is called through a name:
+  `let f = rule.test` then `f(x)`.
 
 ## Enums
 

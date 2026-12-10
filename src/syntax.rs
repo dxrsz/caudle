@@ -136,6 +136,8 @@ pub enum EK {
     /// `match` or a branch of an `if` used as a value. It leaves the
     /// function, so it has no value of its own.
     Leave(Option<Box<Expr>>),
+    /// `|a, b| expr`: a function written where it is used.
+    Lambda(Box<Lambda>),
     /// The current value of a `context`: its name, id, and its default,
     /// which is what it reads as outside every `with`.
     Context(String, usize, Box<Expr>),
@@ -183,6 +185,35 @@ pub enum SK {
 }
 
 /// One `Variant(a, b) { ... }` of a `match`. A name of `_` binds nothing.
+/// A function written where it is used. Its body is one expression, in a
+/// frame of its own: its parameters first, then a copy of each variable of
+/// the function around it that the body names, then any names the body
+/// declares.
+#[derive(Clone)]
+pub struct Lambda {
+    /// Name, type (written, or taken from where the function is used), slot.
+    pub params: Vec<(String, Option<Ty>, usize)>,
+    pub body: Expr,
+    /// For each variable copied in: its name, how the function around reads
+    /// it, and its slot here. Set by the checker.
+    pub captures: Vec<(String, Expr, usize)>,
+    pub nlocals: usize,
+    /// Which of the enclosing definition's functions this is.
+    pub index: usize,
+}
+
+impl Lambda {
+    /// This function as a definition of its own: what a call of it runs.
+    pub fn lifted(&self) -> FnDef {
+        let param = |name: &str, ty: Ty| Param { name: name.to_string(), ty, mutable: false };
+        let mut params: Vec<Param> = self.params.iter().map(|p| param(&p.0, p.1.clone().unwrap_or(Ty::Error))).collect();
+        params.extend(self.captures.iter().map(|c| param(&c.0, c.1.ty.clone())));
+        let line = self.body.line;
+        let kind = if self.body.ty == Ty::Unit { SK::Expr(self.body.clone()) } else { SK::Return(Some(self.body.clone())) };
+        FnDef { tparams: Vec::new(), params, ret: self.body.ty.clone(), body: vec![Stmt { kind, line }], nlocals: self.nlocals }
+    }
+}
+
 /// The hidden name of the item in `for (a, b) in ...`.
 pub fn each_name(names: &[(String, usize)]) -> String {
     let parts: Vec<&str> = names.iter().map(|n| n.0.as_str()).collect();
@@ -319,7 +350,7 @@ fn show(t: &Tok) -> String {
 
 const SYMS2: &[&str] = &["->", "..", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%="];
 const SYMS1: &[&str] = &[
-    "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!", "?",
+    "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!", "?", "|",
 ];
 
 fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
@@ -1256,6 +1287,24 @@ impl Parser {
 
     fn primary(&mut self) -> R<Expr> {
         let line = self.line();
+        // `|a, b| expr`, and `|| expr` for a function of nothing.
+        if self.is_sym("|") || self.is_sym("||") {
+            let mut params = Vec::new();
+            if !self.eat("||") {
+                self.p += 1;
+                loop {
+                    let name = self.ident("a parameter name")?;
+                    let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+                    params.push((name, ty, 0));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect("|")?;
+            }
+            let body = self.expr()?;
+            return Ok(ex(EK::Lambda(Box::new(Lambda { params, body, captures: Vec::new(), nlocals: 0, index: 0 })), line));
+        }
         match self.peek().clone() {
             Tok::Int(n) => {
                 self.p += 1;
@@ -1527,7 +1576,7 @@ fn has_call(e: &Expr) -> bool {
         EK::Variant(_, _, args, _) => args.iter().any(has_call),
         EK::StructLit(_, fields) => fields.iter().any(|f| has_call(&f.1)),
         EK::MapLit(entries) => entries.iter().any(|(k, v)| has_call(k) || has_call(v)),
-        EK::Try(_) | EK::Leave(_) => true,
+        EK::Try(_) | EK::Leave(_) | EK::Lambda(_) => true,
         _ => false,
     }
 }

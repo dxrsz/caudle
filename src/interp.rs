@@ -14,6 +14,13 @@ use crate::check::*;
 use crate::syntax::*;
 use std::ffi::c_void;
 
+/// A function written with `|...|`, as the definition a call of it runs.
+pub struct Lifted {
+    pub def: FnDef,
+    pub refs: Vec<u8>,
+    pub owner: usize,
+}
+
 pub struct Machine<'a> {
     /// Resolved functions by id, each with the line its `fn` is on; `None`
     /// for ids that are compiled or unused.
@@ -50,6 +57,16 @@ pub struct Machine<'a> {
     /// For each function run so far, which of its locals hold counted values.
     /// (1: counted. 2 + i: counted if type parameter i is.)
     pub slot_refs: std::cell::RefCell<Vec<Option<std::rc::Rc<Vec<u8>>>>>,
+    /// The function being run (for one written inside another, the one
+    /// around it).
+    pub cur_id: std::cell::Cell<usize>,
+    /// The functions written with `|...|` that have been made so far, by
+    /// what their blocks call them.
+    pub lifted: std::cell::RefCell<std::collections::HashMap<i64, *const Lifted>>,
+    /// The block that stands for each function used as a value.
+    pub fn_values: std::cell::RefCell<Vec<i64>>,
+    /// The runtime's `closure`.
+    pub closure: usize,
     /// Runtime id of `ctx_push`; `ctx_get` is one before it, `ctx_pop` one after.
     pub ctx: usize,
     /// Set when an `expr?` inside a larger expression met an error: the rest
@@ -105,7 +122,12 @@ const SMALL_FRAME: usize = 16;
 /// Entry point for compiled code (and the runtime's `tr_call`) reaching a
 /// definition that is interpreted.
 pub unsafe extern "C" fn host_call(id: i64, argv: *const i64, argc: i64) -> i64 {
-    (*MACHINE).call(id as usize, std::slice::from_raw_parts(argv, argc as usize))
+    let args = std::slice::from_raw_parts(argv, argc as usize);
+    // (Below zero: a function written inside an interpreted one.)
+    if id < 0 {
+        return (*MACHINE).call_lambda(-1 - id, args);
+    }
+    (*MACHINE).call(id as usize, args)
 }
 
 /// What the runtime's sort calls to compare two items while interpreting.
@@ -169,10 +191,33 @@ impl<'a> Machine<'a> {
         }
         self.depth.set(depth);
         let (f, base) = self.fns[id].expect("definition is neither compiled nor resolved");
+        let refs = self.refs_of(id, f);
+        let out = self.run(f, id, base, &refs, self.muts.get(id).copied().unwrap_or(0), args);
+        self.depth.set(depth - 1);
+        out
+    }
+
+    /// A function written with `|...|`, called with its arguments and then
+    /// the values it copied in.
+    #[inline(never)]
+    fn call_lambda(&self, target: i64, args: &[i64]) -> i64 {
+        let l = *self.lifted.borrow().get(&target).expect("a function value from nowhere");
+        let l = unsafe { &*l };
+        let depth = self.depth.get() + 1;
+        self.depth.set(depth);
+        let base = self.fns[l.owner].map_or(0, |f| f.1);
+        let out = self.run(&l.def, l.owner, base, &l.refs, 0, args);
+        self.depth.set(depth - 1);
+        out
+    }
+
+    /// Runs a function's body in a frame of its own.
+    #[inline(always)]
+    fn run(&self, f: &FnDef, id: usize, base: u32, refs: &[u8], changes: u32, args: &[i64]) -> i64 {
         let n = f.nlocals.max(args.len());
         let tag = ((id as i64) << 24) - base as i64;
-        let refs = self.refs_of(id, f);
-        let outer = self.cur.replace(self.muts.get(id).copied().unwrap_or(0));
+        let outer = self.cur.replace(changes);
+        let outer_id = self.cur_id.replace(id);
         let mut small = [0i64; SMALL_FRAME];
         let mut large = Vec::new();
         let frame: &mut [i64] = if n <= SMALL_FRAME {
@@ -203,8 +248,70 @@ impl<'a> Machine<'a> {
             _ => 0,
         };
         self.cur.set(outer);
-        self.depth.set(depth - 1);
+        self.cur_id.set(outer_id);
         out
+    }
+
+    /// The value of a function written with `|...|` (out of line: `eval`
+    /// must stay small).
+    #[inline(never)]
+    fn make_lambda(&self, l: &Lambda, f: &mut [i64]) -> i64 {
+        let target = ((self.cur_id.get() as i64) << 8) | l.index as i64;
+        if !self.lifted.borrow().contains_key(&target) {
+            let def = l.lifted();
+            let refs = self.refs_for(&def);
+            let made = Box::new(Lifted { def, refs, owner: self.cur_id.get() });
+            self.lifted.borrow_mut().insert(target, Box::into_raw(made));
+        }
+        let mask = l.captures.iter().enumerate().filter(|(_, c)| self.counted(&c.1.ty)).fold(0u64, |m, (i, _)| m | 1 << i);
+        let b = self.rt(self.closure, &[2, target, l.captures.len() as i64, mask as i64]);
+        for (i, c) in l.captures.iter().enumerate() {
+            let v = self.eval(&c.1, f);
+            unsafe { *(b as *mut i64).add(2 + i) = v };
+        }
+        self.made(b)
+    }
+
+    /// The value that stands for a function: one block for each, for ever.
+    #[inline(never)]
+    fn fn_value(&self, id: usize) -> i64 {
+        let mut all = self.fn_values.borrow_mut();
+        if all.len() <= id {
+            all.resize(id + 1, 0);
+        }
+        if all[id] == 0 {
+            let b = self.rt(self.closure, &[0, id as i64, 0, 0]);
+            self.rt(self.retain + 2, &[b]);
+            all[id] = b;
+        }
+        all[id]
+    }
+
+    /// What a function value is: its kind and its target (see `tr_call`).
+    #[inline]
+    fn target(&self, v: i64) -> (i64, i64) {
+        unsafe { (*(v as *const i64), *(v as *const i64).add(1)) }
+    }
+
+    /// Calls a function value.
+    #[inline(never)]
+    fn call_value(&self, v: i64, args: &[i64]) -> i64 {
+        match self.target(v) {
+            (0, id) => self.call(id as usize, args),
+            // One made here: its arguments, then what it copied in.
+            (2, target) => {
+                let l = unsafe { &**self.lifted.borrow().get(&target).expect("a function value from nowhere") };
+                let extra = l.def.params.len() - args.len();
+                let mut all = [0i64; MAX_PARAMS];
+                all[..args.len()].copy_from_slice(args);
+                for i in 0..extra {
+                    all[args.len() + i] = unsafe { *(v as *const i64).add(2 + i) };
+                }
+                self.call_lambda(target, &all[..args.len() + extra])
+            }
+            // Something else made it: the runtime knows how to call it.
+            _ => self.rt(self.closure + 1, &[v, args.as_ptr() as i64, args.len() as i64]),
+        }
     }
 
     fn refs_of(&self, id: usize, f: &FnDef) -> std::rc::Rc<Vec<u8>> {
@@ -213,27 +320,31 @@ impl<'a> Machine<'a> {
             all.resize(id + 1, None);
         }
         if all[id].is_none() {
-            // A `mut` parameter is an address, which the frame does not own.
-            let refs = local_types(f)
-                .iter()
-                .enumerate()
-                .map(|(i, t)| match t {
-                    _ if f.params.get(i).map_or(false, |p| p.mutable) => 0,
-                    Some(Ty::Var(_, v)) => 2 + *v as u8,
-                    Some(t) => self.counted(t) as u8,
-                    None => 0,
-                })
-                .collect();
-            all[id] = Some(std::rc::Rc::new(refs));
+            all[id] = Some(std::rc::Rc::new(self.refs_for(f)));
         }
         all[id].clone().unwrap()
+    }
+
+    /// For each local of a function, whether the frame owns a reference.
+    fn refs_for(&self, f: &FnDef) -> Vec<u8> {
+        // A `mut` parameter is an address, which the frame does not own.
+        local_types(f)
+            .iter()
+            .enumerate()
+            .map(|(i, t)| match t {
+                _ if f.params.get(i).map_or(false, |p| p.mutable) => 0,
+                Some(Ty::Var(_, v)) => 2 + *v as u8,
+                Some(t) => self.counted(t) as u8,
+                None => 0,
+            })
+            .collect()
     }
 
     /// Whether a value of this type is a reference to a counted block.
     #[inline]
     fn counted(&self, t: &Ty) -> bool {
         match t {
-            Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Mut(_) | Ty::Error => false,
+            Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Mut(_) | Ty::Error => false,
             // Known only to the caller, who said so in a hidden argument.
             Ty::Var(_, i) => unsafe { *self.frame.get().add(*i) != 0 },
             Ty::Struct(n) => self.handles.is_empty() || !self.handles.contains(n),
@@ -758,6 +869,9 @@ impl<'a> Machine<'a> {
                 }
                 self.made(p)
             }
+            // A function written here: a block that says which, with a copy
+            // of each variable its body names.
+            EK::Lambda(l) => self.make_lambda(l, f),
             // `return` where a value was expected: the function's result is
             // set, and everything on the way out lets go of what it holds,
             // as for an error met by `?`.
@@ -777,7 +891,7 @@ impl<'a> Machine<'a> {
                 }
             }
             EK::Match(st) => self.eval_match(st, f),
-            EK::FnRef(_, id) => *id as i64,
+            EK::FnRef(_, id) => self.fn_value(*id),
             EK::Flag(inner) => self.eval(inner, f),
             EK::Float(x) => x.to_bits() as i64,
             EK::Tuple(parts) => {
@@ -819,7 +933,10 @@ impl<'a> Machine<'a> {
                 let changes: u32 = match callee {
                     Callee::Fn(id) => self.muts.get(*id).copied().unwrap_or(0),
                     Callee::Rt(i) => MUTATORS.contains(&RT[*i].0) as u32,
-                    Callee::Local(slot) => self.muts.get(f[*slot] as usize).copied().unwrap_or(0),
+                    Callee::Local(slot) => match self.target(self.local(f, *slot)) {
+                        (0, id) => self.muts.get(id as usize).copied().unwrap_or(0),
+                        _ => 0,
+                    },
                     _ => 0,
                 };
                 if changes == 0 {
@@ -891,7 +1008,7 @@ impl<'a> Machine<'a> {
                         }
                         Callee::Local(slot) => {
                             let here = unsafe { *self.at };
-                            let v = self.call(f[*slot] as usize, &a[..args.len()]);
+                            let v = self.call_value(self.local(f, *slot), &a[..args.len()]);
                             unsafe { *self.at = here };
                             v
                         }
