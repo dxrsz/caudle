@@ -1802,3 +1802,14 @@ the small case above 0.44 -> 0.40 s. `tests/ownfacts` holds the cases
 written to break it (a copy taken, kept by a callee, captured, shared
 between two fields, inside loops and branches) and agrees in every way of
 running; `CAUDLE_NO_FACTS=1` at build time turns it off.
+
+Round twenty-two (hunter, aimed at the ownership kept between statements):
+about 470 hand-written cases and 1,270 generated programs (some 9,200
+pairs of writes with nothing but number reads between, and 14,000
+write/event/write cases on related paths, straight-line and in loops and
+branches). No bug: the built program never printed anything the
+interpreter did not, in any way of running, and the copy counts of builds
+with and without the optimisation were identical on the 154 programs
+compared, which would show a wrongly skipped check even where nothing
+printed the value. Two sentences of the spec about copies were misleading
+and are fixed.

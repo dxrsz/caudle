@@ -1316,9 +1316,12 @@ instead, where every such value is a block.
 
 A value held in two places is copied when one of them is changed. That is
 what makes `let before = table` safe, and it is also the usual cause of a
-program that is unexpectedly slow: a copy of a large list kept alive while
-the original is added to in a loop copies the whole list each time. Run
-with `CAUDLE_COPY_STATS=1` to see how much was copied:
+program that is unexpectedly slow: a loop that takes a copy of a large
+list on each pass (`let before = table`, a struct that keeps it in a
+field) and then adds to the original copies the whole list each time. (One
+copy taken before the loop costs one copy.) Run compiled code or a built
+program (not `run --interp`) with `CAUDLE_COPY_STATS=1` to see how much
+was copied:
 `[copies] 600 values were copied ... 180000000 items in all (1440.0 MB)`.
 If the number is large, find the second holder (a `let` of the whole
 value, a struct that still has it in a field) and drop it, or read what you
