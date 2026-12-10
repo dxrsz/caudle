@@ -175,7 +175,11 @@ CAUDLE_RC_CHECK=1 check small /dev/null "$W/want" "an enum value held in its wor
 
 load wide
 { cat tests/wide.out; echo "exit 0"; } > "$W/want"
-CAUDLE_WIDE=1 CAUDLE_RC_CHECK=1 check wide /dev/null "$W/want" "lists of structs of numbers: every list operation, sharing, fields changed in place"
+CAUDLE_RC_CHECK=1 check wide /dev/null "$W/want" "lists of structs of numbers: every list operation, sharing, fields changed in place"
+
+load nums
+{ cat tests/nums.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check nums /dev/null "$W/want" "structs of numbers held as the numbers: variables, parameters, results, fields, options, maps, lambdas"
 
 load consts
 { cat tests/consts.out; echo "exit 0"; } > "$W/want"
@@ -818,6 +822,6 @@ r4 'fn main() {\n  print(1)\n  exit(3)\n}\n' > /dev/null
 CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q 'not counted: the program ended by `exit`'; reg $? "a program ended by exit says its blocks were not counted"
 
 r4 'struct P { x: int, y: int }\nfn main() {\n  var ps = [P { x: 1, y: 2 }]\n  let held = ps\n  for i in 0..3 {\n    ps[i].y = 7\n    print(ps[i].y + held[0].y)\n  }\n}\n' > /dev/null
-CAUDLE_WIDE=1 "$T" --db "$W/r4.db" build -o "$W/wide2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/wide2" > "$W/wide2.out" 2>&1; grep -q '^9$' "$W/wide2.out" && grep -q 'list index 1 is out of range (length 1)' "$W/wide2.out" && grep -q ' 1 values were copied' "$W/wide2.out"; reg $? "a list of structs of numbers: one copy when shared, the fault at the first index outside"
+"$T" --db "$W/r4.db" build -o "$W/wide2" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/wide2" > "$W/wide2.out" 2>&1; grep -q '^9$' "$W/wide2.out" && grep -q 'list index 1 is out of range (length 1)' "$W/wide2.out" && grep -q ' 1 values were copied' "$W/wide2.out"; reg $? "a list of structs of numbers: one copy when shared, the fault at the first index outside"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

@@ -2370,6 +2370,14 @@ HOT int64_t tr_wide_push(int64_t lw, int64_t v, int64_t k) {
   return 0;
 }
 
+/* Takes the last item off: where its fields still are, until the next push. */
+HOT int64_t *tr_wide_last(int64_t lw, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  if (l->len == 0) tr_die("pop from an empty list");
+  l->len--;
+  return l->d + l->len * k;
+}
+
 API int64_t tr_wide_pop(int64_t lw, int64_t k) {
   tr_list *l = (tr_list *)lw;
   if (l->len == 0) tr_die("pop from an empty list");

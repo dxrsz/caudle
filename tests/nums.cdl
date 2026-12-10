@@ -1,0 +1,131 @@
+struct P { x: int, y: int }
+struct F { a: float, on: bool, n: int }
+struct Box { p: P, name: text }
+struct Line { from: P, to: P }
+enum Shape { Dot(at: P), None }
+
+fn mk(x: int, y: int) -> P { return P { x: x, y: y } }
+
+fn add(a: P, b: P) -> P { return P { x: a.x + b.x, y: a.y + b.y } }
+
+fn grow(mut p: P, by: int) {
+  p.x = p.x + by
+  p.y = p.y * 2
+}
+
+fn swap_xy(mut p: P) { p = P { x: p.y, y: p.x } }
+
+fn find(ps: list[P], x: int) -> option[P] {
+  for p in ps {
+    if p.x == x { return some(p) }
+  }
+  return none
+}
+
+fn half(p: P) -> result[P] {
+  if p.x % 2 != 0 { return err("odd " + str(p.x)) }
+  return ok(P { x: p.x / 2, y: p.y })
+}
+
+fn both(p: P) -> (P, int) { return (add(p, p), p.x) }
+
+fn pick[T](a: T, b: T, first: bool) -> T {
+  if first { return a }
+  return b
+}
+
+fn longest[T](xs: list[T], f: fn(T) -> int) -> T {
+  var best = xs[0]
+  for x in xs {
+    if f(x) > f(best) { best = x }
+  }
+  return best
+}
+
+fn s(p: P) -> text { return "(" + str(p.x) + "," + str(p.y) + ")" }
+
+fn quarter(p: P) -> result[P] {
+  let h = half(p)?
+  return half(h)
+}
+
+fn main() {
+  var a = mk(1, 2)
+  let b = a
+  a.x = 10
+  grow(a, 5)
+  var c = add(a, b)
+  swap_xy(c)
+  print(s(a) + s(b) + s(c) + str(a == b) + str(b == mk(1, 2)) + str(a != c))
+  var bx = Box { p: a, name: "bx" }
+  bx.p.x = 7
+  grow(bx.p, 1)
+  let kept = bx.p
+  bx.p = mk(0, 0)
+  var ln = Line { from: kept, to: bx.p }
+  ln.to.y = 3
+  swap_xy(ln.from)
+  print(s(bx.p) + s(kept) + s(ln.from) + s(ln.to) + bx.name + str(ln == Line { from: mk(8, 8), to: mk(0, 3) }))
+  let ps = [a, b, c, mk(4, 4)]
+  let hit = find(ps, 4)
+  let miss = find(ps, 99)
+  let sh = [Shape.Dot(a), Shape.None, Shape.Dot(mk(2, 2))]
+  var t = 0
+  for x in sh {
+    match x {
+      Dot(at) { t = t + at.x + at.y }
+      None { t = t + 1000 }
+    }
+  }
+  print(str(is_some(hit)) + str(is_none(miss)) + s(value_or(miss, mk(-1, -1))) + s(value_or(hit, a)) + str(t))
+  match half(mk(6, 1)) {
+    Ok(p) { print(s(p)) }
+    Err(e) { print(e) }
+  }
+  match quarter(mk(6, 1)) {
+    Ok(p) { print(s(p)) }
+    Err(e) { print(e) }
+  }
+  let (d, n) = both(c)
+  let f = |p: P| p.x * p.y + a.x
+  let g = |k: int| add(a, mk(k, k))
+  print(s(d) + str(n) + " " + str(f(d)) + s(g(3)) + s(pick(a, b, false)) + s(longest(ps, |p| p.y - p.x)) + s(longest([b], f)))
+  var m: map[text, P] = {}
+  m["a"] = a
+  m["b"] = add(m["a"], b)
+  m["a"].x = 1
+  var mi: map[int, list[P]] = {}
+  mi[3] = [a]
+  push(mi[3], m["b"])
+  mi[3][0].y = 0
+  print(s(m["a"]) + s(m["b"]) + s(mi[3][0]) + s(mi[3][1]) + str(len(mi[3])))
+  var fs = [F { a: 1.5, on: true, n: 2 }]
+  var fv = fs[0]
+  fv.a = fv.a * float(fv.n)
+  fv.on = !fv.on
+  push(fs, fv)
+  fs[0].n = 9
+  let fl = fs[1]
+  print(str(fl.a) + str(fl.on) + str(fs[0].n) + str(fl == fv) + str(fs[0] == fv))
+  var grid: list[list[P]] = []
+  for i in 0..3 {
+    var row: list[P] = []
+    for j in 0..3 { push(row, mk(i, j)) }
+    push(grid, row)
+  }
+  var u = grid[1][2]
+  u.x = 50
+  grid[2][0] = u
+  grow(grid[0][1], 4)
+  var acc = mk(0, 0)
+  for row in grid {
+    for p in row { acc = add(acc, p) }
+  }
+  var w = mk(0, 0)
+  var i = 0
+  while i < 4 {
+    w = if i % 2 == 0 { add(w, a) } else { mk(w.y, w.x) }
+    i = i + 1
+  }
+  print(s(acc) + s(u) + s(grid[1][2]) + s(w) + s(pop(grid[2])) + str(len(grid[2])))
+}

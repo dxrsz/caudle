@@ -1456,15 +1456,24 @@ for that call calls it by name, so the C compiler can put it in line.
 The same sort: 0.21 s to 0.14 s, level with the one written for ints
 by hand (0.59 s before either change).
 
-Tried, and left off: a list of structs whose fields are all numbers
-holding the fields themselves, with no block for any item. A loop over
-fields by index went from 0.06 s to 0.01 s (50 million updates), and
-such a list takes the memory of its numbers alone. But an item taken
-out whole is then a block made on the spot, where before it shared the
-item's block: the round-fourteen simulator as first written, whose
-Dijkstra keeps a heap of structs and moves whole items, went from 9.4 s
-to 11.2 s on a loaded machine (10.5 s on the build before typed copies
-of type-parameter functions, which alone gave the 9.4). The code is in
-and tested (`CAUDLE_WIDE=1` turns it on for a build); it becomes the
-rule when a struct of numbers can be held in a variable without a
-block, as a small enum value already is.
+Structs of numbers without blocks (release builds). A struct whose
+fields are all ints, floats and bools (up to sixteen) is held as those
+numbers in variables, parameters and results, and a list of them holds
+the fields themselves; a block is made only where one is stored in a
+struct field, a map, an option or the like. A function handed to a
+type-parameter function by name is now called in its own typed form.
+
+- First try, lists only (items still blocks when taken out): the field
+  loop went 0.06 s to 0.01 s, but the round-fourteen simulator as first
+  written got slower, 9.4 s to 11.2 s, because its heap of structs moved
+  whole items and each became a fresh block. Left off until the rest was
+  done.
+- With variables, parameters and results held as numbers too: the same
+  first-written simulator, large run, 7 to 9 s (loaded machine) to 2.8 s,
+  with 91,632 blocks made on the small run where there were 4.2 million.
+  The agent's hand-packed final version takes 2.3 s, and the C it wrote
+  about 2.2 s, so the plain way of writing it is now within a third of
+  the hand-packed one.
+- Output of the simulator (three argument sets), the scripting machine
+  (34 scripts) and the toolkit unchanged; nothing left unfreed.
+  `CAUDLE_NARROW=1` builds the old way, for comparing.

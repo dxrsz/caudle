@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-45";
+pub const VERSION: &str = "cgen-46";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -45,7 +45,12 @@ enum Repr {
     /// One word, of a type parameter: whether it is counted is in the
     /// function's hidden parameter of this number, at run time.
     V(usize),
+    /// `tr_sN`: a struct of N numbers, held as the numbers themselves.
+    /// Nothing counts it; where a word is wanted it is copied to a block.
+    St(u8),
 }
+
+const ST: [&str; 17] = ["", "tr_s1", "tr_s2", "tr_s3", "tr_s4", "tr_s5", "tr_s6", "tr_s7", "tr_s8", "tr_s9", "tr_s10", "tr_s11", "tr_s12", "tr_s13", "tr_s14", "tr_s15", "tr_s16"];
 
 impl Repr {
     fn c(self) -> &'static str {
@@ -54,6 +59,7 @@ impl Repr {
             Repr::Res(_) => "tr_res",
             Repr::En { .. } => "tr_en",
             Repr::ResEn { .. } => "tr_res2",
+            Repr::St(k) => ST[k as usize],
         }
     }
     fn zero(self) -> &'static str {
@@ -67,6 +73,7 @@ impl Repr {
             Repr::Res(ok) => format!("tr_res_keep({c}, {})", ok as i64),
             Repr::En { refs, .. } => format!("tr_en_keep({c}, UINT64_C({refs}))"),
             Repr::ResEn { refs, .. } => format!("tr_res2_keep({c}, UINT64_C({refs}))"),
+            Repr::St(_) => c.to_string(),
         }
     }
     /// C that gives up this code's reference to `c`.
@@ -77,6 +84,7 @@ impl Repr {
             Repr::Res(ok) => format!("tr_res_free({c}, {})", ok as i64),
             Repr::En { refs, .. } => format!("tr_en_free({c}, UINT64_C({refs}))"),
             Repr::ResEn { refs, .. } => format!("tr_res2_free({c}, UINT64_C({refs}))"),
+            Repr::St(_) => "(void)0".to_string(),
         }
     }
     /// C for the word form of `c`, which this code owns and hands over.
@@ -86,6 +94,7 @@ impl Repr {
             Repr::Res(ok) => format!("tr_res_box({c}, {})", ok as i64),
             Repr::En { unit, refs } => format!("tr_en_box({c}, UINT64_C({unit}), UINT64_C({refs}))"),
             Repr::ResEn { unit, refs } => format!("tr_res2_box({c}, UINT64_C({unit}), UINT64_C({refs}))"),
+            Repr::St(k) => format!("tr_wide_block((({}[]){{ {c} }})[0].f, {k})", ST[k as usize]),
         }
     }
     /// C for this form of the word `c`, which this code owns and hands over.
@@ -95,6 +104,7 @@ impl Repr {
             Repr::Res(ok) => format!("tr_res_un({c}, {})", ok as i64),
             Repr::En { .. } => format!("tr_en_un({c})"),
             Repr::ResEn { .. } => format!("tr_res2_un({c})"),
+            Repr::St(k) => format!("{}_un({c})", ST[k as usize]),
         }
     }
 }
@@ -244,7 +254,10 @@ fn repr(db: &Db, unbox: bool, ty: &Ty) -> Repr {
             Some((unit, refs)) => Repr::ResEn { unit, refs },
             None => Repr::Res(is_ref(t, &handle(db))),
         },
-        t => flat(db, t).map_or(Repr::W, |(unit, refs)| Repr::En { unit, refs }),
+        t => match nums(db, t) {
+            Some(k) => Repr::St(k as u8),
+            None => flat(db, t).map_or(Repr::W, |(unit, refs)| Repr::En { unit, refs }),
+        },
     }
 }
 
@@ -289,7 +302,7 @@ struct Insts {
 /// by name, which the C compiler can then put in line.
 #[derive(Clone, PartialEq)]
 enum Fixed {
-    Named(String),
+    Named(String, usize),
     Here(String, usize, usize),
 }
 
@@ -307,16 +320,21 @@ thread_local! {
     static UNTYPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// For a list of structs whose fields are all numbers, in a program whose
-/// lists of them hold the fields: how many fields.
-fn wide(db: &Db, list: &Ty) -> Option<usize> {
+/// For a struct whose fields are all numbers (up to sixteen), in a program
+/// that holds such structs as their numbers: how many fields.
+fn nums(db: &Db, t: &Ty) -> Option<usize> {
     if !WIDE.with(|w| w.get()) {
         return None;
     }
-    let Ty::List(item) = list else { return None };
-    let Ty::Struct(n) = &**item else { return None };
+    let Ty::Struct(n) = t else { return None };
     let ItemKind::Struct(fields) = &db.get(n).ok()?.item.kind else { return None };
-    (!fields.is_empty() && fields.len() <= 64 && fields.iter().all(|f| matches!(f.ty, Ty::Int | Ty::Float | Ty::Bool))).then_some(fields.len())
+    (!fields.is_empty() && fields.len() <= 16 && fields.iter().all(|f| matches!(f.ty, Ty::Int | Ty::Float | Ty::Bool))).then_some(fields.len())
+}
+
+/// For a list of such structs, which holds their fields: how many fields.
+fn wide(db: &Db, list: &Ty) -> Option<usize> {
+    let Ty::List(item) = list else { return None };
+    nums(db, item)
 }
 
 /// `list[i]` where the list is such a one: the list, the index, the fields.
@@ -352,7 +370,7 @@ fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty, given: Given) -> Opti
         let fixed: Vec<String> = given
             .iter()
             .map(|(slot, g)| match g {
-                Fixed::Named(n) => format!("{slot}={n}"),
+                Fixed::Named(n, _) => format!("{slot}={n}"),
                 Fixed::Here(n, ..) => format!("{slot}={n}"),
             })
             .collect();
@@ -736,7 +754,7 @@ impl<'a> Gen<'a> {
 
     /// Whether a value of this type, held as `r`, can own a reference.
     fn tracked(&self, r: Repr, t: &Ty) -> bool {
-        r != Repr::W || self.is_ref(t)
+        !matches!(r, Repr::St(_)) && (r != Repr::W || self.is_ref(t))
     }
 
     /// How a value of this type is held when it is one word: as a word, or
@@ -790,6 +808,7 @@ impl<'a> Gen<'a> {
 
     /// A value this code has just made or been given, in a temporary.
     fn fresh(&mut self, c: String, r: Repr, owned: bool) -> Val {
+        let owned = owned && !matches!(r, Repr::St(_));
         if owned {
             self.live.push((c.clone(), r));
         }
@@ -961,6 +980,8 @@ impl<'a> Gen<'a> {
             EK::Local(_, slot) if self.mutp[*slot] => return format!("(int64_t *)v{slot}"),
             EK::Local(_, slot) => return format!("&v{slot}"),
             EK::Context(_, id, _) => format!("(int64_t *)tr_ctx_slot(INT64_C({id}))"),
+            // (A field of a struct held as its numbers.)
+            EK::Field(o, _, idx) if self.numbers(o).is_some() => return format!("&v{}.f[{idx}]", self.numbers(o).unwrap()),
             // (A field of an item whose list holds the fields themselves.)
             EK::Field(o, _, idx) if wide_item(self.db, o).is_some() => {
                 let (l, _, k) = wide_item(self.db, o).unwrap();
@@ -1129,6 +1150,18 @@ impl<'a> Gen<'a> {
                 let parts: Vec<&Expr> = parts.iter().collect();
                 self.record(&parts, 0, None)
             }
+            EK::StructLit(_, fields) if matches!(self.repr(&e.ty), Repr::St(_)) => {
+                let r = self.repr(&e.ty);
+                let mut vals: Vec<(usize, String)> = Vec::new();
+                for (_, x, idx) in fields {
+                    let v = self.expr(x);
+                    vals.push((*idx, self.temp(&v)));
+                }
+                vals.sort();
+                let list: Vec<&str> = vals.iter().map(|v| v.1.as_str()).collect();
+                let t = self.temp_as(r, &format!("{{ {{ {} }} }}", list.join(", ")));
+                Val { c: t, r, owned: false }
+            }
             EK::StructLit(_, fields) => {
                 let vals: Vec<(usize, String)> = fields.iter().map(|(_, x, idx)| (*idx, self.held_word(x))).collect();
                 let h = handle(self.db);
@@ -1146,9 +1179,8 @@ impl<'a> Gen<'a> {
                 let t = self.temp(&format!("tr_wide_new({}, {k})", items.len()));
                 let made = self.fresh(t.clone(), Repr::W, true);
                 for x in items {
-                    let v = self.word(x);
-                    self.line(&format!("tr_wide_push({t}, {}, {k});", v.c));
-                    self.done(&v);
+                    let v = self.numbered(x);
+                    self.line(&format!("*({} *)tr_wide_room({t}, {k}) = {v};", ST[k]));
                 }
                 made
             }
@@ -1379,24 +1411,21 @@ impl<'a> Gen<'a> {
             }
             // A struct written out and pushed onto a list that holds its
             // items' fields: each field goes straight to its place.
-            EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "push" && wide(self.db, &args[0].ty).is_some() && matches!(unheld(&args[1]).kind, EK::StructLit(..)) => {
+            EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "push" && wide(self.db, &args[0].ty).is_some() => {
                 let k = wide(self.db, &args[0].ty).unwrap();
-                let EK::StructLit(_, fields) = &unheld(&args[1]).kind else { unreachable!() };
                 let mut keys = Vec::new();
                 self.keys(&args[0], &mut keys);
-                let mut vals = Vec::new();
-                for (_, x, idx) in fields {
-                    let v = self.expr(x);
-                    vals.push((*idx, self.temp(&v)));
-                }
+                let v = self.numbered(&args[1]);
                 let at = self.place(&args[0], &mut keys.into_iter());
-                self.tmp += 1;
-                let q = format!("q{}", self.tmp);
-                self.line(&format!("int64_t *{q} = tr_wide_room(tr_own((int64_t){at}), {k});"));
-                for (idx, v) in vals {
-                    self.line(&format!("{q}[{idx}] = {v};"));
-                }
+                self.line(&format!("*({} *)tr_wide_room(tr_own((int64_t){at}), {k}) = {v};", ST[k]));
                 plain("0".into())
+            }
+            // An item taken off the end of such a list: its numbers.
+            EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "pop" && wide(self.db, &args[0].ty).is_some() => {
+                let k = wide(self.db, &args[0].ty).unwrap();
+                let at = self.place_now(&args[0]);
+                let t = self.temp_as(Repr::St(k as u8), &format!("*({} *)tr_wide_last(tr_own((int64_t){at}), {k})", ST[k]));
+                Val { c: t, r: Repr::St(k as u8), owned: false }
             }
             // `sort_by` hands the runtime the address of the comparing function.
             EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "sort_by" => {
@@ -1438,6 +1467,11 @@ impl<'a> Gen<'a> {
                 let (takes, gives) = match callee {
                     Callee::Fn(_) if inst.is_some() => shape_of(self.db, true, &inst.as_ref().unwrap().1),
                     Callee::Fn(id) if self.unbox => shape(self.db, true, *id),
+                    // (One this function was written for: in its own forms.)
+                    Callee::Local(slot) if self.fixed.iter().any(|(s, g)| s == slot && matches!(g, Fixed::Named(..))) => {
+                        let Some((_, Fixed::Named(_, id))) = self.fixed.iter().find(|(s, _)| s == slot) else { unreachable!() };
+                        shape(self.db, true, *id)
+                    }
                     _ => (vec![Repr::W; args.len()], Repr::W),
                 };
                 // What it changes where it is: the first argument of some
@@ -1518,7 +1552,7 @@ impl<'a> Gen<'a> {
                     // (Few arguments: the usual shapes are called in line.)
                     // (One this function was written for: by name.)
                     Callee::Local(slot) if self.fixed.iter().any(|(s, _)| s == slot) => match &self.fixed.iter().find(|(s, _)| s == slot).unwrap().1 {
-                        Fixed::Named(name) => format!("{name}({})", codes.join(", ")),
+                        Fixed::Named(name, _) => format!("{name}({})", codes.join(", ")),
                         Fixed::Here(name, _, caps) => {
                             let mut list: Vec<String> = codes.iter().map(|c| c.to_string()).collect();
                             list.extend((0..*caps).map(|i| format!("((int64_t *)v{slot})[{}]", i + 2)));
@@ -1538,7 +1572,6 @@ impl<'a> Gen<'a> {
                     }
                     Callee::Rt(i) => {
                         // (The same on a list that holds its items' fields.)
-                        let k = args.iter().map(|a| &a.ty).chain(std::iter::once(&e.ty)).find_map(|t| wide(self.db, t));
                         let name = RT[*i].0;
                         let known = match name {
                             "push" | "pop" | "insert" | "remove_at" | "repeat" | "reverse" | "slice" => Some(name),
@@ -1550,11 +1583,16 @@ impl<'a> Gen<'a> {
                             "list_contains" => Some("contains"),
                             _ => None,
                         };
-                        let passes = matches!(name, "list_len" | "truncate" | "eq" | "copy" | "held" | "itself" | "map_get" | "map_get_or" | "map_set" | "map_has" | "map_remove" | "map_len");
+                        // (Of the list worked on, or the one made; not of an item.)
+                        let k = match (known, name) {
+                            (Some(_), "repeat" | "list_new") => wide(self.db, &e.ty),
+                            (Some(_), _) => wide(self.db, &args[0].ty),
+                            _ => args.iter().map(|a| &a.ty).chain(std::iter::once(&e.ty)).find_map(|t| wide(self.db, t)),
+                        };
                         match (k, known) {
                             (Some(k), Some(n)) => format!("tr_wide_{n}({}, {k})", codes.join(", ")),
-                            (Some(k), None) if !passes && wide(self.db, &e.ty).is_some() => format!("tr_widen(tr_{name}({}), {k})", codes.join(", ")),
-                            (Some(_), None) if !passes => panic!("`{name}` is not written for a list that holds its items' fields"),
+                            // (A map holds each of its values as a block.)
+                            (Some(k), None) if name == "map_values" => format!("tr_widen(tr_{name}({}), {k})", codes.join(", ")),
                             _ => format!("tr_{name}({})", codes.join(", ")),
                         }
                     }
@@ -1624,15 +1662,27 @@ impl<'a> Gen<'a> {
                     if !within {
                         self.line(&format!("if ((uint64_t){i} >= (uint64_t){len}) tr_range({i}, {len});"));
                     }
-                    let t = self.temp(&format!("tr_wide_block({items} + {i} * {k}, {k})"));
-                    return self.fresh(t, Repr::W, true);
+                    let t = self.temp_as(Repr::St(k as u8), &format!("*({} *)({items} + {i} * {k})", ST[k]));
+                    return Val { c: t, r: Repr::St(k as u8), owned: false };
                 }
                 let l = self.word(l);
                 let i = self.expr(i);
-                let t = self.temp(&format!("tr_wide_get({}, {i}, {k})", l.c));
-                let v = self.fresh(t, Repr::W, true);
+                let t = self.temp_as(Repr::St(k as u8), &format!("*({} *)tr_wide_at({}, {i}, {k})", ST[k], l.c));
                 self.done(&l);
-                v
+                Val { c: t, r: Repr::St(k as u8), owned: false }
+            }
+            // A field of a struct held as its numbers.
+            EK::Field(o, _, idx) if matches!(self.repr(&o.ty), Repr::St(_)) && !matches!(&unheld(o).kind, EK::Local(_, s) if self.slots[*s] == Repr::W) => {
+                let v = self.val(o);
+                match v.r {
+                    Repr::St(_) => plain(self.temp(&format!("{}.f[{idx}]", v.c))),
+                    _ => {
+                        let o = self.to(v, &o.ty, Repr::W);
+                        let t = self.temp(&format!("((int64_t *){})[{idx}]", o.c));
+                        self.done(&o);
+                        plain(t)
+                    }
+                }
             }
             EK::Field(o, _, idx) => {
                 // (A variant's field, named by a `match mut`, may be in
@@ -2054,7 +2104,7 @@ impl<'a> Gen<'a> {
             }
             let fixed = match &unheld(a).kind {
                 EK::FnRef(_, fid) => match &self.db.defs.get(fid).map(|d| &d.item.kind) {
-                    Some(ItemKind::Fn(g)) if g.tparams.is_empty() => Some(Fixed::Named(entry(self.db, true, *fid))),
+                    Some(ItemKind::Fn(g)) if g.tparams.is_empty() => Some(Fixed::Named(format!("tn_f{fid}"), *fid)),
                     _ => None,
                 },
                 EK::Lambda(l) if l.captures.len() <= 2 => Some(Fixed::Here(format!("tn_l{}{}_{}", self.id, self.suffix, l.index), l.params.len(), l.captures.len())),
@@ -2078,6 +2128,22 @@ impl<'a> Gen<'a> {
         }
         let p = path_of(l)?;
         lists.iter().find(|x| x.0 == p).map(|x| x.1)
+    }
+
+    /// The local a struct held as its numbers is in, if the expression is
+    /// such a local.
+    fn numbers(&self, o: &Expr) -> Option<usize> {
+        match &unheld(o).kind {
+            EK::Local(_, slot) if matches!(self.slots[*slot], Repr::St(_)) && !self.mutp[*slot] => Some(*slot),
+            _ => None,
+        }
+    }
+
+    /// A struct of numbers as those numbers: C of type `tr_sN`.
+    fn numbered(&mut self, e: &Expr) -> String {
+        let r = self.repr(&e.ty);
+        let v = self.val(e);
+        self.to(v, &e.ty, r).c
     }
 
     /// Where the fields of item `i` of a lifted list that holds them are,
@@ -2144,21 +2210,18 @@ impl<'a> Gen<'a> {
                     let within = self.inside(l, i);
                     let i = self.expr(i);
                     let i = self.temp(&i);
-                    let v = self.word(value);
+                    let v = self.numbered(value);
                     let at = self.wide_slot(l, &i, k, within);
-                    self.line(&format!("memcpy({at}, (void *){}, {k} * 8);", v.c));
-                    self.done(&v);
+                    self.line(&format!("*({} *){at} = {v};", ST[k]));
                 }
                 EK::Index(l, i) if wide(self.db, &l.ty).is_some() => {
                     let k = wide(self.db, &l.ty).unwrap();
                     let mut keys = Vec::new();
                     self.keys(l, &mut keys);
                     let i = self.expr(i);
-                    let v = self.word(value);
-                    let v = self.hold(v, &value.ty);
+                    let v = self.numbered(value);
                     let at = self.place(l, &mut keys.into_iter());
-                    self.line(&format!("tr_wide_set(tr_own((int64_t){at}), {i}, {}, {k});", v.c));
-                    self.done(&v);
+                    self.line(&format!("*({} *)tr_wide_at(tr_own((int64_t){at}), {i}, {k}) = {v};", ST[k]));
                 }
                 EK::Index(l, i) if self.lifted(l).is_some() => {
                     let (list, len, items, own) = self.lifted(l).unwrap();
@@ -2223,6 +2286,8 @@ impl<'a> Gen<'a> {
                     let v = self.held_word(value);
                     let mut keys = keys.into_iter();
                     let b = match wide_item(self.db, o) {
+                        // (Where the struct's numbers are, in a variable.)
+                        _ if self.numbers(o).is_some() => self.temp(&format!("(int64_t)v{}.f", self.numbers(o).unwrap())),
                         // (Where the item's fields are in its list.)
                         Some((l, _, k)) => {
                             let p = self.place(l, &mut keys);
@@ -2326,12 +2391,19 @@ impl<'a> Gen<'a> {
                 if !self.release {
                     self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
                 }
-                let item = match wide(self.db, &list.ty) {
-                    Some(k) => self.temp(&format!("tr_wide_get({h}, {i}, {k})")),
-                    None => self.temp(&format!("tr_list_get({h}, {i})")),
-                };
                 let Ty::List(of) = &list.ty else { unreachable!() };
-                self.init_word(*slot, item, of);
+                match wide(self.db, &list.ty) {
+                    Some(k) => {
+                        let r = Repr::St(k as u8);
+                        let item = self.temp_as(r, &format!("*({} *)tr_wide_at({h}, {i}, {k})", ST[k]));
+                        let c = self.own(Val { c: item, r, owned: false }, of, self.slots[*slot]);
+                        self.init(*slot, &c);
+                    }
+                    None => {
+                        let item = self.temp(&format!("tr_list_get({h}, {i})"));
+                        self.init_word(*slot, item, of);
+                    }
+                }
                 for st in body {
                     self.stmt(st);
                 }
@@ -2544,13 +2616,9 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
 /// `only` limits the functions included (a browser build takes just what it
 /// needs); `visible` makes the runtime's functions linkable from outside.
 pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize], only: Option<&BTreeSet<usize>>, visible: bool) -> String {
-    // (Linked Rust code, and a page, are given lists of blocks.) Not yet
-    // the rule: a loop over the fields of such a list is several times
-    // faster, but taking a whole item out makes a block where before it
-    // shared one, and code that moves whole items (a heap of structs)
-    // measured a fifth slower. CAUDLE_WIDE=1 turns it on, until a struct
-    // of numbers can be held in a variable without a block too.
-    WIDE.with(|w| w.set(!visible && rust.is_empty() && std::env::var_os("CAUDLE_WIDE").is_some()));
+    // (Linked Rust code, and a page, are given blocks. CAUDLE_NARROW=1
+    // gives every build blocks, to tell the two apart when measuring.)
+    WIDE.with(|w| w.set(!visible && rust.is_empty() && std::env::var_os("CAUDLE_NARROW").is_none()));
     UNTYPED.with(|u| u.set(false));
     let mut c = release_unit_once(db, main, runtime, rust, only, visible);
     if UNTYPED.with(|u| u.get()) && WIDE.with(|w| w.get()) {
@@ -2563,6 +2631,11 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
 
 fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize], only: Option<&BTreeSet<usize>>, visible: bool) -> String {
     let mut c = format!("#define TR_STATIC\n{}{runtime}\n", if rust.is_empty() && !visible { "" } else { "#define TR_EXTERN\n" });
+    // A struct of N numbers held as the numbers, and one taken out of a
+    // block this code owned.
+    for k in 1..=16 {
+        c.push_str(&format!("typedef struct {{ int64_t f[{k}]; }} tr_s{k};\nstatic inline tr_s{k} tr_s{k}_un(int64_t w) {{ tr_s{k} s; memcpy(&s, (void *)w, {k} * 8); tr_drop(w); return s; }}\n"));
+    }
     for id in rust {
         c.push_str(&format!("extern int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
     }
