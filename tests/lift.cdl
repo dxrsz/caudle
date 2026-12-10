@@ -77,4 +77,41 @@ fn main() {
     push(rows[i], 9)
   }
   print(str(total(rows[0]) + total(rows[1])) + " " + str(total(rows2[0]) + total(rows2[1])))
+  print(fields())
+}
+
+struct Img { w: int, px: list[int], tag: text }
+struct Wrap { im: Img, n: int }
+
+fn paint(mut im: Img, k: int) {
+  for i in range(0, len(im.px)) { im.px[i] = im.px[i] + k + im.w }
+}
+
+fn fields() -> int {
+  var a = Img { w: 2, px: [1, 2, 3], tag: "a" }
+  let b = a
+  let held = a.px
+  paint(a, 10)
+  var t = a.px[0] + a.px[2] + b.px[0] + held[2]
+  // The list is taken as a value part-way: the next write copies.
+  var c = Img { w: 0, px: [5, 5, 5, 5], tag: "c" }
+  var seen = [c.px]
+  for i in range(0, 4) {
+    c.px[i] = i
+    if i == 1 { push(seen, c.px) }
+  }
+  t += seen[0][0] * 1000 + seen[1][1] * 100 + seen[1][3] * 10 + c.px[3]
+  // Inside another struct, itself shared.
+  var w = Wrap { im: Img { w: 1, px: [0, 0], tag: "w" }, n: 2 }
+  let w2 = w
+  for i in range(0, w.n) { w.im.px[i] = w.im.px[i] + 7 + w.im.w }
+  t += w.im.px[1] * 3 + w2.im.px[1]
+  // Another field is changed in the loop.
+  var d = Img { w: 0, px: [1, 1, 1], tag: "d" }
+  let d2 = d
+  for i in range(0, 3) {
+    d.w = d.w + 1
+    d.px[i] = d.w
+  }
+  return t + d.px[2] * 7 + d2.px[2] + d2.w
 }

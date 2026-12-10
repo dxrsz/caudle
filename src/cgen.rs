@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-35";
+pub const VERSION: &str = "cgen-36";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -303,7 +303,11 @@ fn quiet(x: &Expr) -> bool {
 /// variable again. (C cannot do this itself: for all it knows, any write
 /// of a number changes the list's length.)
 struct Lifted {
-    slot: usize,
+    /// The local, or the field of a local, that holds the list. (For a
+    /// field: the loop reads the local's other fields at most, and takes
+    /// neither the list nor anything it is inside as a value, so nothing
+    /// else comes to hold it.)
+    path: Path,
     /// The C locals: the list, its length, its items, whether it is this
     /// code's own yet.
     list: String,
@@ -312,20 +316,55 @@ struct Lifted {
     own: String,
 }
 
-/// What a loop does with each list it names: (items read or lengths taken,
-/// items written, anything else). `bound` are the locals it declares.
+/// A local, or a field of one (of a field of one...): the local's slot and
+/// the position of each field.
+type Path = (usize, Vec<usize>);
+
+fn path_of(e: &Expr) -> Option<Path> {
+    match &unheld(e).kind {
+        EK::Local(_, slot) => Some((*slot, Vec::new())),
+        EK::Field(o, _, idx) => {
+            let mut p = path_of(o)?;
+            p.1.push(*idx);
+            Some(p)
+        }
+        _ => None,
+    }
+}
+
+/// What a loop does with each list it names by a path: how often it reads
+/// an item or takes the length, how often it writes an item, the list as
+/// first written, and whether everything so named was a list.
 #[derive(Default)]
 struct Uses {
-    of: std::collections::HashMap<usize, (u32, u32, bool)>,
+    of: std::collections::HashMap<Path, (u32, u32, Option<Expr>, bool)>,
+    /// The locals used whole in any other way (assigned, passed on, changed
+    /// through, declared in the loop), and the fields read as values.
+    whole: std::collections::HashSet<usize>,
+    read: Vec<Path>,
 }
 
 impl Uses {
+    fn item(&mut self, l: &Expr, write: bool) {
+        let Some(p) = path_of(l) else { return };
+        let u = self.of.entry(p).or_insert((0, 0, None, true));
+        if write {
+            u.1 += 1;
+        } else {
+            u.0 += 1;
+        }
+        u.3 &= matches!(l.ty, Ty::List(_));
+        if u.2.is_none() {
+            u.2 = Some(unheld(l).clone());
+        }
+    }
+
     fn other(&mut self, e: &Expr) {
         if let EK::Local(_, slot) = &e.kind {
-            self.of.entry(*slot).or_default().2 = true;
+            self.whole.insert(*slot);
         }
         if let EK::Match(s) = &e.kind {
-            self.stmt(db_none(), s, true);
+            self.stmt(None, s, true);
         }
         for k in kids(e) {
             self.other(k);
@@ -334,15 +373,11 @@ impl Uses {
 
     fn expr(&mut self, g: &Gen, e: &Expr) {
         match &e.kind {
-            EK::Index(l, i) if matches!(unheld(l).kind, EK::Local(..)) => {
-                let EK::Local(_, slot) = &unheld(l).kind else { unreachable!() };
-                self.of.entry(*slot).or_default().0 += 1;
+            EK::Index(l, i) if path_of(l).is_some() => {
+                self.item(l, false);
                 self.expr(g, i);
             }
-            EK::Call(name, args, _) if name == "@list_len" && args.len() == 1 && matches!(unheld(&args[0]).kind, EK::Local(..)) => {
-                let EK::Local(_, slot) = &unheld(&args[0]).kind else { unreachable!() };
-                self.of.entry(*slot).or_default().0 += 1;
-            }
+            EK::Call(name, args, _) if name == "@list_len" && args.len() == 1 && path_of(&args[0]).is_some() => self.item(&args[0], false),
             EK::Call(_, args, callee) => {
                 let changes: Option<Vec<bool>> = match callee {
                     Callee::Fn(id) => Some(muts(g.db, *id)),
@@ -358,7 +393,11 @@ impl Uses {
                     }
                 }
             }
-            EK::Local(_, slot) => self.of.entry(*slot).or_default().2 = true,
+            EK::Local(_, slot) => {
+                self.whole.insert(*slot);
+            }
+            // A field read as a value: something else may now hold it.
+            EK::Field(..) if path_of(e).is_some() => self.read.push(path_of(e).unwrap()),
             EK::Match(s) => self.stmt(Some(g), s, false),
             _ => {
                 for k in kids(e) {
@@ -369,7 +408,7 @@ impl Uses {
     }
 
     fn bind(&mut self, slot: usize) {
-        self.of.entry(slot).or_default().2 = true;
+        self.whole.insert(slot);
     }
 
     fn block(&mut self, g: Option<&Gen>, body: &[Stmt], all: bool) {
@@ -378,7 +417,7 @@ impl Uses {
         }
     }
 
-    /// `all`: everything named counts as "anything else".
+    /// `all`: everything named counts as used whole.
     fn stmt(&mut self, g: Option<&Gen>, s: &Stmt, all: bool) {
         let ex = |u: &mut Uses, e: &Expr| match g {
             Some(g) if !all => u.expr(g, e),
@@ -397,9 +436,8 @@ impl Uses {
             }
             SK::Assign(target, value) => {
                 match (&target.kind, g) {
-                    (EK::Index(l, i), Some(_)) if !all && matches!(unheld(l).kind, EK::Local(..)) => {
-                        let EK::Local(_, slot) = &unheld(l).kind else { unreachable!() };
-                        self.of.entry(*slot).or_default().1 += 1;
+                    (EK::Index(l, i), Some(_)) if !all && path_of(l).is_some() => {
+                        self.item(l, true);
                         ex(self, i);
                     }
                     _ => self.other(target),
@@ -457,10 +495,6 @@ impl Uses {
             SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
         }
     }
-}
-
-fn db_none<'a, 'b>() -> Option<&'a Gen<'b>> {
-    None
 }
 
 fn muts(db: &Db, id: usize) -> Vec<bool> {
@@ -1482,109 +1516,51 @@ impl<'a> Gen<'a> {
     fn lift(&mut self, s: &Stmt) {
         let mut uses = Uses::default();
         uses.stmt(Some(self), s, false);
-        let mut found: Vec<(usize, u32)> = uses.of.iter().filter(|(_, u)| !u.2 && u.0 + u.1 > 0).map(|(slot, u)| (*slot, u.1)).collect();
-        found.sort();
-        for (slot, writes) in found {
-            if self.hoisted.iter().any(|h| h.slot == slot) || self.slots[slot] != Repr::W {
+        let mut found: Vec<(Path, u32, Expr)> = Vec::new();
+        for (p, (_, writes, l, list)) in &uses.of {
+            // (Only a list: text and maps are indexed too.)
+            let (true, Some(l)) = (*list, l) else { continue };
+            if uses.whole.contains(&p.0) || self.slots[p.0] != Repr::W || self.hoisted.iter().any(|h| h.path.0 == p.0) {
                 continue;
             }
-            // (Only a list: text and maps are indexed too. And one written
-            // to holds numbers, which need no counting.)
-            let Some(elem) = self.lifts(s, slot) else { continue };
-            if writes > 0 && !matches!(elem, Ty::Int | Ty::Float | Ty::Bool) {
+            // (Read as a value, it or what holds it may be held elsewhere
+            // by the time of a write.)
+            if uses.read.iter().any(|q| q.0 == p.0 && p.1.starts_with(&q.1)) {
+                continue;
+            }
+            // (One written to holds numbers, which need no counting.)
+            let Ty::List(elem) = &l.ty else { continue };
+            if *writes > 0 && !matches!(**elem, Ty::Int | Ty::Float | Ty::Bool) {
+                continue;
+            }
+            found.push((p.clone(), *writes, l.clone()));
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        // (One list for each local: two fields of one struct would each
+        // make the struct this code's own, and move the other.)
+        found.dedup_by(|a, b| a.0 .0 == b.0 .0);
+        for (path, _, l) in found {
+            let now = self.word(&l);
+            if now.owned || now.r != Repr::W {
+                self.done(&now);
                 continue;
             }
             self.tmp += 1;
             let k = self.tmp;
-            let h = Lifted { slot, list: format!("hl{k}"), len: format!("hn{k}"), items: format!("hd{k}"), own: format!("ho{k}") };
-            let now = if self.mutp[slot] { format!("(*(int64_t *)v{slot})") } else { format!("v{slot}") };
-            self.line(&format!("int64_t {} = {now}; int64_t {} = ((tr_list *){})->len; int64_t *{} = ((tr_list *){})->d; int {} = 0;", h.list, h.len, h.list, h.items, h.list, h.own));
+            let h = Lifted { path, list: format!("hl{k}"), len: format!("hn{k}"), items: format!("hd{k}"), own: format!("ho{k}") };
+            self.line(&format!("int64_t {} = {}; int64_t {} = ((tr_list *){})->len; int64_t *{} = ((tr_list *){})->d; int {} = 0;", h.list, now.c, h.len, h.list, h.items, h.list, h.own));
             self.line(&format!("(void){};", h.own));
             self.hoisted.push(h);
         }
     }
 
-    /// The item type of the list in a local, from where a loop indexes it;
-    /// nothing if what is indexed is not a list.
-    fn lifts(&self, s: &Stmt, slot: usize) -> Option<Ty> {
-        fn in_expr(e: &Expr, slot: usize, out: &mut Option<Option<Ty>>) {
-            if let EK::Local(_, at) = &e.kind {
-                if *at == slot {
-                    let t = match &e.ty {
-                        Ty::List(t) => Some((**t).clone()),
-                        _ => None,
-                    };
-                    if out.is_none() || t.is_none() {
-                        *out = Some(t);
-                    }
-                }
-            }
-            if let EK::Match(s) = &e.kind {
-                in_stmt(s, slot, out);
-            }
-            if let EK::Call(_, args, _) = &e.kind {
-                // (`kids` covers these; `@held` marks are calls too.)
-                let _ = args;
-            }
-            for k in kids(e) {
-                in_expr(k, slot, out);
-            }
-        }
-        fn in_block(b: &[Stmt], slot: usize, out: &mut Option<Option<Ty>>) {
-            for s in b {
-                in_stmt(s, slot, out);
-            }
-        }
-        fn in_stmt(s: &Stmt, slot: usize, out: &mut Option<Option<Ty>>) {
-            match &s.kind {
-                SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => in_expr(e, slot, out),
-                SK::Assign(a, b) => {
-                    in_expr(a, slot, out);
-                    in_expr(b, slot, out);
-                }
-                SK::If(c, a, b) => {
-                    in_expr(c, slot, out);
-                    in_block(a, slot, out);
-                    in_block(b, slot, out);
-                }
-                SK::While(c, b) => {
-                    in_expr(c, slot, out);
-                    in_block(b, slot, out);
-                }
-                SK::For { lo, hi, body, .. } => {
-                    in_expr(lo, slot, out);
-                    in_expr(hi, slot, out);
-                    in_block(body, slot, out);
-                }
-                SK::ForEach { list, body, .. } => {
-                    in_expr(list, slot, out);
-                    in_block(body, slot, out);
-                }
-                SK::Match { subject, arms, els, .. } => {
-                    in_expr(subject, slot, out);
-                    for arm in arms {
-                        in_block(&arm.body, slot, out);
-                    }
-                    if let Some(b) = els {
-                        in_block(b, slot, out);
-                    }
-                }
-                SK::With { value, body, .. } => {
-                    in_expr(value, slot, out);
-                    in_block(body, slot, out);
-                }
-                SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
-            }
-        }
-        let mut out = None;
-        in_stmt(s, slot, &mut out);
-        out.flatten()
-    }
-
     /// The lifted list an expression names, if it is one.
     fn lifted(&self, l: &Expr) -> Option<(String, String, String, String)> {
-        let EK::Local(_, slot) = &unheld(l).kind else { return None };
-        self.hoisted.iter().find(|h| h.slot == *slot).map(|h| (h.list.clone(), h.len.clone(), h.items.clone(), h.own.clone()))
+        if self.hoisted.is_empty() {
+            return None;
+        }
+        let p = path_of(l)?;
+        self.hoisted.iter().find(|h| h.path == p).map(|h| (h.list.clone(), h.len.clone(), h.items.clone(), h.own.clone()))
     }
 
     fn stmt_inner(&mut self, s: &Stmt) {
