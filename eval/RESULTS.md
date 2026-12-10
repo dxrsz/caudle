@@ -594,3 +594,56 @@ ends):
 The Tern builds of both programs are now faster than the Rust builds on
 these scripts. They are two agent-written programs per product, neither
 tuned by hand, so it is a statement about these programs.
+
+## Value semantics: porting the two large programs
+
+Tern changed from sharing lists, maps and structs by reference to every
+value being its own (see SPEC.md, "Values, and changing them"). Depot and
+Quiver were written under the old rule, so they were ported: a script
+(`port.py`) applied what the checker's messages spell out (`let` to `var`,
+parameters to `mut`), then one agent per program did the rest, with the
+hidden examples as the test. `built/depot.tn` and `built/quiver.tn` are the
+ported programs.
+
+| | Depot | Quiver |
+|---|---|---|
+| Checker errors left after the script | 103 | 12 |
+| Silent changes of meaning found and fixed | 46 functions | 25 places |
+| ... of which a checker note pointed at | 28 | 14 |
+| Hidden examples matching, before and after | 71 of 72, 71 of 72 | 55 of 55, 55 of 55 |
+| Speed script, before and after | 0.25 s, 0.30 s | 0.44 s, 0.44 s |
+| Rust on the same script | 0.34 s | 0.55 s |
+| Blocks never freed, before and after | 0, 0 | 1.1 million, 0 |
+| The agent's time, tokens, tool calls | 16 min, 282,000, 68 | 13 min, 245,000, 60 |
+
+What the ports showed:
+
+- The checker's errors were the small part. Most of the work was code that
+  took a second name for something (`var o = lookup(d, id)?`) and changed
+  it, which now changes a copy and is not an error. Depot checked cleanly
+  with 70 of 72 examples passing while about forty command handlers were
+  still wrong: the examples that exercise them are few.
+- Quiver was built on two structs that referred to each other (each graph
+  to the database, the database to its graphs). That cannot exist now, and
+  it had to be redesigned around one graph that holds the database. This
+  was also the 1.1 million blocks it never freed.
+- Depot is 20% slower than before the change on its speed script. The
+  agent found no large copy left; what remains is spread across freeing
+  and allocation. Quiver is unchanged, and uses 11% less memory.
+- Neither port found a fault in the tool: no crash, no difference between
+  interpreted and compiled code, no use of freed memory.
+- Kinds of mistake the notes do not see: a value captured in a struct
+  literal and changed through the wrapper; a value stored in a local map
+  and changed through the map; a copy read after a call changed the
+  original; and passing a whole value and a part of it to one call, which
+  is accepted and copies everything on the path.
+- Two wants with no answer in the language yet: state that deep code
+  changes (a counter, a random seed) has to be passed as `mut` through
+  every function above it; and moving a value into a struct and back out
+  takes three careful lines.
+
+These are ports of programs designed for sharing, which is the hard
+direction. They say what the change costs existing code; they do not
+measure how a program written for value semantics from the first ticket
+would have gone.
+

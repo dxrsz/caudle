@@ -576,6 +576,10 @@ wrote for the same tickets, built with `cargo build --release`):
 | Depot, 20,000 orders | 1.06 s | 0.34 s | 0.25 s, 168 MB | 0.34 s, 121 MB |
 | Quiver, 100,000 relationships | 2.00 s, 850 MB | 1.0 s | 0.44 s, 194 MB | 0.55 s, 322 MB |
 
+Those figures are from before values became their own. Ported to that, the
+same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
+`eval/RESULTS.md`).
+
 ## Limits
 
 - Recursion depth differs between ways of running. Each reports running out
