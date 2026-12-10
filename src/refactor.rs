@@ -236,7 +236,11 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
     let mut todo: Vec<String> = gain.iter().cloned().collect();
     let mut problems = Vec::new();
     while let Some(t) = todo.pop() {
-        let users = db.dependents(&t);
+        let mut users = db.dependents(&t);
+        // (A function that calls itself passes the new argument on in that call too.)
+        if let Some(own) = db.names.get(&t).filter(|own| !users.contains(own)) {
+            users.push(*own);
+        }
         db.load(&users)?;
         for id in users {
             let item = &db.defs[&id].item;

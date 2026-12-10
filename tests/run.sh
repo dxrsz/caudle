@@ -722,4 +722,13 @@ r4 'const k::a: int = 1\nconst k::b: int = 2\nfn f(x: int) -> int {\n  match x {
 r4 'struct inner::P { x: int, y: int, tag: text }\nfn inner::mk(n: int) -> inner::P { return inner::P { x: n, tag: "t", y: n * 2 } }\nfn main() {\n  let p = inner::mk(3)\n  print(p.x + p.y)\n}\n' > /dev/null
 "$T" --db "$W/r4.db" rm-field inner::P y 2>&1 | grep -q 'has no field `y`' && "$T" --db "$W/r4.db" rm-field inner::P tag --dry-run | grep -q 'dry run' && "$T" --db "$W/r4.db" show inner::P | grep -q 'tag: text' && "$T" --db "$W/r4.db" rm-field inner::P tag > /dev/null && ! "$T" --db "$W/r4.db" show inner::P inner::mk | grep -q 'tag' && both "9 "; reg $? "rm-field takes a field and its values away, and is refused while the field is read"
 
+# Round nine.
+r4 'fn main() {\n  print(down(3))\n}\nfn down(n: int) -> int {\n  if n == 0 {\n    return 0\n  }\n  return down(n - 1)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" add-param 'k: int' down --default 1 > /dev/null 2>&1 && "$T" --db "$W/r4.db" show down | grep -q 'return down(n - 1, k)'; reg $? "add-param on a function that calls itself passes the argument on"
+"$T" --db "$W/r4.db" replace 'return 0' 'return 5' > /dev/null 2>&1 && [ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 5 ]; reg $? "replace leaves the library alone"
+r4 'struct S { a: int, b: int }\nfn mk() -> S {\n  return S { a: 1, b: 2 }\n}\n// Reads b.\nfn g(s: S) -> int {\n  let q = 1\n  return s.b + q\n}\nfn main() { print(g(mk())) }\n' > /dev/null
+"$T" --db "$W/r4.db" rm-field S b --dry-run 2>&1 | grep -q 'line 4 of `caudle show g`'; reg $? "a command's refusal gives the line of the definition's own listing"
+r4 'fn main() {\n  for v in [0.1, 100.0, 1e15, 1e16, 1e-5, 1e-6, 123456.789, 0.30000000000000004, 5e-324, 1234567890123456.0, 1e22, -2.5] { print(v) }\n}\n' > /dev/null
+both "0.1 100.0 1000000000000000.0 1e+16 0.00001 1e-06 123456.789 0.30000000000000004 5e-324 1234567890123456.0 1e+22 -2.5 "; reg $? "floats print as the shortest text that reads back"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

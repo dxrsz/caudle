@@ -899,11 +899,13 @@ fn add_param(db: &mut Db, rest: &[String]) -> R<()> {
     }
     if dry {
         // (Checked as the write would be, so that what is refused is refused here.)
+        db.own_lines = true;
         db.dry = true;
         db.put(&plan.text)?;
         println!("dry run: nothing was changed");
         return Ok(());
     }
+    db.own_lines = true;
     let report = db.put(&plan.text)?;
     println!("{}", report.last().map_or("", |s| s.as_str()));
     Ok(())
@@ -940,6 +942,10 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         return Err("OLD and NEW are the same: there is nothing to replace".into());
     }
     let mut names = db.in_scope(&scope);
+    // (The library is not the program's to edit: left out unless its scope is asked for.)
+    if scope != "std" && !scope.starts_with("std::") {
+        names.retain(|n| !n.starts_with("std::"));
+    }
     if let Some(pattern) = &name {
         names.retain(|n| glob(pattern, n) || glob(pattern, syntax::leaf(n)));
     }
@@ -1015,11 +1021,13 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         println!("  ... and {} more definition(s)", defs - sample.len());
     }
     if dry {
+        db.own_lines = true;
         db.dry = true;
         db.put(&text)?;
         println!("dry run: nothing was changed");
         return Ok(());
     }
+    db.own_lines = true;
     let report = db.put(&text)?;
     println!("{}", report.last().map_or("", |s| s.as_str()));
     Ok(())
@@ -1479,7 +1487,8 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             if has("--dry-run") {
                 println!("dry run: nothing was changed");
             } else {
-                let report = db.put(&text)?;
+                db.own_lines = true;
+    let report = db.put(&text)?;
                 println!("{}", report.last().map_or("", |s| s.as_str()));
             }
         }
@@ -1494,7 +1503,8 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             if has("--dry-run") {
                 println!("dry run: nothing was changed");
             } else {
-                let report = db.put(&text)?;
+                db.own_lines = true;
+    let report = db.put(&text)?;
                 println!("{}", report.last().map_or("", |s| s.as_str()));
             }
         }
@@ -1503,6 +1513,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let [target, name] = plain.as_slice() else { return Err("usage: caudle rm-field STRUCT NAME [--dry-run]".into()) };
             let (text, makers, literals) = refactor::rm_field(db, target, name)?;
             println!("`{target}` loses `{name}`; {literals} place(s) that make one, in {makers} definition(s), no longer set it");
+            db.own_lines = true;
             db.dry = has("--dry-run");
             let report = db.put(&text).map_err(|e| format!("{e}\n(what still reads `{name}` must stop reading it first)"))?;
             if db.dry {

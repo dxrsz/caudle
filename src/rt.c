@@ -1757,11 +1757,20 @@ API int64_t tr_float_to_text(int64_t a) {
   if (isnan(d)) return tr_text_new((int64_t)"nan", 3);
   if (isinf(d)) return d > 0 ? tr_text_new((int64_t)"inf", 3) : tr_text_new((int64_t)"-inf", 4);
   if (d == 0) return tr_text_new((int64_t)(signbit(d) ? "-0.0" : "0.0"), signbit(d) ? 4 : 3);
-  int p = 1;
-  for (; p <= 17; p++) {
-    snprintf(buf, sizeof buf, "%.*e", p - 1, d);
-    if (strtod(buf, 0) == d) break;
+  /* The fewest digits that read back as the same number. (If p digits do,
+   * so do p + 1: found by halving, in at most five tries.) */
+  if (d == (double)(int64_t)d && fabs(d) < 1e15) {
+    snprintf(buf, sizeof buf, "%.*f", 1, d);
+    return tr_text_new((int64_t)buf, (int64_t)strlen(buf));
   }
+  int lo = 1, hi = 17;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    snprintf(buf, sizeof buf, "%.*e", mid - 1, d);
+    if (strtod(buf, 0) == d) hi = mid; else lo = mid + 1;
+  }
+  int p = lo;
+  snprintf(buf, sizeof buf, "%.*e", p - 1, d);
   /* buf is d.ddde+XX with p significant digits. Ordinary sizes are written
    * without an exponent: 100.0, 0.001, 1234.5. */
   int exp10 = atoi(strchr(buf, 'e') + 1);

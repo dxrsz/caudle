@@ -44,6 +44,9 @@ pub struct Db {
     _lock: std::cell::RefCell<Option<File>>,
     /// A dry run: a write is checked in full and then not made.
     pub dry: bool,
+    /// The text being put was made by a command from what `show` prints:
+    /// an error's line is given as the line of `caudle show NAME`.
+    pub own_lines: bool,
 }
 
 pub fn hash(s: &str) -> String {
@@ -183,7 +186,7 @@ impl Db {
             }
             let _ = std::fs::remove_file(&index);
         }
-        let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new(), _lock: std::cell::RefCell::new(None), dry: false };
+        let mut db = Db { dir: dir.to_path_buf(), defs: BTreeMap::new(), names: HashMap::new(), _lock: std::cell::RefCell::new(None), dry: false, own_lines: false };
         match std::fs::read_to_string(&index) {
             Ok(text) => db.read_index(&text)?,
             Err(_) => drop(db.rebuild_index()?),
@@ -542,7 +545,16 @@ impl Db {
                     } else {
                         ""
                     };
+                    let (first, docs) = (d.item.line as usize, d.item.doc.len());
                     for line in e.lines() {
+                        let at = line.strip_prefix("line ").and_then(|l| l.split_once(':')).and_then(|(n, rest)| Some((n.parse::<usize>().ok()?, rest)));
+                        let own = match at {
+                            Some((n, rest)) if self.own_lines && !rechecked.contains(id) && n >= first => {
+                                format!("line {} of `caudle show {}`:{rest}", n - first + 1 + docs, d.item.name)
+                            }
+                            _ => line.to_string(),
+                        };
+                        let line = own.as_str();
                         errors.push(format!("error in {} `{}`{why}: {line}", d.item.kind_word(), d.item.name));
                         // For a stored definition, show the line itself.
                         let n = line.strip_prefix("line ").and_then(|l| l.split(':').next()?.parse::<usize>().ok());
