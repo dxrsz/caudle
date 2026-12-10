@@ -893,7 +893,7 @@ impl<'a> Machine<'a> {
                                 s
                             };
                             if render(a, ta, &self.shapes, &big, &mut left).is_some() && render(b, tb, &self.shapes, &big, &mut right).is_some() {
-                                msg.push_str(&format!("\n  left:  {left}\n  right: {right}"));
+                                msg.push_str(&both_sides(&left, &right));
                             }
                         }
                         let text = self.rt(RT_TEXT_NEW, &[msg.as_ptr() as i64, msg.len() as i64]);
@@ -1509,4 +1509,27 @@ impl<'a> Machine<'a> {
             p
         }
     }
+}
+
+/// The two sides of a failed `expect`: whole, or, where one is long, the
+/// part around where they first differ. (Apart from the interpreter's own
+/// function, whose frame every interpreted call pays for.)
+#[inline(never)]
+fn both_sides(left: &str, right: &str) -> String {
+    let cut = |v: &str, from: usize| -> String {
+        let all: Vec<char> = v.chars().collect();
+        if all.len() <= 400 {
+            return v.to_string();
+        }
+        let start = from.saturating_sub(60).min(all.len().saturating_sub(200));
+        let end = (start + 200).min(all.len());
+        let part: String = all[start..end].iter().collect();
+        format!("{}{part}{} ({} characters in all)", if start > 0 { "..." } else { "" }, if end < all.len() { "..." } else { "" }, all.len())
+    };
+    let apart = left.chars().zip(right.chars()).take_while(|(a, b)| a == b).count();
+    let mut msg = format!("\n  left:  {}\n  right: {}", cut(left, apart), cut(right, apart));
+    if left.chars().count() > 400 || right.chars().count() > 400 {
+        msg.push_str(&format!("\n  (they first differ at character {})", apart + 1));
+    }
+    msg
 }

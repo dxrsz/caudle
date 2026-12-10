@@ -935,4 +935,7 @@ r4 'fn half(n: int) -> option[int] { return if n % 2 == 0 { some(n / 2) } else {
 r4 'fn pick(n: int) -> int {\n  if n > 0 {\n    return n * 2\n  }\n  print("bad")\n  exit(3)\n}\nfn name(n: int) -> text {\n  let t: text = if n == 1 { "one" } else { exit(4) }\n  return match n { 1 { t } else { exit(5) } }\n}\nfn main() {\n  print(name(1) + str(pick(2)))\n  print(pick(0))\n}\n' > /dev/null
 "$T" --db "$W/r4.db" run --interp --no-warm > "$W/o" 2>&1; a=$?; CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/exi" > /dev/null 2>&1; "$W/exi" > "$W/o2" 2>&1; [ "$a $?" = "3 3" ] && [ "$(tr '\n' ' ' < "$W/o")" = "one4 bad " ] && cmp -s "$W/o" "$W/o2"; reg $? "exit ends a function that returns a value, and stands where a value is wanted"
 
+r4 'fn rep(n: int) -> text {\n  var s = ""\n  for i in 0..n { s = s + "ab" }\n  return s\n}\ntest long { expect rep(400) + "x" + rep(300) == rep(400) + "y" + rep(300) }\ntest short { expect [1, 2] == [1, 3] }\n' > "$W/o" 2>&1
+grep -q 'they first differ at character 802' "$W/o" && grep -q 'bababx.*(1403 characters in all)' "$W/o" && grep -q 'left:  \[1, 2\]' "$W/o" && [ "$(grep 'left:' "$W/o" | wc -c)" -lt 600 ]; reg $? "a failed expect shows long values around where they first differ"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
