@@ -1,0 +1,32 @@
+fn bound(n: int) -> int {
+  print(n)
+  return n
+}
+
+fn first_over(limit: int) -> int {
+  for i in range(0, 100) {
+    if i * i > limit { return i }
+  }
+  return -1
+}
+
+fn main() {
+  var s = 0
+  for i in range(bound(2), bound(6)) { s += i }
+  print(s)
+  for i in range(5, 2) { print(i) }
+  for i in range(-2, 3) {
+    if i == 0 { continue }
+    if i == 2 { break }
+    print(i)
+  }
+  print(first_over(50))
+  var names: list[text] = []
+  for i in range(0, 3) {
+    let label = "n" + str(i)
+    for j in range(i, 3) { push(names, label + str(j)) }
+  }
+  print(join(names, " "))
+  let fs = map(range(0, 3), |k| k * k)
+  for f in fs { print(f) }
+}

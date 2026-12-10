@@ -150,6 +150,9 @@ CAUDLE_RC_CHECK=1 check armstmt /dev/null "$W/want" "lets and calls before the v
 load retparam
 { cat tests/retparam.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check retparam /dev/null "$W/want" "a type parameter settled by the wanted result"
+load rangeloop
+{ cat tests/rangeloop.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check rangeloop /dev/null "$W/want" "a loop over range counts without making a list"
 load infer
 { cat tests/infer.out; echo "exit 0"; } > "$W/want"
 check infer /dev/null "$W/want" "none, [] and err typed by what comes after; character arms"
