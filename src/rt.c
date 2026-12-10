@@ -1759,6 +1759,8 @@ static char **tr_argv;
 API void tr_set_args(int argc, char **argv) {
   tr_argc = argc;
   tr_argv = argv;
+  /* (So that a program that makes no block still reports that it made none.) */
+  if (!tr_mem_ready) tr_mem_init();
 }
 
 /* The program's arguments, without its own name. */

@@ -863,4 +863,7 @@ r4 'fn s::h(x: int) -> int { return x }\nfn s::g(xs: list[int]) -> int { return 
 r4 'struct P { x: int, y: int }\nfn main() {\n  var xs: list[int] = [1]\n  reserve(xs, 1000)\n  let held = xs\n  for i in 0..1000 { push(xs, i) }\n  var ps: list[P] = []\n  reserve(ps, 500)\n  for i in 0..600 { push(ps, P { x: i, y: 1 }) }\n  var ts: list[text] = []\n  reserve(ts, 0)\n  push(ts, "a")\n  print(str(len(xs)) + " " + str(len(held)) + " " + str(ps[599].x) + ts[0])\n}\n' > /dev/null
 "$T" --db "$W/r4.db" build -o "$W/resv" > /dev/null 2>&1; [ "$("$W/resv" 2>&1 | tr '\n' ' ')" = "1001 1 599a " ] && both "1001 1 599a "; reg $? "reserve makes room and changes nothing else, built and interpreted"
 
+r4 'fn main() { print(1 + 2) }\n' > /dev/null
+"$T" --db "$W/r4.db" build -o "$W/noblk" > /dev/null 2>&1; CAUDLE_RC_STATS=1 "$W/noblk" 2>&1 | grep -q '^\[rc\] 0 blocks made, 0 never freed'; reg $? "a built program that makes no block says so"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

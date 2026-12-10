@@ -1007,7 +1007,8 @@ continue
   `+ -`, `* / %`, unary `- !`. As in Rust and Python: `a & mask == 0` is
   `(a & mask) == 0`, and `1 << n + 1` is `1 << (n + 1)`.
 - Operands and arguments are evaluated left to right.
-- `xs[i]` (zero-based; fault if out of range), `m[key]` (fault if the key is
+- `xs[i]` (zero-based; fault if out of range; a negative number written
+  as the index is refused when the code is put), `m[key]` (fault if the key is
   absent), `value.field`, `Name { field: value, ... }` (every field, any
   order), `[a, b, c]`, `{key: value, ...}`.
 
@@ -1189,7 +1190,7 @@ lists a module with a line about each function.
 | `csv::` | `parse(t) -> result[list[list[text]]]` (quotes, doubled quotes, line breaks inside quotes), `parse_with(t, separator)`; `records(t) -> result[list[map[text, text]]]` (first row as names); `to_text(rows)`, `line(fields)`. |
 | `date::` | `Date` and `DateTime` (no time zones). `date(y, m, d) -> result[Date]`, `year month day weekday weekday_name day_of_year iso_week`; `add_days add_months add_years days_between compare before after first_of_month last_of_month next_weekday`; `parse(t)`, `parse_with(t, pattern)`, `iso(d)`, `format(d, pattern)` (`YYYY MM DD M D MMMM MMM dddd ddd hh mm ss`); `datetime(y, mo, d, h, mi, s)`, `from_unix`, `unix`, `add_seconds`, `iso_datetime`, `parse_datetime`; `duration_text(seconds)`. |
 | `fmt::` | Numbers: `fixed(x, places)`, `percent(x, places)`, `grouped(n)` (`1,234,567`), `money(cents, symbol)`, `hex(n, width)`, `bin(n, width)`, `ordinal(n)`. Text: `ljust rjust center` (to a width), `count(t, part)`, `index_of(t, part, from)`, `replace_first`, `repeat_text`, `reverse_text`, `capitalize`, `title`, `strip_prefix`, `strip_suffix`, `is_blank`, `truncate(t, width)`, `wrap(t, width)`. `table(header, rows)`; `fill("Hello {name}", values) -> result[text]`. |
-| `random::` | `rng(seed) -> Rng`, then with `mut r`: `below(r, n)`, `randint(r, lo, hi)`, `random(r)` (a float below 1), `uniform`, `chance(r, p)`, `gauss(r, mu, sigma)`, `choice(r, xs)`, `weighted_choice`, `shuffle(r, mut xs)`, `sample(r, xs, k)`. The same seed gives the same sequence. |
+| `random::` | `rng(seed) -> Rng`, then with `mut r`: `below(r, n)`, `randint(r, lo, hi)`, `random(r)` (a float below 1), `uniform`, `chance(r, p)`, `gauss(r, mu, sigma)`, `shuffle(r, mut xs)`; and, as results (an error for an empty list, or for more than there is), `choice(r, xs) -> result[T]`, `weighted_choice(r, xs, weights) -> result[T]`, `sample(r, xs, k) -> result[list[T]]`. The same seed gives the same sequence. |
 
 **The system.** What can fail gives a `result`.
 

@@ -1616,3 +1616,5 @@ copy it writes back as it returns. A loop of 50 million calls to two small
 functions that change a struct went from 0.28 s to 0.04 s (0.13 s before
 structs were held as numbers), with no blocks made. The order book and the
 simulator do not pass number structs this way and are unchanged.
+The standard `random::Rng` is such a struct: 30 million `random::below`
+draws went from 0.27 s to 0.10 s.
