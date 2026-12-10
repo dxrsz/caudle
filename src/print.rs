@@ -155,6 +155,7 @@ impl<'a> Pr<'a> {
             Ty::Struct(n) => (self.namer)(n),
             Ty::Result(t) => format!("result[{}]", self.ty(t)),
             Ty::Mut(t) => format!("mut {}", self.ty(t)),
+            Ty::Var(n, _) => n.clone(),
             Ty::Fn(ps, r) => {
                 let parts: Vec<String> = ps.iter().map(|t| self.ty(t)).collect();
                 if self.py {
@@ -205,7 +206,16 @@ impl<'a> Pr<'a> {
                 (Some(l), true) => format!("ord({l})"),
                 (None, _) => c.to_string(),
             },
+            // Hidden; never written.
+            EK::Flag(_) => String::new(),
             EK::Call(n, args, callee) => {
+                let shown: Vec<Expr> = args.iter().filter(|a| !matches!(a.kind, EK::Flag(_))).cloned().collect();
+                let args = &shown;
+                // Equality on a type parameter is always written `==`: the
+                // hidden argument it carries is not for writing.
+                if n == "@eq_any" && args.len() == 2 {
+                    return self.infix(Op::Eq, &args[0], &args[1], min);
+                }
                 if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@text_eq" || n == "@eq") {
                     let op = if n == "@text_concat" { Op::Add } else { Op::Eq };
                     return self.infix(op, &args[0], &args[1], min);
@@ -254,11 +264,10 @@ impl<'a> Pr<'a> {
             }
             EK::Neg(v) => Self::wrap(format!("-{}", self.expr(v, 6)), 6, min),
             EK::Not(v) => {
-                if self.sugar {
-                    if let EK::Call(n, args, _) = &v.kind {
-                        if (n == "@text_eq" || n == "@eq") && args.len() == 2 {
-                            return self.infix(Op::Ne, &args[0], &args[1], min);
-                        }
+                if let EK::Call(n, args, _) = &v.kind {
+                    let shown: Vec<&Expr> = args.iter().filter(|a| !matches!(a.kind, EK::Flag(_))).collect();
+                    if (n == "@eq_any" || (self.sugar && (n == "@text_eq" || n == "@eq"))) && shown.len() == 2 {
+                        return self.infix(Op::Ne, shown[0], shown[1], min);
                     }
                 }
                 if self.py {
@@ -507,10 +516,11 @@ impl<'a> Pr<'a> {
         let name = (self.namer)(&item.name);
         match &item.kind {
             ItemKind::Fn(f) => {
-                let p: Vec<String> = f.params.iter().map(|p| format!("{}{}: {}", if p.mutable { "mut " } else { "" }, p.name, self.ty(&p.ty))).collect();
+                let p: Vec<String> = f.declared().map(|p| format!("{}{}: {}", if p.mutable { "mut " } else { "" }, p.name, self.ty(&p.ty))).collect();
                 let ret = if f.ret == Ty::Unit { String::new() } else { format!(" -> {}", self.ty(&f.ret)) };
                 let kw = if self.py { "def" } else { "fn" };
-                format!("{kw} {name}({}){ret}", p.join(", "))
+                let types = if f.tparams.is_empty() { String::new() } else { format!("[{}]", f.tparams.join(", ")) };
+                format!("{kw} {name}{types}({}){ret}", p.join(", "))
             }
             ItemKind::Struct(fields) => {
                 let p: Vec<String> = fields.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
@@ -533,8 +543,9 @@ impl<'a> Pr<'a> {
     pub fn interface(&self, item: &Item) -> String {
         match &item.kind {
             ItemKind::Fn(f) => {
-                let p: Vec<String> = f.params.iter().map(|p| format!("{}{}", if p.mutable { "mut " } else { "" }, self.ty(&p.ty))).collect();
-                format!("fn({}) -> {}", p.join(", "), self.ty(&f.ret))
+                let p: Vec<String> = f.declared().map(|p| format!("{}{}", if p.mutable { "mut " } else { "" }, self.ty(&p.ty))).collect();
+                let types = if f.tparams.is_empty() { String::new() } else { format!("[{}]", f.tparams.len()) };
+                format!("fn{types}({}) -> {}", p.join(", "), self.ty(&f.ret))
             }
             ItemKind::RustFn { params, ret, .. } => {
                 let p: Vec<String> = params.iter().map(|p| format!("{}{}", if p.mutable { "mut " } else { "" }, self.ty(&p.ty))).collect();

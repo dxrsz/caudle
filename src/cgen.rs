@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-13";
+pub const VERSION: &str = "cgen-15";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -42,24 +42,28 @@ enum Repr {
     En { unit: u64, refs: u64 },
     /// `tr_res2`: a result of a flat enum.
     ResEn { unit: u64, refs: u64 },
+    /// One word, of a type parameter: whether it is counted is in the
+    /// function's hidden parameter of this number, at run time.
+    V(usize),
 }
 
 impl Repr {
     fn c(self) -> &'static str {
         match self {
-            Repr::W => "int64_t",
+            Repr::W | Repr::V(_) => "int64_t",
             Repr::Res(_) => "tr_res",
             Repr::En { .. } => "tr_en",
             Repr::ResEn { .. } => "tr_res2",
         }
     }
     fn zero(self) -> &'static str {
-        if self == Repr::W { "0" } else { "{ 0 }" }
+        if matches!(self, Repr::W | Repr::V(_)) { "0" } else { "{ 0 }" }
     }
     /// C that takes a reference of this code's own to `c`, and is `c`.
     fn keep(self, c: &str) -> String {
         match self {
             Repr::W => format!("tr_retain({c})"),
+            Repr::V(i) => format!("tr_retain_if({c}, v{i})"),
             Repr::Res(ok) => format!("tr_res_keep({c}, {})", ok as i64),
             Repr::En { refs, .. } => format!("tr_en_keep({c}, UINT64_C({refs}))"),
             Repr::ResEn { refs, .. } => format!("tr_res2_keep({c}, UINT64_C({refs}))"),
@@ -69,6 +73,7 @@ impl Repr {
     fn free(self, c: &str) -> String {
         match self {
             Repr::W => format!("tr_drop({c})"),
+            Repr::V(i) => format!("tr_drop_if({c}, v{i})"),
             Repr::Res(ok) => format!("tr_res_free({c}, {})", ok as i64),
             Repr::En { refs, .. } => format!("tr_en_free({c}, UINT64_C({refs}))"),
             Repr::ResEn { refs, .. } => format!("tr_res2_free({c}, UINT64_C({refs}))"),
@@ -77,7 +82,7 @@ impl Repr {
     /// C for the word form of `c`, which this code owns and hands over.
     fn boxed(self, c: &str) -> String {
         match self {
-            Repr::W => c.to_string(),
+            Repr::W | Repr::V(_) => c.to_string(),
             Repr::Res(ok) => format!("tr_res_box({c}, {})", ok as i64),
             Repr::En { unit, refs } => format!("tr_en_box({c}, UINT64_C({unit}), UINT64_C({refs}))"),
             Repr::ResEn { unit, refs } => format!("tr_res2_box({c}, UINT64_C({unit}), UINT64_C({refs}))"),
@@ -86,7 +91,7 @@ impl Repr {
     /// C for this form of the word `c`, which this code owns and hands over.
     fn unboxed(self, c: &str) -> String {
         match self {
-            Repr::W => c.to_string(),
+            Repr::W | Repr::V(_) => c.to_string(),
             Repr::Res(ok) => format!("tr_res_un({c}, {})", ok as i64),
             Repr::En { .. } => format!("tr_en_un({c})"),
             Repr::ResEn { .. } => format!("tr_res2_un({c})"),
@@ -183,7 +188,12 @@ fn flat(db: &Db, ty: &Ty) -> Option<(u64, u64)> {
 }
 
 fn repr(db: &Db, unbox: bool, ty: &Ty) -> Repr {
-    if !unbox {
+    if let Ty::Var(_, i) = ty {
+        return Repr::V(*i);
+    }
+    // A result of a type parameter is a block: what its value is, is not
+    // known until the function runs.
+    if !unbox || has_var(ty) {
         return Repr::W;
     }
     match ty {
@@ -199,8 +209,16 @@ fn repr(db: &Db, unbox: bool, ty: &Ty) -> Repr {
 /// build compiles (a Rust function takes and gives words).
 fn shape(db: &Db, unbox: bool, id: usize) -> (Vec<Repr>, Repr) {
     match &db.defs[&id].item.kind {
-        // A `mut` parameter is an address, which is a word.
-        ItemKind::Fn(f) => (f.params.iter().map(|p| if p.mutable { Repr::W } else { repr(db, unbox, &p.ty) }).collect(), repr(db, unbox, &f.ret)),
+        // A `mut` parameter is an address, which is a word; so, to a caller,
+        // is a value of one of the function's type parameters, and the
+        // hidden parameter for each.
+        ItemKind::Fn(f) => {
+            let word = |r: Repr| if matches!(r, Repr::V(_)) { Repr::W } else { r };
+            let hidden = f.arity() - f.params.len();
+            let mut ps = vec![Repr::W; hidden];
+            ps.extend(f.params.iter().map(|p| if p.mutable { Repr::W } else { word(repr(db, unbox, &p.ty)) }));
+            (ps, word(repr(db, unbox, &f.ret)))
+        }
         _ => (vec![Repr::W; arity(db, id)], Repr::W),
     }
 }
@@ -214,7 +232,8 @@ fn head(db: &Db, unbox: bool, id: usize) -> String {
 /// Which of a function's parameters are `mut`.
 fn muts(db: &Db, id: usize) -> Vec<bool> {
     match &db.defs[&id].item.kind {
-        ItemKind::Fn(FnDef { params, .. }) | ItemKind::RustFn { params, .. } => params.iter().map(|p| p.mutable).collect(),
+        ItemKind::Fn(f) => f.changes(),
+        ItemKind::RustFn { params, .. } => params.iter().map(|p| p.mutable).collect(),
         _ => Vec::new(),
     }
 }
@@ -258,6 +277,55 @@ impl<'a> Gen<'a> {
         r != Repr::W || self.is_ref(t)
     }
 
+    /// How a value of this type is held when it is one word: as a word, or
+    /// as a word of a type parameter.
+    fn wrepr(&self, t: &Ty) -> Repr {
+        match t {
+            Ty::Var(_, i) => Repr::V(*i),
+            _ => Repr::W,
+        }
+    }
+
+    /// Whether a word of this type can be a reference.
+    fn counted(&self, t: &Ty) -> bool {
+        self.tracked(self.wrepr(t), t)
+    }
+
+    /// C that takes a reference to the word `c` of this type, if it is one.
+    fn kept(&self, t: &Ty, c: &str) -> String {
+        if self.counted(t) { self.wrepr(t).keep(c) } else { c.to_string() }
+    }
+
+    /// C for the mask of a block of words of these types, from `first`.
+    fn mask(&self, tys: &[&Ty], first: usize) -> String {
+        let mut c = format!("UINT64_C({})", ref_mask(tys.iter().copied(), first, &handle(self.db)));
+        for (i, t) in tys.iter().enumerate() {
+            if let Ty::Var(_, v) = t {
+                c = format!("({c} | ((uint64_t)(v{v} != 0) << {}))", i + first);
+            }
+        }
+        c
+    }
+
+    /// C for which references a list or map of this type holds.
+    fn holds(&self, t: &Ty) -> String {
+        let mut c = holds(t, &handle(self.db)).to_string();
+        match t {
+            Ty::List(item) => {
+                if let Ty::Var(_, v) = &**item {
+                    c = format!("(v{v} != 0)");
+                }
+            }
+            Ty::Map(_, value) => {
+                if let Ty::Var(_, v) = &**value {
+                    c = format!("({c} | ((v{v} != 0) << 1))");
+                }
+            }
+            _ => {}
+        }
+        c
+    }
+
     /// A value this code has just made or been given, in a temporary.
     fn fresh(&mut self, c: String, r: Repr, owned: bool) -> Val {
         if owned {
@@ -288,6 +356,19 @@ impl<'a> Gen<'a> {
     fn to(&mut self, v: Val, ty: &Ty, to: Repr) -> Val {
         if v.r == to {
             return v;
+        }
+        if matches!(v.r, Repr::W | Repr::V(_)) && matches!(to, Repr::W | Repr::V(_)) {
+            // The same word; only what is known about it differs. Inside
+            // the function it is known by its type parameter.
+            let r = self.wrepr(ty);
+            let owned = v.owned && self.tracked(r, ty);
+            if v.owned {
+                self.moved(&v.c);
+            }
+            if owned {
+                self.live.push((v.c.clone(), r));
+            }
+            return Val { c: v.c, r, owned };
         }
         let v = self.hold(v, ty);
         self.moved(&v.c);
@@ -435,7 +516,8 @@ impl<'a> Gen<'a> {
     fn set(&mut self, slot: usize, c: &str) {
         if self.mutp[slot] {
             if self.refs[slot] {
-                self.line(&format!("tr_drop(*(int64_t *)v{slot});"));
+                let free = self.slots[slot].free(&format!("*(int64_t *)v{slot}"));
+                self.line(&format!("{free};"));
             }
             self.line(&format!("*(int64_t *)v{slot} = {c};"));
             return;
@@ -449,9 +531,9 @@ impl<'a> Gen<'a> {
 
     /// Gives a local its first value from a word this code owns.
     fn init_word(&mut self, slot: usize, c: String, ty: &Ty) {
-        let v = Val { c, r: Repr::W, owned: self.is_ref(ty) };
+        let v = Val { c, r: self.wrepr(ty), owned: self.counted(ty) };
         if v.owned {
-            self.live.push((v.c.clone(), Repr::W));
+            self.live.push((v.c.clone(), v.r));
         }
         let c = self.own(v, ty, self.slots[slot]);
         self.init(slot, &c);
@@ -467,8 +549,9 @@ impl<'a> Gen<'a> {
     /// A block of words holding these values, in order from `first`.
     fn record(&mut self, parts: &[&Expr], first: usize, tag: Option<usize>) -> Val {
         let vals: Vec<String> = parts.iter().map(|x| self.held_word(x)).collect();
-        let mask = ref_mask(parts.iter().map(|x| &x.ty), first, &handle(self.db));
-        let t = self.temp(&format!("tr_alloc({}, UINT64_C({mask}))", parts.len() + first));
+        let tys: Vec<&Ty> = parts.iter().map(|x| &x.ty).collect();
+        let mask = self.mask(&tys, first);
+        let t = self.temp(&format!("tr_alloc({}, {mask})", parts.len() + first));
         if let Some(tag) = tag {
             self.line(&format!("((int64_t *){t})[0] = {tag};"));
         }
@@ -486,7 +569,8 @@ impl<'a> Gen<'a> {
             EK::FnRef(_, id) => plain(format!("INT64_C({id})")),
             EK::Char(c) => plain(c.to_string()),
             EK::Bool(b) => plain((*b as i64).to_string()),
-            EK::Local(_, slot) if self.mutp[*slot] => plain(format!("(*(int64_t *)v{slot})")),
+            EK::Local(_, slot) if self.mutp[*slot] => Val { c: format!("(*(int64_t *)v{slot})"), r: self.slots[*slot], owned: false },
+            EK::Flag(inner) => self.val(inner),
             EK::Local(_, slot) => Val { c: format!("v{slot}"), r: self.slots[*slot], owned: false },
             // The text of a literal is never counted or freed.
             EK::Str(s, _) => {
@@ -550,29 +634,25 @@ impl<'a> Gen<'a> {
                 self.fresh(t, Repr::W, true)
             }
             EK::ListLit(items) => {
-                let counted = matches!(&e.ty, Ty::List(t) if self.is_ref(t));
                 let t = self.temp(&format!("tr_list_new({})", items.len()));
-                if counted {
-                    self.line(&format!("tr_refs({t}, 1);"));
+                let holds = self.holds(&e.ty);
+                if holds != "0" {
+                    self.line(&format!("tr_refs({t}, {holds});"));
                 }
                 let made = self.fresh(t.clone(), Repr::W, true);
                 for x in items {
-                    if counted {
-                        let v = self.held_word(x);
-                        self.moved(&v);
-                        self.line(&format!("tr_push_own({t}, {v});"));
-                    } else {
-                        let v = self.expr(x);
-                        self.line(&format!("tr_push({t}, {v});"));
-                    }
+                    let v = self.held_word(x);
+                    self.moved(&v);
+                    self.line(&format!("tr_push_own({t}, {v});"));
                 }
                 made
             }
             EK::MapLit(entries) => {
                 let text = matches!(&e.ty, Ty::Map(k, _) if **k == Ty::Text) as i64;
                 let t = self.temp(&format!("tr_map_new({text})"));
-                if holds(&e.ty, &handle(self.db)) & 2 != 0 {
-                    self.line(&format!("tr_refs({t}, 2);"));
+                let holds = self.holds(&e.ty);
+                if holds != "0" && holds != "1" {
+                    self.line(&format!("tr_refs({t}, {holds} & 2);"));
                 }
                 let made = self.fresh(t.clone(), Repr::W, true);
                 for (k, v) in entries {
@@ -645,12 +725,8 @@ impl<'a> Gen<'a> {
                 // The value takes over the result's reference, if it had one.
                 match from {
                     Repr::W => {
-                        let v = self.temp(&format!("((int64_t *){})[1]", r.c));
-                        let owned = self.is_ref(&e.ty);
-                        if owned {
-                            self.line(&format!("tr_retain({v});"));
-                        }
-                        let v = self.fresh(v, Repr::W, owned);
+                        let v = self.temp(&self.kept(&e.ty, &format!("((int64_t *){})[1]", r.c)));
+                        let v = self.fresh(v, self.wrepr(&e.ty), self.counted(&e.ty));
                         self.done(&r);
                         v
                     }
@@ -767,11 +843,13 @@ impl<'a> Gen<'a> {
                 }
                 // A list or map the runtime made without knowing what it holds.
                 if let Callee::Rt(i) = callee {
-                    let holds = holds(&e.ty, &handle(self.db));
-                    if holds != 0 && matches!(RT[*i].0, "list_new" | "repeat" | "slice" | "map_new") {
+                    let holds = self.holds(&e.ty);
+                    if holds != "0" && matches!(RT[*i].0, "list_new" | "repeat" | "slice" | "map_new") {
                         self.line(&format!("tr_refs({t}, {holds});"));
                     }
                 }
+                // A word is known here by this function's own types.
+                let gives = if gives == Repr::W { self.wrepr(&e.ty) } else { gives };
                 let owned = self.tracked(gives, &e.ty);
                 let v = self.fresh(t, gives, owned);
                 for x in &a {
@@ -785,12 +863,8 @@ impl<'a> Gen<'a> {
             }
             EK::Field(o, _, idx) => {
                 let o = self.word(o);
-                let t = self.temp(&format!("((int64_t *){})[{idx}]", o.c));
-                let owned = self.is_ref(&e.ty);
-                if owned {
-                    self.line(&format!("tr_retain({t});"));
-                }
-                let v = self.fresh(t, Repr::W, owned);
+                let t = self.temp(&self.kept(&e.ty, &format!("((int64_t *){})[{idx}]", o.c)));
+                let v = self.fresh(t, self.wrepr(&e.ty), self.counted(&e.ty));
                 self.done(&o);
                 v
             }
@@ -798,8 +872,7 @@ impl<'a> Gen<'a> {
                 let l = self.word(l);
                 let i = self.expr(i);
                 let t = self.temp(&format!("tr_list_get({}, {i})", l.c));
-                let owned = self.is_ref(&e.ty);
-                let v = self.fresh(t, Repr::W, owned);
+                let v = self.fresh(t, self.wrepr(&e.ty), self.counted(&e.ty));
                 self.done(&l);
                 v
             }
@@ -916,7 +989,7 @@ impl<'a> Gen<'a> {
                             Repr::ResEn { .. } => format!("{}.v.v", s.c),
                             _ => format!("{}.v", s.c),
                         };
-                        let part = if self.is_ref(&arm.tys[i]) { format!("tr_retain({part})") } else { part };
+                        let part = self.kept(&arm.tys[i], &part);
                         let part = self.temp(&part);
                         self.init_word(*slot, part, &arm.tys[i]);
                     }
@@ -1003,8 +1076,9 @@ impl<'a> Gen<'a> {
                     let v = self.held_word(value);
                     let at = self.place(o, &mut keys.into_iter());
                     let b = self.temp(&format!("tr_own((int64_t){at})"));
-                    if self.is_ref(&value.ty) {
-                        self.line(&format!("tr_drop(((int64_t *){b})[{idx}]);"));
+                    if self.counted(&value.ty) {
+                        let free = self.wrepr(&value.ty).free(&format!("((int64_t *){b})[{idx}]"));
+                        self.line(&format!("{free};"));
                     }
                     self.line(&format!("((int64_t *){b})[{idx}] = {v};"));
                     self.moved(&v);
@@ -1051,8 +1125,7 @@ impl<'a> Gen<'a> {
                 let Ty::Tuple(ts) = &init.ty else { unreachable!() };
                 for (i, (name, slot)) in names.iter().enumerate() {
                     if name != "_" {
-                        let part = format!("((int64_t *){})[{i}]", v.c);
-                        let part = if self.is_ref(&ts[i]) { format!("tr_retain({part})") } else { part };
+                        let part = self.kept(&ts[i], &format!("((int64_t *){})[{i}]", v.c));
                         let part = self.temp(&part);
                         self.init_word(*slot, part, &ts[i]);
                     }
@@ -1146,7 +1219,7 @@ impl<'a> Gen<'a> {
                 _ => Vec::new(),
             })
             .collect();
-        self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] { Repr::W } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
+        self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] { t.map_or(Repr::W, |t| self.wrepr(t)) } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
         self.refs = types.iter().zip(&self.slots).map(|(t, r)| t.map_or(false, |t| self.tracked(*r, t))).collect();
         self.ret = self.repr(&f.ret);
         let mut owns = vec![false; self.refs.len()];
@@ -1188,7 +1261,7 @@ impl<'a> Gen<'a> {
 
 fn arity(db: &Db, id: usize) -> usize {
     match &db.defs[&id].item.kind {
-        ItemKind::Fn(f) => f.params.len(),
+        ItemKind::Fn(f) => f.arity(),
         ItemKind::RustFn { params, .. } => params.len(),
         _ => unreachable!(),
     }
@@ -1211,7 +1284,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
-    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\n");
+    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
     c.push_str(&rt_protos());
     c.push_str(&g.statics);
     for callee in &g.callees {

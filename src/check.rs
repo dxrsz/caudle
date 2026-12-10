@@ -129,6 +129,7 @@ pub const RT: &[(&str, usize)] = &[
     ("shift_right", 2),
     ("eq", 2),
     ("copy", 1),
+    ("eq_any", 3),
     // For the interpreter and the Rust glue; no source spelling reaches them.
     ("retain", 1),
     ("drop", 1),
@@ -287,6 +288,8 @@ pub struct Env {
     pub fns: HashMap<String, (usize, Vec<Ty>, Ty)>,
     /// For a function with `mut` parameters: which they are.
     pub muts: HashMap<String, Vec<bool>>,
+    /// For a function with type parameters: their names.
+    pub generic: HashMap<String, Vec<String>>,
     /// Contexts declared `context mut`.
     pub mut_contexts: std::collections::HashSet<String>,
     pub structs: HashMap<String, (usize, Vec<(String, Ty)>)>,
@@ -318,7 +321,66 @@ pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
     match t {
         Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) => true,
         Ty::Struct(n) => !handle(n),
+        // Not known until the function runs; see `EK::Flag`.
+        Ty::Var(..) => false,
         Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Mut(_) | Ty::Error => false,
+    }
+}
+
+/// Whether a type mentions a type parameter.
+pub fn has_var(t: &Ty) -> bool {
+    match t {
+        Ty::Var(..) => true,
+        Ty::List(t) | Ty::Result(t) | Ty::Mut(t) => has_var(t),
+        Ty::Map(k, v) => has_var(k) || has_var(v),
+        Ty::Tuple(ts) => ts.iter().any(has_var),
+        Ty::Fn(ps, r) => ps.iter().any(has_var) || has_var(r),
+        _ => false,
+    }
+}
+
+/// Whether a type still mentions a type parameter nothing has been chosen for.
+fn has_var_of(t: &Ty, chosen: &[Option<Ty>]) -> bool {
+    match t {
+        Ty::Var(_, i) => chosen.get(*i).map_or(false, |c| c.is_none()),
+        Ty::List(t) | Ty::Result(t) | Ty::Mut(t) => has_var_of(t, chosen),
+        Ty::Map(k, v) => has_var_of(k, chosen) || has_var_of(v, chosen),
+        Ty::Tuple(ts) => ts.iter().any(|t| has_var_of(t, chosen)),
+        Ty::Fn(ps, r) => ps.iter().any(|t| has_var_of(t, chosen)) || has_var_of(r, chosen),
+        _ => false,
+    }
+}
+
+/// A type with the types chosen for its type parameters put in.
+fn subst(t: &Ty, chosen: &[Option<Ty>]) -> Ty {
+    match t {
+        Ty::Var(_, i) => chosen[*i].clone().unwrap_or_else(|| t.clone()),
+        Ty::List(t) => Ty::List(Box::new(subst(t, chosen))),
+        Ty::Result(t) => Ty::Result(Box::new(subst(t, chosen))),
+        Ty::Mut(t) => Ty::Mut(Box::new(subst(t, chosen))),
+        Ty::Map(k, v) => Ty::Map(Box::new(subst(k, chosen)), Box::new(subst(v, chosen))),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| subst(t, chosen)).collect()),
+        Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| subst(t, chosen)).collect(), Box::new(subst(r, chosen))),
+        _ => t.clone(),
+    }
+}
+
+/// Fits a parameter's type to an argument's, choosing types for the type
+/// parameters it mentions. False if they cannot be the same type.
+fn fit(param: &Ty, arg: &Ty, chosen: &mut Vec<Option<Ty>>) -> bool {
+    match (param, arg) {
+        (Ty::Var(_, i), a) => match &chosen[*i] {
+            Some(t) => t == a,
+            None => {
+                chosen[*i] = Some(a.clone());
+                true
+            }
+        },
+        (Ty::List(p), Ty::List(a)) | (Ty::Result(p), Ty::Result(a)) | (Ty::Mut(p), Ty::Mut(a)) => fit(p, a, chosen),
+        (Ty::Map(pk, pv), Ty::Map(ak, av)) => fit(pk, ak, chosen) && fit(pv, av, chosen),
+        (Ty::Tuple(ps), Ty::Tuple(az)) => ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)),
+        (Ty::Fn(ps, pr), Ty::Fn(az, ar)) => ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)) && fit(pr, ar, chosen),
+        (p, a) => p == a,
     }
 }
 
@@ -451,6 +513,8 @@ struct Ck<'a> {
     /// changed it where it is: a copy changed and then never used is nearly
     /// always meant to be a change to what it was copied from.
     taken: Vec<(usize, String, u32, String, bool)>,
+    /// The type parameters of the function being checked.
+    tparams: Vec<String>,
     /// Remarks made along the way, to go out with the notes.
     remarks: Vec<String>,
     at: std::cell::Cell<u32>,
@@ -475,10 +539,13 @@ impl Env {
         let name = item.name.clone();
         match &item.kind {
             ItemKind::Fn(f) => {
-                if f.params.iter().any(|p| p.mutable) {
-                    self.muts.insert(name.clone(), f.params.iter().map(|p| p.mutable).collect());
+                if f.declared().any(|p| p.mutable) {
+                    self.muts.insert(name.clone(), f.declared().map(|p| p.mutable).collect());
                 }
-                self.fns.insert(name, (id, f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone()));
+                if !f.tparams.is_empty() {
+                    self.generic.insert(name.clone(), f.tparams.clone());
+                }
+                self.fns.insert(name, (id, f.declared().map(|p| p.ty.clone()).collect(), f.ret.clone()));
             }
             ItemKind::RustFn { params, ret, .. } => {
                 if params.iter().any(|p| p.mutable) {
@@ -545,6 +612,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         lets: Vec::new(),
         copies: std::collections::HashSet::new(),
         taken: Vec::new(),
+        tparams: Vec::new(),
         remarks: Vec::new(),
         at: std::cell::Cell::new(0),
         last_use: Default::default(),
@@ -580,8 +648,17 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             if item.name == "main" && (!f.params.is_empty() || f.ret != Ty::Unit) {
                 return e(line, "`main` is where the program starts: it takes no parameters and returns nothing".into());
             }
+            // One hidden parameter for each type parameter, in front.
+            if !f.tparams.is_empty() && !f.params.first().map_or(false, |p| p.name.starts_with('$')) {
+                let hidden: Vec<Param> = f.tparams.iter().map(|t| Param { name: format!("${t}"), ty: Ty::Int, mutable: false }).collect();
+                f.params.splice(0..0, hidden);
+            }
+            if let Some(t) = f.tparams.iter().find(|t| env.structs.contains_key(*t) || env.enums.contains_key(*t)) {
+                return e(line, format!("`{t}` is already the name of a type; choose another name for the type parameter"));
+            }
+            ck.tparams = f.tparams.clone();
             if f.params.len() > MAX_PARAMS {
-                return e(line, format!("a function takes at most {MAX_PARAMS} parameters; group them in a struct"));
+                return e(line, format!("a function takes at most {MAX_PARAMS} parameters{}; group them in a struct", if f.tparams.is_empty() { "" } else { ", counting each type parameter as one" }));
             }
             ck.ty(&f.ret, line)?;
             ck.ret = f.ret.clone();
@@ -815,6 +892,12 @@ impl<'a> Ck<'a> {
             Ty::Fn(ps, r) => {
                 ps.iter().try_for_each(|t| self.ty(if let Ty::Mut(inner) = t { inner } else { t }, line))?;
                 self.ty(r, line)
+            }
+            Ty::Var(n, i) => {
+                if self.tparams.get(*i) != Some(n) {
+                    return e(line, format!("unknown type `{n}`"));
+                }
+                Ok(())
             }
             Ty::Mut(_) => e(line, "`mut` goes before a parameter (`mut xs: list[int]`) or a parameter's type in a function type (`fn(mut list[int])`), nowhere else".into()),
             Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.ty(t, line)),
@@ -1323,6 +1406,14 @@ impl<'a> Ck<'a> {
             }
             // Any two values of one type are equal when they hold the same
             // things, however they were made.
+            if let (true, Ty::Var(n, i)) = (matches!(op, Op::Eq | Op::Ne) && lt == rt, &lt) {
+                let flag = Expr { kind: EK::Flag(Box::new(Expr { kind: EK::Local(format!("${n}"), *i), ty: Ty::Int, line })), ty: Ty::Int, line };
+                let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                let call = EK::Call("@eq_any".into(), vec![*l, *r, flag], Callee::Rt(rt_id("eq_any")));
+                x.kind = if op == Op::Ne { EK::Not(Box::new(Expr { kind: call, ty: Ty::Bool, line })) } else { call };
+                x.ty = Ty::Bool;
+                return Ok(());
+            }
             if matches!(op, Op::Eq | Op::Ne) && lt == rt && !matches!(lt, Ty::Int | Ty::Bool) {
                 if let Some(why) = self.incomparable(&lt, &mut Vec::new()) {
                     return e(line, format!("a {lt} cannot be compared with `{}`: it holds {why}; compare the parts that matter", crate::print::op_str(op, false)));
@@ -1347,6 +1438,9 @@ impl<'a> Ck<'a> {
         if let EK::Local(name, _) | EK::FnRef(name, _) = &x.kind {
             if self.lookup(name).is_none() {
                 if let Some((id, params, ret)) = self.env.fns.get(name) {
+                    if self.env.generic.contains_key(name) {
+                        return e(x.line, format!("`{name}` has type parameters, and a function used as a value cannot have them: write a function for the one type you need and pass that"));
+                    }
                     let params = match self.env.muts.get(name) {
                         Some(muts) => params.iter().zip(muts).map(|(t, m)| if *m { Ty::Mut(Box::new(t.clone())) } else { t.clone() }).collect(),
                         None => params.clone(),
@@ -1466,6 +1560,16 @@ impl<'a> Ck<'a> {
                 None => return e(line, format!("unknown context `{name}`")),
             },
             EK::Call(name, args, callee) => self.call(name, args, callee, line)?,
+            // Made by the checker, for itself.
+            EK::Flag(inner) => {
+                if let EK::Local(n, slot) = &mut inner.kind {
+                    match self.scopes.iter().flatten().find(|v| v.0 == *n) {
+                        Some(v) => *slot = v.1,
+                        None => return e(line, format!("unknown type `{}`", n.trim_start_matches('$'))),
+                    }
+                }
+                Ty::Int
+            }
             EK::Field(obj, fname, idx) => {
                 self.expr(obj, None)?;
                 if let Ty::Tuple(ts) = obj.ty.clone() {
@@ -1646,7 +1750,7 @@ impl<'a> Ck<'a> {
         Ok(())
     }
 
-    fn call(&mut self, name: &mut String, args: &mut [Expr], callee: &mut Callee, line: u32) -> R<Ty> {
+    fn call(&mut self, name: &mut String, args: &mut Vec<Expr>, callee: &mut Callee, line: u32) -> R<Ty> {
         // A definition wins over a built-in of the same name, unless the call
         // is written `@name`. The stored form always marks built-ins with `@`,
         // so adding a definition later cannot change what stored code means.
@@ -1685,12 +1789,38 @@ impl<'a> Ck<'a> {
             } else {
                 String::new()
             };
+            // (Hidden arguments from an earlier check of this call go first.)
+            args.retain(|a| !matches!(a.kind, EK::Flag(_)));
             if params.len() != args.len() {
                 return e(line, format!("`{name}` takes {} argument(s), {} given{hint}", params.len(), args.len()));
             }
-            for (i, (a, t)) in args.iter_mut().zip(params).enumerate() {
-                self.want(a, t, &format!("argument {} of `{name}`", i + 1)).map_err(|err| err + &hint)?;
+            // The types chosen for the function's type parameters, worked
+            // out from the arguments as they are met.
+            let names = env.generic.get(name.as_str());
+            let mut chosen: Vec<Option<Ty>> = vec![None; names.map_or(0, |n| n.len())];
+            // An empty `[]` or `{}` says nothing about its type, so it waits
+            // until the other arguments have had their say.
+            let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty());
+            for later in [false, true] {
+                for (i, (a, t)) in args.iter_mut().zip(params).enumerate() {
+                    if (empty(a) && !chosen.is_empty()) != later {
+                        continue;
+                    }
+                    let known = subst(t, &chosen);
+                    if !has_var_of(&known, &chosen) {
+                        self.want(a, &known, &format!("argument {} of `{name}`", i + 1)).map_err(|err| err + &hint)?;
+                        continue;
+                    }
+                    self.expr(a, None)?;
+                    if !fit(t, &a.ty, &mut chosen) {
+                        return e(a.line, format!("argument {} of `{name}` must be {}, found {}", i + 1, subst(t, &chosen), a.ty));
+                    }
+                }
             }
+            if let Some(i) = chosen.iter().position(|c| c.is_none()) {
+                return e(line, format!("nothing given to `{name}` says what `{}` is; it must appear in a parameter's type", names.unwrap()[i]));
+            }
+            let ret = &subst(ret, &chosen);
             if let Some(muts) = env.muts.get(name.as_str()) {
                 // A value given whole to the same call that changes a part
                 // of it is the value as it was, so the part is copied.
@@ -1717,6 +1847,19 @@ impl<'a> Ck<'a> {
                     roots.push(root);
                 }
             }
+            // In front of the arguments, for each type parameter: whether
+            // the type chosen is a counted one, which only the caller knows.
+            let flags: Vec<Expr> = chosen
+                .iter()
+                .map(|c| {
+                    let kind = match c.as_ref().unwrap() {
+                        Ty::Var(n, i) => EK::Local(format!("${n}"), *i),
+                        t => EK::Int(is_ref(t, &|n| env.opaque.contains(n)) as i64),
+                    };
+                    Expr { kind: EK::Flag(Box::new(Expr { kind, ty: Ty::Int, line })), ty: Ty::Int, line }
+                })
+                .collect();
+            args.splice(0..0, flags);
             *callee = Callee::Fn(*id);
             self.deps.insert(name.clone());
             return Ok(ret.clone());
@@ -1726,7 +1869,7 @@ impl<'a> Ck<'a> {
         }
         if name == "sort_by" {
             // sort_by(xs, before): `before` names a function (T, T) -> bool.
-            let [list, by] = args else { return e(line, format!("`sort_by` is {}", usage("sort_by"))) };
+            let [list, by] = &mut args[..] else { return e(line, format!("`sort_by` is {}", usage("sort_by"))) };
             self.expr(list, None)?;
             let Ty::List(t) = list.ty.clone() else { return e(line, format!("`sort_by` needs a list, found {}", list.ty)) };
             let fname = match &by.kind {
@@ -1776,6 +1919,7 @@ impl<'a> Ck<'a> {
             // Says that a separate value is what is wanted (every value is
             // one anyway; this is for whoever reads the code, and the checker).
             ("copy", [t]) if is_ref(t, &|n| self.env.opaque.contains(n)) => ("copy", t.clone()),
+            ("eq_any", [a, b, Int]) if a == b => ("eq_any", Bool),
             ("substr", [Text, Int, Int]) => ("substr", Text),
             ("ord", [Text, Int]) => ("ord", Int),
             ("chr", [Int]) => ("chr", Text),

@@ -329,7 +329,7 @@ fn main() {
 | `fn(A, B) -> R` | A function (see "Functions as values"). |
 | `Name` | A struct, or an enum: one of several variants (see "Enums"). |
 
-There is no null and no user generics. To return several
+There is no null. To return several
 things, return a tuple or a struct. To report failure, return a `result[T]`.
 For a set, use `map[K, bool]` with `has`.
 
@@ -536,6 +536,43 @@ print(g(21))
   one held in a struct field or a list, put it in a `let` first.
 - `rust fn`s are values too, and function values cannot be compared.
 
+## Functions for any type
+
+A function can leave a type to its caller. Name the types it leaves open in
+`[ ]` after its name, and use them in the signature and body:
+
+```
+fn last[T](xs: list[T]) -> T {
+  return xs[len(xs) - 1]
+}
+
+fn keep[T](xs: list[T], want: fn(T) -> bool) -> list[T] {
+  var out: list[T] = []
+  for x in xs {
+    if want(x) { push(out, x) }
+  }
+  return out
+}
+
+fn each_to[T, U](xs: list[T], f: fn(T) -> U) -> list[U] { ... }
+
+print(last([1, 2, 3]))            // T is int
+print(last(names))                // T is text
+let open = keep(tasks, is_open)   // T is Task
+```
+
+- The caller writes nothing extra: each type is worked out from the
+  arguments. So every type parameter must appear in a parameter's type; one
+  that appears only in the result is refused.
+- Inside the function, a value of type `T` can be stored, passed, returned
+  and compared with `==` and `!=`. Nothing else is known about it: no
+  fields, no arithmetic, no `str`. Pass a function for anything more
+  (`fn(T) -> text`).
+- `mut` parameters work as usual: `fn add_twice[T](mut xs: list[T], x: T)`.
+- Only functions take type parameters; structs and enums do not.
+- A function with type parameters cannot be used as a value or be a
+  `rust fn`, and each type parameter counts as one of its 16 parameters.
+
 ## Enums
 
 ```
@@ -566,6 +603,17 @@ let e = Shape.Empty
 - An enum may refer to itself (`Neg(inner: Expr)`), which makes trees.
 - The names bound by an arm cannot be reassigned. Fields are read only through
   `match`. Enum values are compared with `==` like any other value.
+
+**`match` as a value.** Where each arm is one expression, a `match` is an
+expression itself, like `if ... { a } else { b }`:
+
+```
+let width = match shape { Dot { 1 } Line(n) { n } else { 0 } }
+return match lookup(table, key) { ok(v) { v } err(_) { fallback } }
+```
+
+The arms must all give the same type. It may be written over several lines;
+it is stored on one.
 
 ## Statements
 

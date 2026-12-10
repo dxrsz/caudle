@@ -229,6 +229,11 @@ API int64_t tr_drop(int64_t w) {
   return 0;
 }
 
+/* For a value whose type a function with type parameters does not know:
+ * `counted` says, at run time, whether it is a block. */
+API int64_t tr_retain_if(int64_t w, int64_t counted) { return counted ? tr_retain(w) : w; }
+API int64_t tr_drop_if(int64_t w, int64_t counted) { return counted ? tr_drop(w) : 0; }
+
 /* Keeps a block for the life of the program: the text of a literal, which
  * the interpreter makes once and its syntax tree holds. */
 API int64_t tr_forever(int64_t w) {
@@ -1703,6 +1708,9 @@ static int tr_same(int64_t a, int64_t b) {
 }
 
 API int64_t tr_eq(int64_t a, int64_t b) { return tr_same(a, b); }
+
+/* `a == b` for two values of a type parameter. */
+API int64_t tr_eq_any(int64_t a, int64_t b, int64_t counted) { return counted ? tr_same(a, b) : a == b; }
 
 /* `copy(v)`: v as a value of the caller's own, which sharing already makes it. */
 API int64_t tr_copy(int64_t w) { return tr_retain(w); }

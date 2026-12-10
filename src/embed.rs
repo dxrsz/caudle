@@ -117,11 +117,12 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         muts: items
             .iter()
             .map(|item| match &item.kind {
-                ItemKind::Fn(f) => f.params.iter().enumerate().filter(|(_, p)| p.mutable).fold(0, |m, (i, _)| m | 1 << i),
+                ItemKind::Fn(f) => f.changes().iter().enumerate().filter(|(_, m)| **m).fold(0, |m, (i, _)| m | 1 << i),
                 _ => 0,
             })
             .collect(),
         cur: Default::default(),
+        frame: std::cell::Cell::new(std::ptr::null()),
         slot_refs: Default::default(),
         ctx: rt_id("ctx_push"),
         // The stack here starts just above address zero and grows down. A

@@ -593,8 +593,8 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
   (`push(book.pages, p)`) does not.
 - `rust type` values are never freed, nor is any Tern value handed to Rust as
   `tern::Any`.
-- There are no closures, user generics or concurrency. `match` is a
-  statement, not an expression.
+- There are no closures and no concurrency. Functions take type parameters
+  (`fn last[T](xs: list[T]) -> T`); structs and enums do not.
 - Tests are interpreted and each runs in its own process: quick to start,
   slower than compiled code for heavy computation. A test that reaches the
   outside world through Rust can be skipped when it should not be.

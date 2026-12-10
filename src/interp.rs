@@ -44,8 +44,12 @@ pub struct Machine<'a> {
     /// word the caller's value is in.
     pub muts: Vec<u32>,
     pub cur: std::cell::Cell<u32>,
+    /// The locals of the function now running. A function with type
+    /// parameters has, in its first locals, whether each is a counted type.
+    pub frame: std::cell::Cell<*const i64>,
     /// For each function run so far, which of its locals hold counted values.
-    pub slot_refs: std::cell::RefCell<Vec<Option<std::rc::Rc<Vec<bool>>>>>,
+    /// (1: counted. 2 + i: counted if type parameter i is.)
+    pub slot_refs: std::cell::RefCell<Vec<Option<std::rc::Rc<Vec<u8>>>>>,
     /// Runtime id of `ctx_push`; `ctx_get` is one before it, `ctx_pop` one after.
     pub ctx: usize,
     /// Set when an `expr?` inside a larger expression met an error: the rest
@@ -178,19 +182,22 @@ impl<'a> Machine<'a> {
             &mut large
         };
         frame[..args.len()].copy_from_slice(args);
+        let outer_frame = self.frame.replace(frame.as_ptr());
         // The frame owns its locals: it takes its own reference to each
         // argument, which the caller only lent.
+        let counted = |code: u8, frame: &[i64]| code == 1 || (code >= 2 && frame[code as usize - 2] != 0);
         for i in 0..args.len() {
-            if refs[i] {
+            if counted(refs[i], frame) {
                 self.rt(self.retain, &[frame[i]]);
             }
         }
         let flow = self.exec(&f.body, frame, tag);
-        for (i, counted) in refs.iter().enumerate() {
-            if *counted && frame[i] != 0 {
+        for (i, code) in refs.iter().enumerate() {
+            if frame[i] != 0 && counted(*code, frame) {
                 self.rt(self.retain + 1, &[frame[i]]);
             }
         }
+        self.frame.set(outer_frame);
         let out = match flow {
             Flow::Ret(v) => v,
             _ => 0,
@@ -200,7 +207,7 @@ impl<'a> Machine<'a> {
         out
     }
 
-    fn refs_of(&self, id: usize, f: &FnDef) -> std::rc::Rc<Vec<bool>> {
+    fn refs_of(&self, id: usize, f: &FnDef) -> std::rc::Rc<Vec<u8>> {
         let mut all = self.slot_refs.borrow_mut();
         if all.len() <= id {
             all.resize(id + 1, None);
@@ -210,7 +217,12 @@ impl<'a> Machine<'a> {
             let refs = local_types(f)
                 .iter()
                 .enumerate()
-                .map(|(i, t)| t.map_or(false, |t| self.counted(t)) && !f.params.get(i).map_or(false, |p| p.mutable))
+                .map(|(i, t)| match t {
+                    _ if f.params.get(i).map_or(false, |p| p.mutable) => 0,
+                    Some(Ty::Var(_, v)) => 2 + *v as u8,
+                    Some(t) => self.counted(t) as u8,
+                    None => 0,
+                })
                 .collect();
             all[id] = Some(std::rc::Rc::new(refs));
         }
@@ -222,6 +234,8 @@ impl<'a> Machine<'a> {
     fn counted(&self, t: &Ty) -> bool {
         match t {
             Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Mut(_) | Ty::Error => false,
+            // Known only to the caller, who said so in a hidden argument.
+            Ty::Var(_, i) => unsafe { *self.frame.get().add(*i) != 0 },
             Ty::Struct(n) => self.handles.is_empty() || !self.handles.contains(n),
             _ => true,
         }
@@ -775,6 +789,7 @@ impl<'a> Machine<'a> {
                 }
             }
             EK::FnRef(_, id) => *id as i64,
+            EK::Flag(inner) => self.eval(inner, f),
             EK::Float(x) => x.to_bits() as i64,
             EK::Tuple(parts) => {
                 let p = self.block(parts.len(), 0, parts.iter().map(|x| &x.ty));
@@ -862,7 +877,11 @@ impl<'a> Machine<'a> {
                             // A list or map the runtime made without knowing
                             // what it holds.
                             if matches!(e.ty, Ty::List(_) | Ty::Map(..)) && matches!(RT[*i].0, "list_new" | "repeat" | "slice" | "map_new") {
-                                let holds = holds(&e.ty, &|n| self.handles.contains(n));
+                                let holds = match &e.ty {
+                                    Ty::List(item) => self.counted(item) as i64,
+                                    Ty::Map(k, v) => self.counted(k) as i64 | (self.counted(v) as i64) << 1,
+                                    _ => 0,
+                                };
                                 if holds != 0 {
                                     self.rt(self.retain + 3, &[v, holds]);
                                 }

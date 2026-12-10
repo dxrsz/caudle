@@ -27,6 +27,9 @@ pub enum Ty {
     /// `mut T`, in the parameters of a function type only: a parameter the
     /// function changes for its caller.
     Mut(Box<Ty>),
+    /// A type parameter of the function being defined, `T` in
+    /// `fn last[T](xs: list[T]) -> T`, and its position among them.
+    Var(String, usize),
     Struct(String),
     /// The type of a binding whose value failed to check; it only exists
     /// while more errors are being collected.
@@ -46,6 +49,7 @@ impl std::fmt::Display for Ty {
             Ty::Big => write!(f, "big"),
             Ty::Result(t) => write!(f, "result[{t}]"),
             Ty::Mut(t) => write!(f, "mut {t}"),
+            Ty::Var(n, _) => write!(f, "{n}"),
             Ty::Fn(ps, r) => {
                 let parts: Vec<String> = ps.iter().map(|t| t.to_string()).collect();
                 write!(f, "fn({})", parts.join(", "))?;
@@ -134,6 +138,10 @@ pub enum EK {
     /// `match x { A(n) { n + 1 } else { 0 } }` used as a value: a `match`
     /// statement each of whose bodies is one expression.
     Match(Box<Stmt>),
+    /// A hidden argument the checker adds in front of a call to a function
+    /// with type parameters: whether values of the type chosen for one of
+    /// them are counted blocks (0 or 1, or the caller's own such argument).
+    Flag(Box<Expr>),
 }
 
 #[derive(Clone)]
@@ -190,10 +198,31 @@ pub struct Param {
 
 #[derive(Clone)]
 pub struct FnDef {
+    /// Type parameters: `[T, U]` after the name. A function that has them
+    /// is given, by the checker, one hidden leading parameter for each
+    /// (named `$T`), which says at run time whether values of that type are
+    /// counted blocks.
+    pub tparams: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Ty,
     pub body: Vec<Stmt>,
     pub nlocals: usize,
+}
+
+impl FnDef {
+    /// The parameters as written: without the hidden ones a function with
+    /// type parameters is given.
+    pub fn declared(&self) -> impl Iterator<Item = &Param> {
+        self.params.iter().filter(|p| !p.name.starts_with('$'))
+    }
+    /// How many arguments a call passes: the hidden ones and the declared.
+    pub fn arity(&self) -> usize {
+        self.tparams.len() + self.declared().count()
+    }
+    /// Which arguments of a call are `mut`, hidden ones included.
+    pub fn changes(&self) -> Vec<bool> {
+        std::iter::repeat(false).take(self.tparams.len()).chain(self.declared().map(|p| p.mutable)).collect()
+    }
 }
 
 #[derive(Clone)]
@@ -557,6 +586,8 @@ struct Parser {
     p: usize,
     /// Set by a `scope a::b` line: where the definitions after it go.
     scope: String,
+    /// The type parameters of the function being read.
+    tparams: Vec<String>,
 }
 
 fn ex(kind: EK, line: u32) -> Expr {
@@ -710,7 +741,10 @@ impl Parser {
                         self.expect("]")?;
                         Ty::Map(Box::new(k), Box::new(v))
                     }
-                    _ => Ty::Struct(s),
+                    _ => match self.tparams.iter().position(|t| *t == s) {
+                        Some(i) => Ty::Var(s, i),
+                        None => Ty::Struct(s),
+                    },
                 })
             }
             _ => self.err("a type"),
@@ -767,7 +801,7 @@ impl Parser {
             self.p += 1;
             let name = self.def_name("a test name")?;
             let body = self.block()?;
-            return Ok(Item { name, doc, kind: ItemKind::Test(FnDef { params: Vec::new(), ret: Ty::Unit, body, nlocals: 0 }), line });
+            return Ok(Item { name, doc, kind: ItemKind::Test(FnDef { tparams: Vec::new(), params: Vec::new(), ret: Ty::Unit, body, nlocals: 0 }), line });
         }
         if self.is_kw("context") {
             self.p += 1;
@@ -821,10 +855,31 @@ impl Parser {
         if self.is_kw("fn") {
             self.p += 1;
             let name = self.def_name("a function name")?;
-            let params = self.params()?;
-            let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
-            let body = self.block()?;
-            Ok(Item { name, doc, kind: ItemKind::Fn(FnDef { params, ret, body, nlocals: 0 }), line })
+            // `fn name[T, U](...)`: types the caller chooses.
+            let mut tparams = Vec::new();
+            if self.eat("[") {
+                while !self.is_sym("]") {
+                    let t = self.ident("a name for a type, such as T")?;
+                    if !t.as_bytes()[0].is_ascii_uppercase() {
+                        return Err(format!("line {line}: a type parameter starts with a capital letter: `{t}`"));
+                    }
+                    tparams.push(t);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect("]")?;
+            }
+            self.tparams = tparams.clone();
+            let params = self.params();
+            let ret = params.as_ref().ok().map(|_| if self.eat("->") { self.ty() } else { Ok(Ty::Unit) });
+            let body = match &ret {
+                Some(Ok(_)) => Some(self.block()),
+                _ => None,
+            };
+            self.tparams.clear();
+            let (params, ret, body) = (params?, ret.unwrap()?, body.unwrap()?);
+            Ok(Item { name, doc, kind: ItemKind::Fn(FnDef { tparams, params, ret, body, nlocals: 0 }), line })
         } else if self.is_kw("struct") {
             self.p += 1;
             let name = self.def_name("a struct name")?;
@@ -1404,6 +1459,7 @@ fn has_call(e: &Expr) -> bool {
         EK::Neg(v) | EK::Not(v) => has_call(v),
         EK::IfElse(c, a, b) => has_call(c) || has_call(a) || has_call(b),
         EK::Match(_) => true,
+        EK::Flag(_) => false,
         EK::Tuple(parts) | EK::ListLit(parts) => parts.iter().any(has_call),
         EK::Variant(_, _, args, _) => args.iter().any(has_call),
         EK::StructLit(_, fields) => fields.iter().any(|f| has_call(&f.1)),
@@ -1416,7 +1472,7 @@ fn has_call(e: &Expr) -> bool {
 /// Parses any number of definitions. Comment lines directly above a
 /// definition are kept as its documentation.
 pub fn parse_items(src: &str) -> R<Vec<Item>> {
-    let mut p = Parser { toks: lex(src)?, p: 0, scope: String::new() };
+    let mut p = Parser { toks: lex(src)?, p: 0, scope: String::new(), tparams: Vec::new() };
     // `n // 2` is integer division in Python and a comment here, which
     // would quietly store `n`. A comment after code that is just a number is
     // taken to be that mistake.

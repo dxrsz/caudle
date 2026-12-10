@@ -850,6 +850,7 @@ type Map<'a> = &'a dyn Fn(&str) -> Option<String>;
 fn rename_ty(t: &mut Ty, map: Map) {
     match t {
         Ty::List(t) | Ty::Result(t) | Ty::Mut(t) => rename_ty(t, map),
+        Ty::Var(..) => {}
         Ty::Fn(ps, r) => {
             ps.iter_mut().for_each(|t| rename_ty(t, map));
             rename_ty(r, map);
@@ -928,7 +929,7 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
                 *n = to;
             }
         }
-        EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) => {}
+        EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Flag(_) => {}
     }
 }
 
