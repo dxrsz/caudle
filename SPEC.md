@@ -582,7 +582,10 @@ let age = value_or(u.age, 0)
 - From the library: `is_some(o)`, `is_none(o)`, `value_or(o, default)`,
   `find_first(xs, f)` (the first item `f` is true for) and
   `lookup(m, key)` for a `map[text, V]`.
-- `?` is for results, not options. To leave on `none`:
+- `expr?` on an option gives the value of a `some`, and for `none` returns
+  `none` from the function, which must itself return an `option[...]`:
+  `let boss = find_user(users, u.boss?)?`. (Not in a test, nor inside
+  `|...|`.) In a function that returns a result, say what `none` means:
   `let u = match find_user(users, n) { some(u) { u } none { return err("no user " + n) } }`.
 
 ## Functions as values

@@ -394,6 +394,10 @@ impl<'a> Pr<'a> {
             EK::FnRef(n, _) => (self.namer)(n),
             EK::Match(s) => {
                 let SK::Match { subject, arms, els, .. } = &s.kind else { unreachable!() };
+                // (`x?` on an option is the `match` that it means.)
+                if arms.len() == 2 && arms[0].binds.first().is_some_and(|b| b.0 == "?") {
+                    return format!("{}?", self.expr(subject, 11));
+                }
                 // (What comes before an arm's value: `let`s and calls.)
                 let value = |body: &[Stmt]| {
                     let mut parts = Vec::new();

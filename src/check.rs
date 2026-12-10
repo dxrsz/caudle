@@ -950,6 +950,8 @@ struct Ck<'a> {
     lambdas: usize,
     /// The line of a `?` in the `|...|` being checked, if it has one.
     lam_try: Option<u32>,
+    /// Set where a `match` is made around a subject already checked.
+    subject_checked: bool,
     lambda_count: usize,
     arm_want: Option<Ty>,
     /// Whether what is being checked is an arm of a `match` used as a value.
@@ -1094,6 +1096,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         tparams: Vec::new(),
         lambdas: 0,
         lam_try: None,
+        subject_checked: false,
         lambda_count: 0,
         arm_want: None,
         arm_value: false,
@@ -1768,8 +1771,28 @@ impl<'a> Ck<'a> {
         let EK::Try(inner) = &mut x.kind else { return self.expr(x, want) };
         let wanted = want.map(|t| Ty::Result(Box::new(t.clone())));
         self.expr(inner, wanted.as_ref())?;
+        // On an option: its value, or `none` returned from this function.
+        // It is the `match` that says so, and is shown as `?` again.
+        if matches!(inner.ty, Ty::Opt(_)) {
+            if self.lambdas > 0 {
+                return e(line, "`?` on an option cannot be used inside `|...|`: use `match`, or `value_or(x, default)`".into());
+            }
+            if !matches!(self.ret, Ty::Opt(_)) {
+                return e(line, "`?` on an option returns `none` from this function, so the function must itself return an option[...]; otherwise say what `none` means here with `match` or `value_or(x, default)`".into());
+            }
+            let at = |kind: EK| Expr { kind, ty: Ty::Unit, line };
+            let subject = std::mem::replace(&mut **inner, at(EK::Int(0)));
+            let arm = |variant: &str, binds: Vec<(String, usize)>, value: Expr| Arm { variant: variant.into(), binds, tys: Vec::new(), tag: 0, body: vec![Stmt { kind: SK::Expr(value), line }], line };
+            let arms = vec![
+                arm("some", vec![("?".to_string(), 0)], at(EK::Local("?".into(), 0))),
+                arm("none", Vec::new(), at(EK::Leave(Some(Box::new(at(EK::Local("none".into(), 0))))))),
+            ];
+            *x = at(EK::Match(Box::new(Stmt { kind: SK::Match { subject, arms, els: None, mutable: false }, line })));
+            self.subject_checked = true;
+            return self.expr(x, want);
+        }
         let Ty::Result(t) = inner.ty.clone() else {
-            return e(line, format!("`?` needs a result[...], found {}", inner.ty));
+            return e(line, format!("`?` needs a result[...] or an option[...], found {}", inner.ty));
         };
         // In a test, `?` on an error fails the test with that error.
         // Inside `|...|`, `?` returns the error from the `|...|` itself,
@@ -1920,7 +1943,9 @@ impl<'a> Ck<'a> {
                 r?;
             }
             SK::Match { subject, arms, els, mutable } => {
-                self.expr(subject, None)?;
+                if !std::mem::take(&mut self.subject_checked) {
+                    self.expr(subject, None)?;
+                }
                 let mutable = *mutable;
                 if mutable {
                     self.changeable(subject, "what `match mut` matches")?;
