@@ -793,4 +793,7 @@ both "333131 52 27 "; reg $? "range_step ends at the int limits; bit operators i
 r4 '// heads the scope\nscope a\n// kept\nfn f() -> int { return 1 }\nscope\nfn main() { print(a::f()) }\n// the end\n' > "$W/apart.txt"
 [ "$(grep -c '^note: the comment on line' "$W/apart.txt")" = 2 ] && "$T" --db "$W/r4.db" show a::f | grep -q '^// kept'; reg $? "comments above a scope line and at the end of the input are reported, not lost silently"
 
+r4 '// doc\nfn c() -> int { return 3 } // why\nconst k: int = 4 // four\nfn main() { print(c() + k) }\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" show c k | grep -c '^// ')" = 3 ] && both "7 "; reg $? "a comment at the end of a one-line definition is kept, above it"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

@@ -1871,6 +1871,11 @@ pub fn parse_items(src: &str) -> R<Vec<Item>> {
                         // (A comment of several lines is one token.)
                         lines.push(p.line() + c.matches('\n').count() as u32);
                         doc.push(c);
+                    } else if let Some(last) = items.last_mut() {
+                        // At the end of a definition's last line: its own,
+                        // moved above it as one after any line of code is.
+                        let last: &mut Item = last;
+                        last.doc.push(c);
                     }
                     p.p += 1;
                 }
