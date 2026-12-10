@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-33";
+pub const VERSION: &str = "cgen-34";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -184,6 +184,9 @@ struct Gen<'a> {
     /// it so far; and for each enclosing loop, how many blocks enclosed it.
     scopes: Vec<Vec<String>>,
     loop_scopes: Vec<usize>,
+    /// The lists whose length and items an enclosing loop reads into C
+    /// locals once (see `Lifted`).
+    hoisted: Vec<Lifted>,
 }
 
 fn params(n: usize, name: &str) -> String {
@@ -292,6 +295,174 @@ fn quiet(x: &Expr) -> bool {
 }
 
 /// Which of a function's parameters are `mut`.
+/// A list in a local that a loop only reads items of, writes items of, or
+/// takes the length of. Nothing the loop does can then change how long it
+/// is or where its items are, except this code's first write making the
+/// list its own; so both are read into C locals before the loop, and each
+/// access is a comparison and a load, with nothing fetched through the
+/// variable again. (C cannot do this itself: for all it knows, any write
+/// of a number changes the list's length.)
+struct Lifted {
+    slot: usize,
+    /// The C locals: the list, its length, its items, whether it is this
+    /// code's own yet.
+    list: String,
+    len: String,
+    items: String,
+    own: String,
+}
+
+/// What a loop does with each list it names: (items read or lengths taken,
+/// items written, anything else). `bound` are the locals it declares.
+#[derive(Default)]
+struct Uses {
+    of: std::collections::HashMap<usize, (u32, u32, bool)>,
+}
+
+impl Uses {
+    fn other(&mut self, e: &Expr) {
+        if let EK::Local(_, slot) = &e.kind {
+            self.of.entry(*slot).or_default().2 = true;
+        }
+        if let EK::Match(s) = &e.kind {
+            self.stmt(db_none(), s, true);
+        }
+        for k in kids(e) {
+            self.other(k);
+        }
+    }
+
+    fn expr(&mut self, g: &Gen, e: &Expr) {
+        match &e.kind {
+            EK::Index(l, i) if matches!(unheld(l).kind, EK::Local(..)) => {
+                let EK::Local(_, slot) = &unheld(l).kind else { unreachable!() };
+                self.of.entry(*slot).or_default().0 += 1;
+                self.expr(g, i);
+            }
+            EK::Call(name, args, _) if name == "@list_len" && args.len() == 1 && matches!(unheld(&args[0]).kind, EK::Local(..)) => {
+                let EK::Local(_, slot) = &unheld(&args[0]).kind else { unreachable!() };
+                self.of.entry(*slot).or_default().0 += 1;
+            }
+            EK::Call(_, args, callee) => {
+                let changes: Option<Vec<bool>> = match callee {
+                    Callee::Fn(id) => Some(muts(g.db, *id)),
+                    Callee::Local(slot) => Some(g.fn_muts[*slot].clone()),
+                    Callee::Rt(i) if MUTATORS.contains(&RT[*i].0) => Some(vec![true]),
+                    Callee::Rt(_) => Some(Vec::new()),
+                    Callee::Unresolved => None,
+                };
+                for (i, a) in args.iter().enumerate() {
+                    match &changes {
+                        Some(c) if !c.get(i).copied().unwrap_or(false) => self.expr(g, a),
+                        _ => self.other(a),
+                    }
+                }
+            }
+            EK::Local(_, slot) => self.of.entry(*slot).or_default().2 = true,
+            EK::Match(s) => self.stmt(Some(g), s, false),
+            _ => {
+                for k in kids(e) {
+                    self.expr(g, k);
+                }
+            }
+        }
+    }
+
+    fn bind(&mut self, slot: usize) {
+        self.of.entry(slot).or_default().2 = true;
+    }
+
+    fn block(&mut self, g: Option<&Gen>, body: &[Stmt], all: bool) {
+        for s in body {
+            self.stmt(g, s, all);
+        }
+    }
+
+    /// `all`: everything named counts as "anything else".
+    fn stmt(&mut self, g: Option<&Gen>, s: &Stmt, all: bool) {
+        let ex = |u: &mut Uses, e: &Expr| match g {
+            Some(g) if !all => u.expr(g, e),
+            _ => u.other(e),
+        };
+        match &s.kind {
+            SK::Let { init, slot, .. } => {
+                self.bind(*slot);
+                ex(self, init);
+            }
+            SK::LetTuple { names, init, .. } => {
+                for (_, slot) in names {
+                    self.bind(*slot);
+                }
+                ex(self, init);
+            }
+            SK::Assign(target, value) => {
+                match (&target.kind, g) {
+                    (EK::Index(l, i), Some(_)) if !all && matches!(unheld(l).kind, EK::Local(..)) => {
+                        let EK::Local(_, slot) = &unheld(l).kind else { unreachable!() };
+                        self.of.entry(*slot).or_default().1 += 1;
+                        ex(self, i);
+                    }
+                    _ => self.other(target),
+                }
+                ex(self, value);
+            }
+            SK::If(c, a, b) => {
+                ex(self, c);
+                self.block(g, a, all);
+                self.block(g, b, all);
+            }
+            SK::While(c, body) => {
+                ex(self, c);
+                self.block(g, body, all);
+            }
+            SK::For { slot, lo, hi, body, .. } => {
+                self.bind(*slot);
+                ex(self, lo);
+                ex(self, hi);
+                self.block(g, body, all);
+            }
+            SK::ForEach { slot, list, body, .. } => {
+                self.bind(*slot);
+                // (`for i in range(a, b)` is counted, and makes no list.)
+                match &list.kind {
+                    EK::Call(name, args, _) if name == "std::range" && args.len() == 2 => {
+                        ex(self, &args[0]);
+                        ex(self, &args[1]);
+                    }
+                    _ => self.other(list),
+                }
+                self.block(g, body, all);
+            }
+            SK::Match { subject, arms, els, mutable } => {
+                if *mutable {
+                    self.other(subject);
+                } else {
+                    ex(self, subject);
+                }
+                for arm in arms {
+                    for (_, slot) in &arm.binds {
+                        self.bind(*slot);
+                    }
+                    self.block(g, &arm.body, all);
+                }
+                if let Some(body) = els {
+                    self.block(g, body, all);
+                }
+            }
+            SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => ex(self, e),
+            SK::With { value, body, .. } => {
+                ex(self, value);
+                self.block(g, body, all);
+            }
+            SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
+        }
+    }
+}
+
+fn db_none<'a, 'b>() -> Option<&'a Gen<'b>> {
+    None
+}
+
 fn muts(db: &Db, id: usize) -> Vec<bool> {
     match &db.defs[&id].item.kind {
         ItemKind::Fn(f) => f.changes(),
@@ -799,6 +970,7 @@ impl<'a> Gen<'a> {
                     hidden: 0,
                     scopes: Vec::new(),
                     loop_scopes: Vec::new(),
+                    hoisted: Vec::new(),
                     lam: Some(name.clone()),
                     lambdas: String::new(),
                 };
@@ -1088,6 +1260,13 @@ impl<'a> Gen<'a> {
                 self.done(&o);
                 v
             }
+            EK::Index(l, i) if self.lifted(l).is_some() => {
+                let (_, len, items, _) = self.lifted(l).unwrap();
+                let i = self.expr(i);
+                let i = self.temp(&i);
+                let t = self.temp(&format!("((uint64_t){i} >= (uint64_t){len} ? (tr_range({i}, {len}), 0) : {items}[{i}])"));
+                Val { c: t, r: self.wrepr(&e.ty), owned: false }
+            }
             EK::Index(l, i) => {
                 let l = self.word(l);
                 let i = self.expr(i);
@@ -1268,7 +1447,12 @@ impl<'a> Gen<'a> {
             self.loop_scopes.push(self.scopes.len());
         }
         SEQ.with(|q| q.set(q.get() + 1));
+        let lifted = self.hoisted.len();
+        if is_loop && self.release {
+            self.lift(s);
+        }
         self.stmt_inner(s);
+        self.hoisted.truncate(lifted);
         if !matches!(s.kind, SK::Assign(..)) {
             OWNED.with(|o| o.borrow_mut().take());
         }
@@ -1277,6 +1461,116 @@ impl<'a> Gen<'a> {
             self.loops.pop();
             self.loop_scopes.pop();
         }
+    }
+
+    /// Before a loop: reads into C locals the length and items of each
+    /// list the loop only indexes (see `Lifted`).
+    fn lift(&mut self, s: &Stmt) {
+        let mut uses = Uses::default();
+        uses.stmt(Some(self), s, false);
+        let mut found: Vec<(usize, u32)> = uses.of.iter().filter(|(_, u)| !u.2 && u.0 + u.1 > 0).map(|(slot, u)| (*slot, u.1)).collect();
+        found.sort();
+        for (slot, writes) in found {
+            if self.hoisted.iter().any(|h| h.slot == slot) || self.slots[slot] != Repr::W {
+                continue;
+            }
+            // (Only a list: text and maps are indexed too. And one written
+            // to holds numbers, which need no counting.)
+            let Some(elem) = self.lifts(s, slot) else { continue };
+            if writes > 0 && !matches!(elem, Ty::Int | Ty::Float | Ty::Bool) {
+                continue;
+            }
+            self.tmp += 1;
+            let k = self.tmp;
+            let h = Lifted { slot, list: format!("hl{k}"), len: format!("hn{k}"), items: format!("hd{k}"), own: format!("ho{k}") };
+            let now = if self.mutp[slot] { format!("(*(int64_t *)v{slot})") } else { format!("v{slot}") };
+            self.line(&format!("int64_t {} = {now}; int64_t {} = ((tr_list *){})->len; int64_t *{} = ((tr_list *){})->d; int {} = 0;", h.list, h.len, h.list, h.items, h.list, h.own));
+            self.line(&format!("(void){};", h.own));
+            self.hoisted.push(h);
+        }
+    }
+
+    /// The item type of the list in a local, from where a loop indexes it;
+    /// nothing if what is indexed is not a list.
+    fn lifts(&self, s: &Stmt, slot: usize) -> Option<Ty> {
+        fn in_expr(e: &Expr, slot: usize, out: &mut Option<Option<Ty>>) {
+            if let EK::Local(_, at) = &e.kind {
+                if *at == slot {
+                    let t = match &e.ty {
+                        Ty::List(t) => Some((**t).clone()),
+                        _ => None,
+                    };
+                    if out.is_none() || t.is_none() {
+                        *out = Some(t);
+                    }
+                }
+            }
+            if let EK::Match(s) = &e.kind {
+                in_stmt(s, slot, out);
+            }
+            if let EK::Call(_, args, _) = &e.kind {
+                // (`kids` covers these; `@held` marks are calls too.)
+                let _ = args;
+            }
+            for k in kids(e) {
+                in_expr(k, slot, out);
+            }
+        }
+        fn in_block(b: &[Stmt], slot: usize, out: &mut Option<Option<Ty>>) {
+            for s in b {
+                in_stmt(s, slot, out);
+            }
+        }
+        fn in_stmt(s: &Stmt, slot: usize, out: &mut Option<Option<Ty>>) {
+            match &s.kind {
+                SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => in_expr(e, slot, out),
+                SK::Assign(a, b) => {
+                    in_expr(a, slot, out);
+                    in_expr(b, slot, out);
+                }
+                SK::If(c, a, b) => {
+                    in_expr(c, slot, out);
+                    in_block(a, slot, out);
+                    in_block(b, slot, out);
+                }
+                SK::While(c, b) => {
+                    in_expr(c, slot, out);
+                    in_block(b, slot, out);
+                }
+                SK::For { lo, hi, body, .. } => {
+                    in_expr(lo, slot, out);
+                    in_expr(hi, slot, out);
+                    in_block(body, slot, out);
+                }
+                SK::ForEach { list, body, .. } => {
+                    in_expr(list, slot, out);
+                    in_block(body, slot, out);
+                }
+                SK::Match { subject, arms, els, .. } => {
+                    in_expr(subject, slot, out);
+                    for arm in arms {
+                        in_block(&arm.body, slot, out);
+                    }
+                    if let Some(b) = els {
+                        in_block(b, slot, out);
+                    }
+                }
+                SK::With { value, body, .. } => {
+                    in_expr(value, slot, out);
+                    in_block(body, slot, out);
+                }
+                SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
+            }
+        }
+        let mut out = None;
+        in_stmt(s, slot, &mut out);
+        out.flatten()
+    }
+
+    /// The lifted list an expression names, if it is one.
+    fn lifted(&self, l: &Expr) -> Option<(String, String, String, String)> {
+        let EK::Local(_, slot) = &unheld(l).kind else { return None };
+        self.hoisted.iter().find(|h| h.slot == *slot).map(|h| (h.list.clone(), h.len.clone(), h.items.clone(), h.own.clone()))
     }
 
     fn stmt_inner(&mut self, s: &Stmt) {
@@ -1314,6 +1608,19 @@ impl<'a> Gen<'a> {
                 }
                 // Indexes and keys, then the value, then the way to where
                 // it goes.
+                EK::Index(l, i) if self.lifted(l).is_some() => {
+                    let (list, len, items, own) = self.lifted(l).unwrap();
+                    let i = self.expr(i);
+                    let i = self.temp(&i);
+                    let v = self.word(value);
+                    let at = self.place(l, &mut Vec::new().into_iter());
+                    // (The first write makes the list this code's own, as
+                    // every write otherwise would.)
+                    self.line(&format!("if (!{own}) {{ {list} = tr_own((int64_t){at}); {len} = ((tr_list *){list})->len; {items} = ((tr_list *){list})->d; {own} = 1; }}"));
+                    self.line(&format!("if ((uint64_t){i} >= (uint64_t){len}) tr_range({i}, {len});"));
+                    self.line(&format!("{items}[{i}] = {};", v.c));
+                    self.done(&v);
+                }
                 EK::Index(l, i) => {
                     let mut keys = Vec::new();
                     self.keys(l, &mut keys);
@@ -1633,7 +1940,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), lam: None, lambdas: String::new() };
+    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), lam: None, lambdas: String::new() };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
@@ -1705,7 +2012,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), lam: None, lambdas: String::new() };
+        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), lam: None, lambdas: String::new() };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}{}", db.defs[id].item.name, g.lambdas, g.out));

@@ -166,6 +166,9 @@ CAUDLE_RC_CHECK=1 check alias /dev/null "$W/want" "arguments lent from a variabl
 load lib3
 { cat tests/lib3.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check lib3 /dev/null "$W/want" "add_to, from_bytes and bytes"
+load lift
+{ cat tests/lift.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check lift /dev/null "$W/want" "lists a loop only indexes: length and items read once"
 load consts
 { cat tests/consts.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check consts /dev/null "$W/want" "constants, and match on them"

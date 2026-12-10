@@ -1,0 +1,80 @@
+fn fill(mut xs: list[int], n: int) {
+  for i in range(0, n) { xs[i] = xs[i] + i * 3 }
+}
+
+fn total(xs: list[int]) -> int {
+  var t = 0
+  var i = 0
+  while i < len(xs) {
+    t += xs[i]
+    i += 1
+  }
+  return t
+}
+
+fn grow_between(mut xs: list[int]) -> int {
+  var t = 0
+  for r in range(0, 4) {
+    push(xs, r)
+    for i in range(0, len(xs)) {
+      xs[i] = xs[i] + 1
+      t += xs[i]
+    }
+  }
+  return t
+}
+
+fn bump(mut x: int) { x += 100 }
+
+fn through(mut xs: list[int]) -> int {
+  var t = 0
+  for i in range(0, len(xs)) {
+    bump(xs[i])
+    t += xs[i]
+  }
+  return t
+}
+
+struct Box { items: list[int] }
+
+fn main() {
+  var a = repeat(1, 6)
+  let kept = a
+  fill(a, 6)
+  print(str(total(a)) + " " + str(total(kept)))
+  // Zero times round: no copy is made, and nothing is read.
+  var b = [7, 8]
+  let b2 = b
+  for i in range(5, 5) { b[i] = 0 }
+  print(total(b) + total(b2))
+  print(grow_between(a))
+  print(len(a))
+  print(through(a))
+  // Reassigned between the loops that read it.
+  var c = [1, 2, 3]
+  var t = 0
+  for r in range(0, 3) {
+    for i in range(0, len(c)) { t += c[i] * (r + 1) }
+    c = [r, r, r, r]
+  }
+  print(t)
+  // Floats and bools; a list shared with a struct.
+  var f = [0.5, 1.5]
+  var flags = [false, false, false]
+  let bx = Box { items: [1, 2, 3] }
+  var mine = bx.items
+  for i in range(0, 2) {
+    f[i] = f[i] * 2.0
+    flags[i] = f[i] > 1.5
+    mine[i] = mine[i] * 10
+  }
+  print(str(f[0] + f[1]) + " " + str(flags[0]) + " " + str(flags[1]) + " " + str(total(mine)) + " " + str(total(bx.items)))
+  // A list of lists is read, and its items changed, where they are.
+  var rows = [[1, 2], [3, 4]]
+  let rows2 = rows
+  for i in range(0, 2) {
+    rows[i][0] = rows[i][1] + len(rows[i])
+    push(rows[i], 9)
+  }
+  print(str(total(rows[0]) + total(rows[1])) + " " + str(total(rows2[0]) + total(rows2[1])))
+}

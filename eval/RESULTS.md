@@ -1240,3 +1240,14 @@ what the real run did. Four minor bugs:
 Asked for and not there: a byte buffer; operators for bit operations;
 list constants; reading a file in parts; a command to change a
 parameter's type.
+
+After the round: a list in a local that a loop only indexes (reads items,
+writes items, takes the length) has its length and items read into C
+locals before the loop, so each access is a comparison and a load. C
+could not do this itself, since any write of a number might, for all it
+knows, change the list's length. Measured here: a SHA-style message
+schedule over a 64-item list, 0.30 s to 0.19 s (plain C: 0.16 s); the
+round-ten toolkit's base64 encoding 546 to 934 MB/s, decoding 641 to 742,
+compressing 67 to 75; its SHA-256 did not move (281 MB/s), so its distance
+from C is the 32-bit arithmetic done in 64-bit ints, not the bounds
+checks the agent suspected.
