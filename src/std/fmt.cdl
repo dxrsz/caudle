@@ -162,7 +162,7 @@ fn title(t: text) -> text {
       in_word = true
     } else {
       push(parts, ch)
-      in_word = is_digit(c) || c == '\'' || c >= 128 && in_word
+      in_word = is_digit(c) || c == '\'' && in_word || c >= 128
     }
   }
   return join(parts, "")

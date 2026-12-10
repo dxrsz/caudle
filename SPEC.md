@@ -313,8 +313,8 @@ fn main() {
   nearer definition of the same name later does not change stored code;
   `caudle show` then prints the longer name that still means the same.
 - `fn main()` is at the top level.
-- Source text is UTF-8. A program has no access to its command line or
-  environment except through a `rust fn`.
+- Source text is UTF-8. A program reads its command line with `args()` and
+  its environment with `env(name)` (see "The standard library").
 
 ## Types
 
@@ -711,7 +711,7 @@ continue
 
 ## Expressions
 
-- Literals: `42`, `true`, `false`, `"text"` with escapes `\n \r \t \" \\ \0` and `\x1f` (two hex digits below 80; for any other byte use `chr(n)`), and
+- Literals: `42`, `0xff`, `0b1010` (hex and binary give the 64 bits written, so `0xffffffffffffffff` is `-1`), `true`, `false`, `"text"` with escapes `\n \r \t \" \\ \0` and `\x1f` (two hex digits below 80; for any other byte use `chr(n)`), and
   characters `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\''`, `'\\'`, `'\0'`. A character is an `int`:
   the byte value. `ord(line, i) == '#'`.
 - Arithmetic on ints: `+ - * / %`. Division truncates toward zero and the
@@ -722,7 +722,11 @@ continue
   same keys with equal values, the same variant with equal fields). Two
   floats compare as numbers; a float inside a struct, list or other value
   compares exactly, bit for bit (so `0.0` and `-0.0` inside two structs
-  differ). Not on a type that holds a function or a Rust value.
+  differ), and so does a float compared through a type parameter or looked
+  for with `contains`, `index_of` or `unique`. Not on a type that holds a
+  function or a Rust value; where such a value is compared through a type
+  parameter (`contains(fs, f)`), two are equal only when they are the same
+  function or the same Rust value.
 - `< <= > >=` on two ints, or two texts (byte order, so `"B" < "a"` and
   `"a" < "ab"`).
 - Logic on bools: `&& || !`, short-circuit.
@@ -760,6 +764,7 @@ Text (positions count bytes, from 0):
 | `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. A text of only separators gives an empty list. |
 | `words(t)` | The longest runs of ASCII letters: `words("Don't stop9now")` is `["Don", "t", "stop", "now"]`. |
 | `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)`, `shift_left(a, n)`, `shift_right(a, n)` | Bit operations on ints (there are no `&`, `^`, `<<` operators). `shift_right` keeps the sign. |
+| `ushift_right(a, n)`, `rotate_left(a, n)` | A shift right that brings in zeros, and a turn of all 64 bits: what hashes and random generators are written with. |
 | `trim_left(t)`, `trim_right(t)` | `t` without blanks at the start, or at the end. |
 | `pad_right(t, width, fill)` | The same, with the fill added on the right. |
 | `read_all()` | Everything on standard input as one text, byte for byte: nothing removed, nothing split. Use it instead of `input()` when line ends or a missing last line break matter. |
@@ -768,6 +773,7 @@ Text (positions count bytes, from 0):
 | `trim(t)` | Without leading and trailing spaces, tabs and line ends. |
 | `lower(t)`, `upper(t)` | ASCII letters changed, other bytes kept. |
 | `is_int(t)` | Whether `parse_int(t)` would succeed (so a sign is allowed). |
+| `is_float(t)` | Whether `parse_float(t)` would succeed. |
 | `is_digits(t)` | Whether `t` is one or more of the bytes `0`-`9` and nothing else. |
 | `parse_int(t)` | The int written in `t`: an optional `+` or `-`, then one or more digits, nothing else. Leading zeros are fine. Fault if it is not of that form or does not fit in 64 bits. |
 
@@ -907,7 +913,7 @@ lists a module with a line about each function.
 | `write_file(path, t)`, `append_file(path, t)` | `result[int]`: the bytes written. |
 | `file_exists(path)`, `list_dir(path)`, `remove_file(path)` | A bool; `result[list[text]]`, sorted; `result[int]`. |
 | `now()`, `clock()` | Seconds since 1970 (int); seconds on a clock that only goes forward (float), for timing. |
-| `eprint(t)`, `exit(code)` | A line on standard error; end the program now. |
+| `eprint(t)`, `exit(code)` | A line on standard error; end the program now (the system keeps the low 8 bits of `code`, so use 0 to 255). |
 
 A test that reads a file or the clock depends on more than the code, so its
 kept result can go stale: keep such calls out of what tests run, or pass

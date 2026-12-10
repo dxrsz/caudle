@@ -348,6 +348,63 @@ pub fn part_name(field: &str) -> Option<&str> {
     field.strip_prefix('@').and_then(|n| n.split_once(':')).map(|(_, name)| name)
 }
 
+/// Every expression in these statements, however deep, outermost first.
+pub fn each_expr<'b>(body: &'b [Stmt], f: &mut dyn FnMut(&'b Expr)) {
+    fn deep<'b>(e: &'b Expr, f: &mut dyn FnMut(&'b Expr)) {
+        f(e);
+        if let EK::Match(st) = &e.kind {
+            each_expr(std::slice::from_ref(&**st), f);
+            return;
+        }
+        for k in kids(e) {
+            deep(k, f);
+        }
+    }
+    for s in body {
+        match &s.kind {
+            SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => deep(e, f),
+            SK::Assign(a, b) => {
+                deep(a, f);
+                deep(b, f);
+            }
+            SK::If(c, a, b) => {
+                deep(c, f);
+                each_expr(a, f);
+                each_expr(b, f);
+            }
+            SK::While(c, body) | SK::ForEach { list: c, body, .. } | SK::With { value: c, body, .. } => {
+                deep(c, f);
+                each_expr(body, f);
+            }
+            SK::For { lo, hi, body, .. } => {
+                deep(lo, f);
+                deep(hi, f);
+                each_expr(body, f);
+            }
+            SK::Match { subject, arms, els, .. } => {
+                deep(subject, f);
+                for arm in arms {
+                    each_expr(&arm.body, f);
+                }
+                if let Some(body) = els {
+                    each_expr(body, f);
+                }
+            }
+            SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
+        }
+    }
+}
+
+/// The local a place starts from, if it starts from one.
+pub fn root_slot(x: &Expr) -> Option<usize> {
+    match &unheld(x).kind {
+        EK::Local(_, slot) => Some(*slot),
+        EK::Field(o, _, _) | EK::Index(o, _) => root_slot(o),
+        EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => root_slot(&args[0]),
+        _ => None,
+    }
+}
+
 /// The locals a function opens with `match mut`: those are blocks, always.
 pub fn opened(body: &[Stmt], out: &mut Vec<usize>) {
     fn root(x: &Expr) -> Option<usize> {
@@ -2039,8 +2096,21 @@ impl<'a> Ck<'a> {
                     Some(Ty::List(t)) => Some((**t).clone()),
                     _ => None,
                 };
-                for it in items.iter_mut() {
-                    self.expr(it, elem.as_ref())?;
+                // An empty `[]` or `{}` among the items takes its type from
+                // the first item that has one, wherever that is.
+                let bare = |it: &Expr| matches!(&it.kind, EK::ListLit(v) if v.is_empty()) || matches!(&it.kind, EK::MapLit(v) if v.is_empty());
+                let mut done = usize::MAX;
+                if elem.is_none() && items.first().map_or(false, |it| bare(it)) {
+                    if let Some(k) = items.iter().position(|it| !bare(it)) {
+                        self.expr(&mut items[k], None)?;
+                        elem = Some(items[k].ty.clone());
+                        done = k;
+                    }
+                }
+                for (k, it) in items.iter_mut().enumerate() {
+                    if k != done {
+                        self.expr(it, elem.as_ref())?;
+                    }
                     match &elem {
                         Some(t) if *t != it.ty => {
                             return e(it.line, format!("list items must all be {t}, found {}", it.ty));

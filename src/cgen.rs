@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-18";
+pub const VERSION: &str = "cgen-19";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -136,6 +136,8 @@ struct Gen<'a> {
     /// How each local is held, whether it can hold a reference, and whether
     /// the function owns it (all but a parameter it never assigns to).
     slots: Vec<Repr>,
+    /// The locals that a call in this function may change (see `val`).
+    shaky: Vec<bool>,
     refs: Vec<bool>,
     owns: Vec<bool>,
     /// Which locals are `mut` parameters: each holds the address of the word
@@ -569,8 +571,15 @@ impl<'a> Gen<'a> {
             EK::FnRef(_, id) => plain(format!("INT64_C({id})")),
             EK::Char(c) => plain(c.to_string()),
             EK::Bool(b) => plain((*b as i64).to_string()),
-            EK::Local(_, slot) if self.mutp[*slot] => Val { c: format!("(*(int64_t *)v{slot})"), r: self.slots[*slot], owned: false },
+            EK::Local(_, slot) if self.mutp[*slot] && !(self.shaky[*slot] && !self.refs[*slot] && self.slots[*slot] == Repr::W) => Val { c: format!("(*(int64_t *)v{slot})"), r: self.slots[*slot], owned: false },
             EK::Flag(inner) => self.val(inner),
+            // A number in a variable that a call may change through a `mut`
+            // parameter is read now: a later operand of the same expression
+            // may be that call.
+            EK::Local(_, slot) if self.shaky[*slot] && !self.refs[*slot] && self.slots[*slot] == Repr::W => {
+                let read = if self.mutp[*slot] { format!("(*(int64_t *)v{slot})") } else { format!("v{slot}") };
+                plain(self.temp(&read))
+            }
             EK::Local(_, slot) => Val { c: format!("v{slot}"), r: self.slots[*slot], owned: false },
             // The text of a literal is never counted or freed.
             EK::Str(s, _) => {
@@ -1291,6 +1300,28 @@ impl<'a> Gen<'a> {
             .collect();
         let mut blocks = Vec::new();
         crate::check::opened(&f.body, &mut blocks);
+        // The locals some call here may change through a `mut` parameter.
+        let mut shaky = vec![false; types.len()];
+        let db = self.db;
+        crate::check::each_expr(&f.body, &mut |e| {
+            let EK::Call(_, args, callee) = &e.kind else { return };
+            let any = match callee {
+                Callee::Fn(id) => match &db.defs[id].item.kind {
+                    ItemKind::Fn(g) => g.params.iter().any(|p| p.mutable),
+                    _ => false,
+                },
+                Callee::Rt(i) => MUTATORS.contains(&RT[*i].0),
+                _ => true,
+            };
+            if any {
+                for a in args {
+                    if let Some(slot) = crate::check::root_slot(a) {
+                        shaky[slot] = true;
+                    }
+                }
+            }
+        });
+        self.shaky = shaky;
         self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] || blocks.contains(&i) { t.map_or(Repr::W, |t| self.wrepr(t)) } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
         self.refs = types.iter().zip(&self.slots).map(|(t, r)| t.map_or(false, |t| self.tracked(*r, t))).collect();
         self.ret = self.repr(&f.ret);
@@ -1352,7 +1383,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     let d = &db.defs[&id];
     let ItemKind::Fn(f) = &d.item.kind else { unreachable!() };
     let tag = ((id as i64) << 24) - d.item.line as i64;
-    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
+    let mut g = Gen { db, release: false, unbox: false, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
     g.function(f);
     let mut c = format!("// {}\n#include <stdint.h>\n", crate::print::stored().sig(&d.item));
     c.push_str("extern void **tr_slots;\nextern int64_t (*tr_host)(int64_t, int64_t *, int64_t);\nextern int64_t tr_at;\n");
@@ -1416,7 +1447,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     let mut bodies = String::new();
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
+        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new() };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}", db.defs[id].item.name, g.out));

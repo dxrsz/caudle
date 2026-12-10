@@ -121,7 +121,7 @@ test records_name_the_bad_row {
   expect error_of(records("a,b\n1,2\n3\n")) == "the row on line 3 has 1 field but the header on line 1 has 2"
   expect error_of(records("a,b\n\"multi\nline\",2\n3,4,5\n")) == "the row on line 4 has 3 fields but the header on line 1 has 2"
   expect error_of(records("a,a\n1,2\n")) == "the header on line 1 names the field \"a\" twice"
-  expect error_of(records("\n\na,b\n1\n")) == "the row on line 3 has 2 fields but the header on line 1 has 0"
+  expect error_of(records("\n\na,b\n1\n")) == "the row on line 4 has 1 field but the header on line 3 has 2"
   expect error_of(records("a\n\"x")) == "the quoted field that starts at line 2, column 1 has no closing quote"
 }
 

@@ -17,18 +17,21 @@ fn parse_with(t: text, separator: text) -> result[list[list[text]]] {
 fn records(t: text) -> result[list[map[text, text]]] {
   let (rows, lines) = parse_rows(t, ',')?
   var out: list[map[text, text]] = []
-  if len(rows) == 0 { return ok(out) }
-  let names = rows[0]
+  // The header is the first line that is not blank.
+  var head = 0
+  while head < len(rows) && len(rows[head]) == 0 { head += 1 }
+  if head == len(rows) { return ok(out) }
+  let names = rows[head]
   var seen: map[text, bool] = {}
   for name in names {
-    if has(seen, name) { return err("the header on line " + str(lines[0]) + " names the field " + quoted(name) + " twice") }
+    if has(seen, name) { return err("the header on line " + str(lines[head]) + " names the field " + quoted(name) + " twice") }
     seen[name] = true
   }
-  for i in 1..len(rows) {
+  for i in head + 1..len(rows) {
     let row = rows[i]
     if len(row) == 0 { continue }
     if len(row) != len(names) {
-      return err("the row on line " + str(lines[i]) + " has " + plural(len(row), "field") + " but the header on line " + str(lines[0]) + " has " + str(len(names)))
+      return err("the row on line " + str(lines[i]) + " has " + plural(len(row), "field") + " but the header on line " + str(lines[head]) + " has " + str(len(names)))
     }
     var rec: map[text, text] = {}
     for j in 0..len(names) { rec[names[j]] = row[j] }

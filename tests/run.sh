@@ -253,6 +253,13 @@ printf 'enum E { A(xs: list[int]), B }\nfn f(e: E) {\n  match mut e {\n    A(xs)
 printf 'enum E { A(xs: list[int]), B }\ncontext mut ce: E = E.B\nfn f() {\n  match mut ce {\n    A(xs) { push(xs, 1) }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot open a context directly' "$W/o"; reg $? "match mut on a context says what to do instead"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 
+# A number read before a later operand changes its variable, in compiled code too.
+ND="$W/num.db"; nt() { "$T" --db "$ND" "$@"; }
+printf 'fn chg(mut n: int) -> int {\n  n = n + 100\n  return n\n}\nfn first(a: int, b: int) -> int {\n  return a\n}\nfn both(mut m: int) -> int {\n  return m + chg(m)\n}\nfn main() {\n  var n = 1\n  print(first(n, chg(n)))\n  print(n + chg(n))\n  let t = (n, chg(n))\n  print(t.0)\n  print(both(n))\n  let xs = [[], [1]]\n  print(len(xs + []))\n  print(0x8000000000000000 == -9223372036854775807 - 1)\n  print(min([parse_float("1.5"), 0.5]))\n}\n' | nt put > /dev/null
+nt build -o "$W/nump" > /dev/null 2>&1; nt warm > /dev/null 2>&1
+a=$(nt run --interp --no-warm 2>&1 | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/nump" 2>&1 | tr '\n' ' '); c=$(nt run 2>&1 | tr '\n' ' ')
+[ "$a" = "$b" ] && [ "$a" = "$c" ] && [ "$a" = '1 302 201 702 2 true 0.5 ' ] && nt show --all | "$T" --db "$W/num2.db" put > /dev/null 2>&1; reg $? "a number is read before a later operand changes it; [] among list items; the smallest int"
+
 # Tuples named in a `for`, and numbers parsed without faulting.
 PD="$W/pair.db"; pt() { "$T" --db "$PD" "$@"; }
 printf 'fn total(ts: list[text]) -> result[int] {\n  var n = 0\n  for (i, t) in enumerate(ts) {\n    n += try_int(t)? * (i + 1)\n  }\n  return ok(n)\n}\nfn main() {\n  for (k, v) in entries({"a": 1, "b": 2}) { print(k + str(v)) }\n  for (_, v) in zip([1, 2], ["x", "y"]) { print(v) }\n  match total(["1", "2", "3"]) { ok(n) { print(n) } err(e) { print(e) } }\n  match total(["1", "2x"]) { ok(n) { print(n) } err(e) { print(e) } }\n  match try_float("2.5e1") { ok(x) { print(x) } err(e) { print(e) } }\n}\n' | pt put > /dev/null

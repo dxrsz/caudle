@@ -1446,7 +1446,7 @@ API int64_t tr_min_floats(int64_t lw) {
   tr_need_items(l, "min of an empty list");
   double m = tr_f(l->d[0]);
   for (int64_t i = 1; i < l->len; i++)
-    if (tr_f(l->d[i]) < m) m = tr_f(l->d[i]);
+    m = m < tr_f(l->d[i]) ? m : tr_f(l->d[i]); /* as min(a, b) does, item by item */
   return tr_w(m);
 }
 API int64_t tr_max_floats(int64_t lw) {
@@ -1454,7 +1454,7 @@ API int64_t tr_max_floats(int64_t lw) {
   tr_need_items(l, "max of an empty list");
   double m = tr_f(l->d[0]);
   for (int64_t i = 1; i < l->len; i++)
-    if (tr_f(l->d[i]) > m) m = tr_f(l->d[i]);
+    m = m > tr_f(l->d[i]) ? m : tr_f(l->d[i]);
   return tr_w(m);
 }
 
@@ -1526,6 +1526,9 @@ API int64_t tr_exit(int64_t c) { (void)c; return tr_nowhere(); }
 /* A text as a C string, in memory the caller frees with tr_free_block. */
 static char *tr_cstr(int64_t tw) {
   tr_text *t = (tr_text *)tw;
+  /* The system reads a name up to its first zero byte: one with a zero
+   * byte in it would quietly name some other file. */
+  if (memchr(t->d, 0, (size_t)t->len)) tr_die("a file or variable name cannot hold a zero byte");
   char *s = tr_mem_bytes((size_t)t->len + 1);
   memcpy(s, t->d, (size_t)t->len);
   s[t->len] = 0;

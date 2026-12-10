@@ -199,6 +199,9 @@ impl<'a> Pr<'a> {
 
     pub fn expr(&self, e: &Expr, min: u8) -> String {
         match &e.kind {
+            // (The smallest int has no decimal form that reads back: its
+            // digits alone do not fit.)
+            EK::Int(i64::MIN) => "0x8000000000000000".to_string(),
             EK::Int(n) => n.to_string(),
             EK::Bool(b) => match (self.py, *b) {
                 (true, true) => "True".into(),
@@ -226,6 +229,9 @@ impl<'a> Pr<'a> {
                 // takes its type from the other side.
                 if (n == "@eq_any" || n == "@eq") && args.len() == 2 {
                     return self.infix(Op::Eq, &args[0], &args[1], min);
+                }
+                if n == "@list_concat" && args.len() == 2 {
+                    return self.infix(Op::Add, &args[0], &args[1], min);
                 }
                 if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@list_concat" || n == "@text_eq" || n == "@eq") {
                     let op = if n == "@text_concat" || n == "@list_concat" { Op::Add } else { Op::Eq };
