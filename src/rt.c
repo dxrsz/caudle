@@ -24,11 +24,20 @@
  * must be visible to the linker. */
 #ifdef TR_EXTERN
 #define API
+#define HOT
 #else
 #define API static
+/* The few functions nearly every line of a program goes through: put into
+ * the code that calls them. */
+#ifdef __wasm__
+#define HOT static
+#else
+#define HOT static inline __attribute__((always_inline))
+#endif
 #endif
 #else
 #define API __attribute__((visibility("default")))
+#define HOT API
 /* Development builds only: the table of compiled functions by definition id
  * (null when a definition is being interpreted) and the way back into the
  * interpreter. */
@@ -211,7 +220,7 @@ static void *tr_grow(void *p, size_t n) {
 
 static void tr_dead(int64_t w);
 
-API int64_t tr_retain(int64_t w) {
+HOT int64_t tr_retain(int64_t w) {
   if (w) {
     tr_head *h = TR_H(w);
     if (h->rc != TR_FOREVER) {
@@ -222,7 +231,7 @@ API int64_t tr_retain(int64_t w) {
   return w;
 }
 
-API int64_t tr_drop(int64_t w) {
+HOT int64_t tr_drop(int64_t w) {
   if (w) {
     tr_head *h = TR_H(w);
     if (h->rc != TR_FOREVER) {
@@ -572,7 +581,7 @@ static int64_t tr_ref_list(int64_t cap) {
   return l;
 }
 
-API int64_t tr_list_len(int64_t l) {
+HOT int64_t tr_list_len(int64_t l) {
   TR_USE(l);
   return ((tr_list *)l)->len;
 }
@@ -583,7 +592,7 @@ static void tr_range(int64_t i, int64_t len) {
   tr_die(buf);
 }
 
-API int64_t tr_list_get(int64_t lw, int64_t i) {
+HOT int64_t tr_list_get(int64_t lw, int64_t i) {
   tr_list *l = (tr_list *)lw;
   TR_USE(lw);
   if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
@@ -592,14 +601,14 @@ API int64_t tr_list_get(int64_t lw, int64_t i) {
 
 /* An item to read and no more: no reference is taken. For compiled code
  * reading through one of its own locals, which keeps the list alive. */
-API int64_t tr_list_at(int64_t lw, int64_t i) {
+HOT int64_t tr_list_at(int64_t lw, int64_t i) {
   tr_list *l = (tr_list *)lw;
   TR_USE(lw);
   if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
   return l->d[i];
 }
 
-API int64_t tr_list_set(int64_t lw, int64_t i, int64_t v) {
+HOT int64_t tr_list_set(int64_t lw, int64_t i, int64_t v) {
   tr_list *l = (tr_list *)lw;
   TR_USE(lw);
   if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
@@ -1251,7 +1260,7 @@ static int64_t tr_clone(int64_t w) {
 }
 
 /* The block in the word at this address, as one nothing else refers to. */
-API int64_t tr_own(int64_t at) {
+HOT int64_t tr_own(int64_t at) {
   int64_t *slot = (int64_t *)at, w = *slot;
   if (TR_H(w)->rc == 1) return w;
   int64_t c = tr_clone(w);
@@ -1261,7 +1270,7 @@ API int64_t tr_own(int64_t at) {
 }
 
 /* The address of a list's item, and of a map's value for a key it has. */
-API int64_t tr_list_slot(int64_t lw, int64_t i) {
+HOT int64_t tr_list_slot(int64_t lw, int64_t i) {
   tr_list *l = (tr_list *)lw;
   TR_USE(lw);
   if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);

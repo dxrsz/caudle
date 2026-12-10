@@ -1339,17 +1339,25 @@ impl<'a> Machine<'a> {
         let Some((last, before)) = body.and_then(|b| b.split_last()) else { return 0 };
         // What comes before the value: `let`s and calls. An error met by a
         // `?` among them leaves as it would from anywhere in an expression.
-        if !before.is_empty() {
-            if let Flow::Ret(r) = self.exec(before, f, self.cur_tag.get()) {
-                self.bail_value.set(r);
-                self.bail.set(true);
-                return 0;
-            }
+        if !before.is_empty() && self.arm_lines(before, f) {
+            return 0;
         }
         match &last.kind {
             SK::Expr(v) => self.eval(v, f),
             _ => 0,
         }
+    }
+
+    /// Runs what comes before an arm's value; true if a `?` there left.
+    /// (Apart, so that evaluating an expression needs no more stack.)
+    #[inline(never)]
+    fn arm_lines(&self, before: &[Stmt], f: &mut [i64]) -> bool {
+        if let Flow::Ret(r) = self.exec(before, f, self.cur_tag.get()) {
+            self.bail_value.set(r);
+            self.bail.set(true);
+            return true;
+        }
+        false
     }
 
     /// A block just built, unless an `expr?` among its parts met an error:
