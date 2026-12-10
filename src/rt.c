@@ -436,7 +436,7 @@ API int64_t tr_refs(int64_t w, int64_t refs) {
  * tr_ctx_pop on every way out. Outside any `with` a context has no value and
  * reads as its default, which the reader supplies.
  */
-typedef struct { int64_t set, v, ref; } tr_ctx;
+typedef struct { int64_t set, v, ref, lent; } tr_ctx;
 typedef struct { int64_t id, set, v, ref; } tr_saved;
 /* One cell per context, made when first set and never moved: a context that
  * code may change is reached by the address of its value. */
@@ -445,8 +445,27 @@ static size_t tr_nctxs;
 static tr_saved *tr_ctx_stack;
 static size_t tr_nsaved, tr_cap_saved;
 
+/* A context that a call is changing through a `mut` parameter is lent to
+ * that call, and until it returns cannot be reached by its name: the
+ * parameter is the one way to it. (The callee could otherwise replace or
+ * free, by name, the very thing its parameter points into.) */
+static void tr_ctx_is_lent(void) {
+  tr_die("a context was used by its name while a call was changing it through a `mut` parameter: inside that call, use the parameter; or give the call a copy and store the result back afterwards");
+}
+
 API int64_t tr_ctx_get(int64_t id, int64_t fallback) {
-  return (size_t)id < tr_nctxs && tr_ctxs[id] && tr_ctxs[id]->set ? tr_ctxs[id]->v : fallback;
+  if ((size_t)id >= tr_nctxs || !tr_ctxs[id]) return fallback;
+  if (tr_ctxs[id]->lent) tr_ctx_is_lent();
+  return tr_ctxs[id]->set ? tr_ctxs[id]->v : fallback;
+}
+
+API int64_t tr_ctx_lend(int64_t id) {
+  if ((size_t)id < tr_nctxs && tr_ctxs[id]) tr_ctxs[id]->lent++;
+  return 0;
+}
+API int64_t tr_ctx_unlend(int64_t id) {
+  if ((size_t)id < tr_nctxs && tr_ctxs[id]) tr_ctxs[id]->lent--;
+  return 0;
 }
 
 /* The address of a context's value, for code that changes it. Only `with`
@@ -454,6 +473,7 @@ API int64_t tr_ctx_get(int64_t id, int64_t fallback) {
 API int64_t tr_ctx_slot(int64_t id) {
   if ((size_t)id >= tr_nctxs || !tr_ctxs[id] || !tr_ctxs[id]->set)
     tr_die("a context was changed where it has no value: only inside a `with` that sets it can it be changed");
+  if (tr_ctxs[id]->lent) tr_ctx_is_lent();
   return (int64_t)&tr_ctxs[id]->v;
 }
 
@@ -483,6 +503,7 @@ API int64_t tr_ctx_push(int64_t id, int64_t v, int64_t ref) {
   }
   tr_saved *s = &tr_ctx_stack[tr_nsaved++];
   tr_ctx *c = tr_ctxs[id];
+  if (c->lent) tr_ctx_is_lent();
   s->id = id;
   s->set = c->set;
   s->v = c->v;

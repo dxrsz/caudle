@@ -730,6 +730,10 @@ impl<'a> Machine<'a> {
                 }
                 let at = self.place(&args[0], f, &mut keys.into_iter());
                 let list = (self.own(at), false);
+                let lent = context_root(&args[0]);
+                if let Some(c) = lent {
+                    self.rt(self.ctx + 4, &[c as i64]);
+                }
                 // A comparison may itself sort, so restore afterwards.
                 let r = unsafe {
                     let outer = SORT_FN;
@@ -738,6 +742,9 @@ impl<'a> Machine<'a> {
                     SORT_FN = outer;
                     r
                 };
+                if let Some(c) = lent {
+                    self.rt(self.ctx + 5, &[c as i64]);
+                }
                 self.unpeek(list);
                 r
             }
@@ -832,6 +839,18 @@ impl<'a> Machine<'a> {
                         a[i] = if matches!(callee, Callee::Rt(_)) { self.own(at) } else { at as i64 };
                     }
                 }
+                // A context changed through a `mut` parameter is lent to the
+                // call: not reachable by name until it returns.
+                let lends = changes != 0 && !self.bail.get() && !matches!(callee, Callee::Rt(_));
+                if lends {
+                    for (i, x) in args.iter().enumerate() {
+                        if changes >> i & 1 != 0 {
+                            if let Some(c) = context_root(x) {
+                                self.rt(self.ctx + 4, &[c as i64]);
+                            }
+                        }
+                    }
+                }
                 let v = if self.bail.get() {
                     0
                 } else {
@@ -867,6 +886,15 @@ impl<'a> Machine<'a> {
                         Callee::Unresolved => unreachable!(),
                     }
                 };
+                if lends {
+                    for (i, x) in args.iter().enumerate() {
+                        if changes >> i & 1 != 0 {
+                            if let Some(c) = context_root(x) {
+                                self.rt(self.ctx + 5, &[c as i64]);
+                            }
+                        }
+                    }
+                }
                 for i in 0..args.len() {
                     if owned[i] {
                         self.drop(a[i]);

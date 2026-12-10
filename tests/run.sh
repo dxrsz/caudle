@@ -235,7 +235,17 @@ printf 'fn pick[T](a: int) -> T {\n  return pick(a)\n}\n' | t put > "$W/o" 2>&1;
 printf 'fn first[T](xs: list[T]) -> T {\n  return xs[0]\n}\nfn use() -> int {\n  let f = first\n  return 1\n}\n' | t put > "$W/o" 2>&1; grep -q 'has type parameters, and a function used as a value cannot' "$W/o"; reg $? "a function with type parameters is not a value"
 printf 'fn first[T](xs: list[T]) -> T {\n  return xs[0]\n}\nfn use() -> int {\n  return first(["a"])\n}\n' | t put > "$W/o" 2>&1; grep -q 'must be int, found text' "$W/o"; reg $? "the type chosen for a type parameter is checked where the result is used"
 printf 'enum E { A, B(n: int) }\nfn f(e: E) -> int {\n  return match e { A { 0 } B(n) { "x" } }\n}\n' | t put > "$W/o" 2>&1; grep -q 'must all be int' "$W/o"; reg $? "the arms of a match used as a value must agree"
+printf 'fn f[T](a: int) -> list[T] {\n  return []\n}\n' | t put > "$W/o" 2>&1; grep -q 'must appear in the type of a parameter' "$W/o"; reg $? "a type parameter no parameter mentions is refused where it is defined"
+printf 'fn lp() {\n  for i in 0..3 { i = 2 }\n}\n' | t put > "$W/o" 2>&1; grep -q "is the loop's counter" "$W/o"; reg $? "assigning to a loop's counter is refused as what it is"
+printf 'struct B { xs: list[int] }\nfn cp(b: B) -> int {\n  var xs = b.xs\n  push(xs, 1)\n  return 0\n}\n' | t put > "$W/o" 2>&1; ! grep -q 'is a copy of' "$W/o"; reg $? "a changed copy of something that cannot change gets no note"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
+
+# A context reached through a `mut` parameter cannot also be used by name in that call.
+LD="$W/lend.db"; lt() { "$T" --db "$LD" "$@"; }
+printf 'context mut ls: list[list[int]] = []\ncontext fl: float = -2.5\nfn g(mut v: list[int]) {\n  ls = []\n  push(v, 1)\n}\nfn add(mut v: list[int], n: int) {\n  push(v, n)\n}\nfn main() {\n  print(fl)\n  with ls = [[2]] {\n    add(ls[0], 7)\n    print(len(ls[0]))\n    g(ls[0])\n  }\n}\n' | lt put > /dev/null
+lt build -o "$W/lendp" > /dev/null 2>&1
+a=$(lt run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' ' '); b=$(TERN_RC_CHECK=1 "$W/lendp" 2>&1 | tr '\n' ' ')
+[ "$a" = "$b" ] && echo "$a" | grep -q '^-2.5 2 fault: a context was used by its name while a call was changing it'; reg $? "a context lent to a mut parameter cannot be used by name meanwhile; a negative float default"
 
 # A context whose default is an empty map or list is read, with no `with`, in every mode.
 CD="$W/ctx.db"; ct() { "$T" --db "$CD" "$@"; }

@@ -184,10 +184,12 @@ pub const RT: &[(&str, usize)] = &[
     ("ctx_pop", 0),
     ("ctx_reset", 0),
     ("ctx_slot", 1),
+    ("ctx_lend", 1),
+    ("ctx_unlend", 1),
 ];
 pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
-pub const HIDDEN: usize = 12;
+pub const HIDDEN: usize = 14;
 pub const RT_MAP_NEW: usize = 7;
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
@@ -309,6 +311,17 @@ fn hold(x: &mut Expr) {
 pub const MUTATORS: &[&str] =
     &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop"];
 
+/// The context a changeable expression starts from, if it starts from one.
+pub fn context_root(x: &Expr) -> Option<usize> {
+    match &x.kind {
+        EK::Context(_, id, _) => Some(*id),
+        EK::Field(o, _, _) => context_root(o),
+        EK::Index(l, _) => context_root(l),
+        EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => context_root(&args[0]),
+        _ => None,
+    }
+}
+
 /// The variable a changeable expression starts from: `g` in `g.nodes[i].name`.
 pub fn root_of(x: &Expr) -> Option<String> {
     match &x.kind {
@@ -372,6 +385,18 @@ pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
         // Not known until the function runs; see `EK::Flag`.
         Ty::Var(..) => false,
         Ty::Int | Ty::Bool | Ty::Unit | Ty::Float | Ty::Fn(..) | Ty::Mut(_) | Ty::Error => false,
+    }
+}
+
+/// Whether a type mentions the type parameter of this number.
+fn mentions(t: &Ty, i: usize) -> bool {
+    match t {
+        Ty::Var(_, v) => *v == i,
+        Ty::List(t) | Ty::Result(t) | Ty::Mut(t) => mentions(t, i),
+        Ty::Map(k, v) => mentions(k, i) || mentions(v, i),
+        Ty::Tuple(ts) => ts.iter().any(|t| mentions(t, i)),
+        Ty::Fn(ps, r) => ps.iter().any(|t| mentions(t, i)) || mentions(r, i),
+        _ => false,
     }
 }
 
@@ -555,6 +580,8 @@ struct Ck<'a> {
     lets: Vec<(usize, String, u32)>,
     /// Loop and `match` variables: each is a copy of an item or a field.
     copies: std::collections::HashSet<usize>,
+    /// The counters of `for i in a..b` loops.
+    counters: std::collections::HashSet<usize>,
     /// A `var` given some other value to start with: slot, name, line, and
     /// that value as written. With the line of the statement being checked,
     /// and for each local the last line that used it and the last that
@@ -675,6 +702,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         dropped: 0,
         lets: Vec::new(),
         copies: std::collections::HashSet::new(),
+        counters: std::collections::HashSet::new(),
         taken: Vec::new(),
         tparams: Vec::new(),
         arm_want: None,
@@ -719,6 +747,14 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 f.params.splice(0..0, hidden);
             }
             // (A type parameter hides a type of the same name inside its function.)
+            for (i, t) in f.tparams.iter().enumerate() {
+                if f.tparams[..i].contains(t) {
+                    return e(line, format!("the type parameter `{t}` is listed twice"));
+                }
+                if !f.declared().any(|p| mentions(&p.ty, i)) {
+                    return e(line, format!("nothing a caller passes says what `{t}` is: a type parameter must appear in the type of a parameter"));
+                }
+            }
             ck.tparams = f.tparams.clone();
             if f.params.len() > MAX_PARAMS {
                 return e(line, format!("a function takes at most {MAX_PARAMS} parameters{}; group them in a struct", if f.tparams.is_empty() { "" } else { ", counting each type parameter as one" }));
@@ -922,6 +958,8 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             let literal = match &default.kind {
                 EK::Int(_) | EK::Bool(_) | EK::Float(_) | EK::Str(..) | EK::Char(_) => true,
                 EK::Neg(v) => matches!(v.kind, EK::Int(_) | EK::Float(_)),
+                // (A negative float, as it is stored.)
+                EK::Call(n, args, _) => n == "@float_neg" && matches!(args.first().map(|a| &a.kind), Some(EK::Float(_))),
                 // Something to add to, for a context that code changes.
                 EK::ListLit(items) => *mutable && items.is_empty(),
                 EK::MapLit(entries) => *mutable && entries.is_empty(),
@@ -1056,6 +1094,8 @@ impl<'a> Ck<'a> {
                 let why = if what.starts_with('`') { format!(" ({what} has to be something that can be changed)") } else { String::new() };
                 let msg = if self.scopes[0].iter().any(|p| p.0 == *name) {
                     format!("`{name}` is a parameter, and a function does not change what it is given unless it says so. To change the caller's value, declare it `mut {name}: {ty}`; to change a copy, make one: `var {name}2 = {name}`")
+                } else if self.counters.contains(slot) {
+                    format!("`{name}` is the loop's counter, which the loop sets; to step some other way, use a `while` loop with a `var`")
                 } else if self.copies.contains(slot) {
                     format!("`{name}` is a copy of the item, so changing it would change nothing else. Change the item where it is (`xs[i]...` in a `for i in 0..len(xs)`), or copy it into a `var` if a changed copy is what you want")
                 } else {
@@ -1103,6 +1143,18 @@ impl<'a> Ck<'a> {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// Whether an expression names something that can be changed where it
+    /// is, without saying anything if not (see `changeable`).
+    fn can_change(&self, x: &Expr) -> bool {
+        match &x.kind {
+            EK::Local(name, _) => self.scopes.iter().flatten().find(|v| v.0 == *name).map_or(false, |v| v.3),
+            EK::Context(name, _, _) => self.env.mut_contexts.contains(name),
+            EK::Field(o, _, _) | EK::Index(o, _) => self.can_change(o),
+            EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => self.can_change(&args[0]),
+            _ => false,
         }
     }
 
@@ -1171,7 +1223,9 @@ impl<'a> Ck<'a> {
                     EK::Call(n, _, Callee::Rt(_)) => !matches!(n.as_str(), "@map_get" | "@map_get_or" | "@list_get"),
                     _ => true,
                 };
-                if *mutable && !made {
+                // A copy of something that itself cannot change was not made
+                // in order to change that thing.
+                if *mutable && !made && (self.can_change(init) || std::env::var_os("TERN_NOTE_CALLS").is_some()) {
                     let named = matches!(init.kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) || matches!(&init.kind, EK::Call(n, _, Callee::Rt(_)) if n == "@map_get" || n == "@list_get");
                     self.taken.push((*slot, name.clone(), line, crate::print::short().expr(init, 0), named));
                 }
@@ -1249,6 +1303,7 @@ impl<'a> Ck<'a> {
                 self.want(hi, &Ty::Int, "a range end")?;
                 self.scopes.push(Vec::new());
                 *slot = self.declare(var, Ty::Int, false, line)?;
+                self.counters.insert(*slot);
                 self.loops += 1;
                 let r = self.stmts(body);
                 self.loops -= 1;
@@ -1401,7 +1456,8 @@ impl<'a> Ck<'a> {
         if r.is_ok() {
             self.hold_earlier(x);
         }
-        if let Some((slot, Some(was))) = before {
+        // (Only when porting: otherwise any later read is a use.)
+        if let (Some((slot, Some(was))), true) = (before, std::env::var_os("TERN_NOTE_CALLS").is_some()) {
             self.last_use.borrow_mut().insert(slot, was);
         }
         r
@@ -1465,8 +1521,17 @@ impl<'a> Ck<'a> {
         let line = x.line;
         if let EK::Bin(op, l, r) = &mut x.kind {
             let op = *op;
-            self.expr(l, None)?;
-            self.expr(r, None)?;
+            // An empty `[]` or `{}` on one side takes its type from the other.
+            let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty());
+            if empty(l) && !empty(r) {
+                self.expr(r, None)?;
+                let t = r.ty.clone();
+                self.expr(l, Some(&t))?;
+            } else {
+                self.expr(l, None)?;
+                let t = l.ty.clone();
+                self.expr(r, if empty(r) { Some(&t) } else { None })?;
+            }
             let (lt, rt) = (l.ty.clone(), r.ty.clone());
             let both = |t: Ty| lt == t && rt == t;
             // float and big arithmetic is stored as calls: `@float_add(a, b)`.
@@ -1679,8 +1744,10 @@ impl<'a> Ck<'a> {
                     // Not a variable: the current value of a context.
                     Some((id, ty, default)) => {
                         let (id, ty, mut default, name) = (*id, ty.clone(), default.clone(), name.clone());
-                        // The default is the context's type: an empty `[]`
-                        // or `{}` says nothing about its own.
+                        // The default is checked as a value of the context's
+                        // type: an empty `[]` or `{}` says nothing about its
+                        // own, and a negative float is a call.
+                        self.expr(&mut default, Some(&ty))?;
                         default.ty = ty.clone();
                         self.deps.insert(name.clone());
                         x.kind = EK::Context(name, id, Box::new(default));
@@ -1692,11 +1759,13 @@ impl<'a> Ck<'a> {
             },
             EK::Context(name, id, default) => match self.env.contexts.get(name.as_str()) {
                 Some((now, ty, d)) => {
+                    let (ty, mut fresh) = (ty.clone(), d.clone());
                     *id = *now;
-                    **default = d.clone();
-                    default.ty = ty.clone();
                     self.deps.insert(name.clone());
-                    ty.clone()
+                    self.expr(&mut fresh, Some(&ty))?;
+                    fresh.ty = ty.clone();
+                    **default = fresh;
+                    ty
                 }
                 None => return e(line, format!("unknown context `{name}`")),
             },

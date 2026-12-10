@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-16";
+pub const VERSION: &str = "cgen-17";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -765,7 +765,14 @@ impl<'a> Gen<'a> {
                     self.callees.insert(*id);
                     format!("(int64_t)&c{id}")
                 };
+                let lent = context_root(&args[0]);
+                if let Some(id) = lent {
+                    self.line(&format!("tr_ctx_lend(INT64_C({id}));"));
+                }
                 let t = self.temp(&format!("tr_sort_by({}, {before})", list.c));
+                if let Some(id) = lent {
+                    self.line(&format!("tr_ctx_unlend(INT64_C({id}));"));
+                }
                 self.done(&list);
                 plain(t)
             }
@@ -823,6 +830,15 @@ impl<'a> Gen<'a> {
                     };
                     a[i] = plain(if matches!(callee, Callee::Rt(_)) { format!("tr_own((int64_t){at})") } else { format!("(int64_t){at}") });
                 }
+                // A context changed through a `mut` parameter is lent to the
+                // call: not reachable by name until it returns.
+                let lent: Vec<usize> = match callee {
+                    Callee::Rt(_) => Vec::new(),
+                    _ => args.iter().enumerate().filter(|(i, _)| changed(*i)).filter_map(|(_, x)| context_root(x)).collect(),
+                };
+                for id in &lent {
+                    self.line(&format!("tr_ctx_lend(INT64_C({id}));"));
+                }
                 let codes: Vec<&str> = a.iter().map(|v| v.c.as_str()).collect();
                 let call = match callee {
                     Callee::Local(slot) => {
@@ -838,6 +854,9 @@ impl<'a> Gen<'a> {
                     Callee::Unresolved => unreachable!(),
                 };
                 let t = self.temp_as(gives, &call);
+                for id in &lent {
+                    self.line(&format!("tr_ctx_unlend(INT64_C({id}));"));
+                }
                 if !self.release && !matches!(callee, Callee::Rt(_)) {
                     self.line(&format!("tr_at = INT64_C({});", self.at));
                 }

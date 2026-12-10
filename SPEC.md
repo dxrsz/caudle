@@ -193,7 +193,10 @@ fn handle(req: Request) {
 
   Use it for what a whole run keeps and deep code updates: a count, a
   limit being used up, a random seed, collected warnings. Changing one
-  outside any `with` that sets it is a fault. It is the one way a function
+  outside any `with` that sets it is a fault. A context given to a `mut`
+  parameter (`add(warnings, w)`) is lent to that call: until it returns, the
+  parameter is the only way to it, and using the context by name inside the
+  call is a fault. It is the one way a function
   changes something that is not in its signature, so keep such contexts few;
   the data a program is about belongs in `mut` parameters.
 - A variable or parameter of the same name hides it, as with any definition.
@@ -392,8 +395,8 @@ rename(mine.songs[0], "Prelude")     // fn rename(mut s: Song, title: text)
 
 - A `mut` parameter can be of any type, an `int` included, and can be given a
   whole new value: `fn next_id(mut counter: int) -> int { counter += 1; return counter }`.
-- Nothing marks the call. Read the signature (`tern sig NAME`): a parameter
-  without `mut` is never changed by the call.
+- Nothing marks the call. Read the signature (`tern ls NAME` or `tern show
+  NAME`): a parameter without `mut` is never changed by the call.
 - One variable cannot be given to two `mut` parameters of the same call.
 - Every argument is evaluated, in order, before anything is changed. So
   `append_all(xs, xs)` (with `mut` on the first) appends the list as it was.
