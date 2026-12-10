@@ -52,6 +52,47 @@ fn quote(s: &str) -> String {
     o
 }
 
+thread_local! {
+    /// While a signature is being printed: it is one line, whatever it holds.
+    static ONE_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A text of two lines or more, as a block: `"""`, its lines, `"""`. Each
+/// line starts with a mark that the statement being printed turns into its
+/// indentation.
+fn text_block(s: &str) -> Option<String> {
+    let rows: Vec<&str> = s.split('\n').collect();
+    if rows.len() < 2 || s.len() < 24 || rows.iter().filter(|r| !r.is_empty()).count() < 2 {
+        return None;
+    }
+    let mut o = String::from("\"\"\"\n");
+    for row in rows {
+        if row.is_empty() {
+            o.push('\n');
+            continue;
+        }
+        o.push('\x01');
+        let quotes = row.contains("\"\"\"");
+        let last = row.len().saturating_sub(1);
+        for (i, c) in row.char_indices() {
+            match c {
+                '\r' => o.push_str("\\r"),
+                '\t' => o.push_str("\\t"),
+                '"' if quotes => o.push_str("\\\""),
+                '\\' => o.push_str("\\\\"),
+                '\0' => o.push_str("\\0"),
+                // (A space that ends a line would be lost to an editor.)
+                ' ' if i == last => o.push_str("\\x20"),
+                c if (c as u32) < 0x20 || c as u32 == 0x7f => o.push_str(&format!("\\x{:02x}", c as u32)),
+                c => o.push(c),
+            }
+        }
+        o.push('\n');
+    }
+    o.push_str("\x01\"\"\"");
+    Some(o)
+}
+
 pub struct Pr<'a> {
     /// Maps the name of a definition to what is printed for it. The identity
     /// for people; ids when hashing, so that a rename changes no hash.
@@ -213,7 +254,10 @@ impl<'a> Pr<'a> {
                 (true, false) => "False".into(),
                 (false, b) => b.to_string(),
             },
-            EK::Str(s, _) => quote(s),
+            EK::Str(s, _) => match text_block(s) {
+                Some(block) if !self.py && !ONE_LINE.with(|f| f.get()) => block,
+                _ => quote(s),
+            },
             EK::Local(n, _) => n.clone(),
             EK::Context(n, _, _) => (self.namer)(n),
             EK::Char(c) => match (char_lit(*c), self.py) {
@@ -472,6 +516,16 @@ impl<'a> Pr<'a> {
     }
 
     fn stmt(&self, s: &Stmt, ind: usize, pad: &str, out: &mut String) {
+        let mut text = String::new();
+        self.stmt_as(s, ind, pad, &mut text);
+        // (The lines of a text of several lines, under this statement.)
+        if text.contains('\x01') {
+            text = text.replace('\x01', &format!("{pad}  "));
+        }
+        out.push_str(&text);
+    }
+
+    fn stmt_as(&self, s: &Stmt, ind: usize, pad: &str, out: &mut String) {
         let py = self.py;
         let (open, close) = if py { (":", String::new()) } else { (" {", format!("{pad}}}\n")) };
         match &s.kind {
@@ -658,8 +712,13 @@ impl<'a> Pr<'a> {
             ItemKind::RustType(path) => format!("rust type {name} = {path}"),
             ItemKind::Crate(spec) => format!("crate {name} = {spec}"),
             ItemKind::Test(_) => format!("test {name}"),
-            ItemKind::Context { ty, default, constant: true, .. } => format!("const {name}: {} = {}", self.ty(ty), self.expr(default, 1)),
-            ItemKind::Context { ty, default, mutable, .. } => format!("context {}{name}: {} = {}", if *mutable { "mut " } else { "" }, self.ty(ty), self.expr(default, 1)),
+            ItemKind::Context { ty, default, mutable, constant } => {
+                ONE_LINE.with(|f| f.set(true));
+                let value = self.expr(default, 1);
+                ONE_LINE.with(|f| f.set(false));
+                let word = if *constant { "const " } else if *mutable { "context mut " } else { "context " };
+                format!("{word}{name}: {} = {value}", self.ty(ty))
+            }
         }
     }
 
@@ -710,6 +769,11 @@ impl<'a> Pr<'a> {
             ItemKind::RustFn { body, path, .. } => {
                 out.push_str(&self.sig(item).replace("def ", "fn "));
                 out.push_str(&if *path { format!(" = {body}\n") } else { format!(" {{{body}}}\n") });
+            }
+            // (Its value in full: a text of several lines as one.)
+            ItemKind::Context { ty, default, mutable, constant } if !self.py => {
+                let word = if *constant { "const " } else if *mutable { "context mut " } else { "context " };
+                out.push_str(&format!("{word}{}: {} = {}\n", (self.namer)(&item.name), self.ty(ty), self.expr(default, 1).replace('\x01', "  ")));
             }
             ItemKind::RustType(_) | ItemKind::Crate(_) | ItemKind::Context { .. } => {
                 out.push_str(&self.sig(item));

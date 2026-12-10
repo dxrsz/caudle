@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-49";
+pub const VERSION: &str = "cgen-51";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -1575,6 +1575,12 @@ impl<'a> Gen<'a> {
                             format!("{name}({})", list.join(", "))
                         }
                     },
+                    // (One held in a `mut` parameter is where the parameter points.)
+                    Callee::Local(slot) if self.mutp[*slot] && (1..=3).contains(&a.len()) => format!("tr_call{}((*(int64_t *)v{slot}), {})", a.len(), codes.join(", ")),
+                    Callee::Local(slot) if self.mutp[*slot] => {
+                        let list = if a.is_empty() { "0".to_string() } else { codes.join(", ") };
+                        format!("tr_call((*(int64_t *)v{slot}), (int64_t[]){{ {list} }}, {})", a.len())
+                    }
                     Callee::Local(slot) if (1..=3).contains(&a.len()) => format!("tr_call{}(v{slot}, {})", a.len(), codes.join(", ")),
                     Callee::Local(slot) => {
                         let list = if a.is_empty() { "0".to_string() } else { codes.join(", ") };
@@ -1590,7 +1596,7 @@ impl<'a> Gen<'a> {
                         // (The same on a list that holds its items' fields.)
                         let name = RT[*i].0;
                         let known = match name {
-                            "push" | "pop" | "insert" | "remove_at" | "repeat" | "reverse" | "slice" => Some(name),
+                            "push" | "pop" | "insert" | "remove_at" | "repeat" | "reverse" | "slice" | "reserve" => Some(name),
                             "list_get" => Some("get"),
                             "list_set" => Some("set"),
                             "list_new" => Some("new"),

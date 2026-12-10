@@ -426,6 +426,38 @@ thread_local! {
     static INNER: std::cell::RefCell<Vec<(u32, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// One line of a text of several lines, with its escapes read.
+fn unescape(row: &str, line: u32) -> R<Vec<u8>> {
+    let b = row.as_bytes();
+    let (mut i, mut s) = (0, Vec::new());
+    while i < b.len() {
+        if b[i] != b'\\' {
+            s.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let e = match b.get(i + 1) {
+            Some(b'n') => b'\n',
+            Some(b'r') => b'\r',
+            Some(b't') => b'\t',
+            Some(b'"') => b'"',
+            Some(b'\\') => b'\\',
+            Some(b'0') => 0,
+            Some(b'x') => match row.get(i + 2..i + 4).and_then(|h| u8::from_str_radix(h, 16).ok()).filter(|v| *v < 0x80) {
+                Some(v) => {
+                    i += 2;
+                    v
+                }
+                None => return Err(format!("line {line}: `\\x` takes two hex digits below 80, like `\\x1f`; for any byte use `chr(n)`")),
+            },
+            _ => return Err(format!("line {line}: unknown escape (use \\n \\r \\t \\\" \\\\ \\0 \\x1f; a `\\` itself is written `\\\\`)")),
+        };
+        s.push(e);
+        i += 2;
+    }
+    Ok(s)
+}
+
 fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
     RADIX.with(|r| r.borrow_mut().clear());
     INNER.with(|c| c.borrow_mut().clear());
@@ -540,6 +572,45 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             };
             out.push((Tok::Char(v), line));
             i += len;
+        } else if c == b'"' && b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"') && src[i + 3..].split('\n').next().is_some_and(|rest| rest.trim().is_empty()) && src[i + 3..].contains('\n') {
+            // A text of several lines: `"""` ends the line, the text's lines
+            // follow, and a line of `"""` closes it. That last line's
+            // indentation is taken off every line.
+            let first = line;
+            let body = &src[i + 3..];
+            let mut at = body.find('\n').unwrap() + 1;
+            let mut rows: Vec<&str> = Vec::new();
+            let indent = loop {
+                if at >= body.len() {
+                    return Err(format!("line {first}: this text is never closed: its last line is `\"\"\"` alone"));
+                }
+                let end = body[at..].find('\n').map_or(body.len(), |n| at + n);
+                let row = &body[at..end];
+                line += 1;
+                if row.trim_start_matches([' ', '\t']).starts_with("\"\"\"") {
+                    let indent = &row[..row.len() - row.trim_start_matches([' ', '\t']).len()];
+                    at += indent.len() + 3;
+                    break indent;
+                }
+                rows.push(row.strip_suffix('\r').unwrap_or(row));
+                at = end + 1;
+            };
+            let mut s = Vec::new();
+            for (n, row) in rows.iter().enumerate() {
+                let at_line = first + 1 + n as u32;
+                if n > 0 {
+                    s.push(b'\n');
+                }
+                let row = match row.strip_prefix(indent) {
+                    Some(r) => r,
+                    None if row.trim().is_empty() => "",
+                    None => return Err(format!("line {at_line}: a line of this text starts left of its closing `\"\"\"`; the closing line's indentation is what is taken off every line")),
+                };
+                s.extend(unescape(row, at_line)?);
+            }
+            i += 3 + at;
+            let s = String::from_utf8(s).map_err(|_| format!("line {first}: text literal is not valid UTF-8"))?;
+            out.push((Tok::Str(s), first));
         } else if c == b'"' {
             i += 1;
             let mut s = Vec::new();

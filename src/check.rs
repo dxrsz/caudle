@@ -44,6 +44,7 @@ pub const RT: &[(&str, usize)] = &[
     ("map_remove", 2),
     ("add_to", 3),
     ("truncate", 2),
+    ("reserve", 2),
     ("from_bytes", 1),
     ("bytes", 1),
     ("map_keys", 1),
@@ -610,7 +611,7 @@ fn hold(x: &mut Expr) {
 
 /// The built-ins that change their first argument where it is.
 pub const MUTATORS: &[&str] =
-    &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_floats", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop", "add_to", "truncate"];
+    &["push", "pop", "insert", "remove_at", "reverse", "sort_ints", "sort_texts", "sort_floats", "sort_by", "map_set", "map_remove", "heap_push", "heap_pop", "add_to", "truncate", "reserve"];
 
 /// An expression without the checker's "hold this" mark, if it has one.
 pub fn unheld(x: &Expr) -> &Expr {
@@ -3575,6 +3576,7 @@ impl<'a> Ck<'a> {
             ("repeat", [v, Int]) if *v != Unit => ("repeat", List(Box::new(v.clone()))),
             ("reverse", [List(_)]) => ("reverse", Unit),
             ("truncate", [List(_), Int]) => ("truncate", Unit),
+            ("reserve", [List(_), Int]) => ("reserve", Unit),
             ("slice", [List(t), Int, Int]) => ("slice", List(t.clone())),
             _ => {
                 if let Some(short) = crate::print::short_name(key.trim_start_matches('@')).filter(|s| was_stored && *s != key) {
@@ -3627,6 +3629,7 @@ fn usage(name: &str) -> &'static str {
         "repeat" => "repeat(T, count) -> list[T]",
         "reverse" => "reverse(list[T])",
         "truncate" => "truncate(list[T], int)",
+        "reserve" => "reserve(list[T], int)",
         "slice" => "slice(list[T], from, to) -> list[T]",
         "sort" => "sort(list[int] | list[float] | list[text])",
         "order" => "order(list[int] | list[float] | list[text]) -> list[int]",

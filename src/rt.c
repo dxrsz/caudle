@@ -47,6 +47,24 @@ API int64_t (*tr_host)(int64_t id, int64_t *argv, int64_t argc);
  * interpreter and development code, and a host function that prints it. */
 API int64_t tr_at;
 API void (*tr_where)(int64_t at);
+/* `caudle run --lines`: for each line, how many blocks were made on it and
+ * how often a timer found the program there. */
+#define TR_LINES 1
+API int64_t tr_lines;
+#define TR_LINE_SLOTS (1 << 15)
+typedef struct { int64_t at; uint64_t n; } tr_line;
+static tr_line tr_line_blocks[TR_LINE_SLOTS], tr_line_ticks[TR_LINE_SLOTS];
+static void tr_line_hit(tr_line *tab, int64_t at) {
+  if (!at) return;
+  uint64_t i = ((uint64_t)at * UINT64_C(0x9E3779B97F4A7C15)) >> 49;
+  for (int tries = 0; tries < TR_LINE_SLOTS; tries++, i = (i + 1) & (TR_LINE_SLOTS - 1)) {
+    if (tab[i].at == at || !tab[i].at) {
+      tab[i].at = at;
+      tab[i].n++;
+      return;
+    }
+  }
+}
 #endif
 
 typedef struct { int64_t len; char d[]; } tr_text;
@@ -70,6 +88,43 @@ static void tr_die(const char *msg) {
  * small stack, since the usual one is the thing that is full. */
 #include <signal.h>
 #include <unistd.h>
+#ifdef TR_LINES
+#include <sys/time.h>
+static void tr_line_tick(int sig) {
+  (void)sig;
+  tr_line_hit(tr_line_ticks, tr_at);
+}
+API void tr_lines_start(void) {
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = tr_line_tick;
+  sa.sa_flags = SA_RESTART;
+  sigaction(SIGPROF, &sa, 0);
+  struct itimerval every = { { 0, 1000 }, { 0, 1000 } };
+  tr_lines = 1;
+  setitimer(ITIMER_PROF, &every, 0);
+}
+/* Stops the timer and hands over each line's counts. */
+API void tr_lines_dump(void (*f)(int64_t at, int64_t blocks, int64_t ticks)) {
+  struct itimerval none = { { 0, 0 }, { 0, 0 } };
+  setitimer(ITIMER_PROF, &none, 0);
+  tr_lines = 0;
+  for (int i = 0; i < TR_LINE_SLOTS; i++) {
+    if (!tr_line_blocks[i].at) continue;
+    uint64_t ticks = 0;
+    for (int j = 0; j < TR_LINE_SLOTS; j++) {
+      if (tr_line_ticks[j].at == tr_line_blocks[i].at) {
+        ticks = tr_line_ticks[j].n;
+        tr_line_ticks[j].n = 0;
+      }
+    }
+    f(tr_line_blocks[i].at, (int64_t)tr_line_blocks[i].n, (int64_t)ticks);
+  }
+  for (int j = 0; j < TR_LINE_SLOTS; j++) {
+    if (tr_line_ticks[j].at && tr_line_ticks[j].n) f(tr_line_ticks[j].at, 0, (int64_t)tr_line_ticks[j].n);
+  }
+}
+#endif
 static void tr_crashed(int sig) {
   static const char msg[] = "fault: recursion is too deep: the stack is full (or the program crashed)\n";
   (void)sig;
@@ -184,6 +239,9 @@ static void *tr_new(size_t n, int kind, int zero) {
   h->words = 0;
   h->mask = n;
   tr_made++;
+#ifdef TR_LINES
+  if (tr_lines) tr_line_hit(tr_line_blocks, tr_at);
+#endif
   return (char *)h + TR_HEAD;
 }
 
@@ -318,6 +376,9 @@ HOT int64_t tr_alloc_raw(int64_t words, int64_t mask) {
     h->words = (uint16_t)words;
     h->mask = (uint64_t)mask;
     tr_made++;
+#ifdef TR_LINES
+    if (tr_lines) tr_line_hit(tr_line_blocks, tr_at);
+#endif
     return (int64_t)((char *)h + TR_HEAD);
   }
 #endif
@@ -1087,6 +1148,24 @@ API int64_t tr_truncate(int64_t lw, int64_t n) {
   if (TR_H(lw)->refs)
     for (int64_t i = n; i < l->len; i++) tr_drop(l->d[i]);
   l->len = n;
+  return 0;
+}
+
+/* Makes room for `n` more items than the list has, at once. */
+API int64_t tr_reserve(int64_t lw, int64_t n) {
+  tr_list *l = (tr_list *)lw;
+  if (n < 0 || n > (INT64_C(1) << 40)) tr_die("reserve: the room asked for is negative or too large");
+  int64_t want = l->len + n;
+  if (want <= l->cap) return 0;
+  /* (Stores of its own to share with a list this code may only read.) */
+  if (l->d == tr_list_own(l)) {
+    int64_t *d = tr_mem_bytes((size_t)want * 8);
+    memcpy(d, l->d, (size_t)l->len * 8);
+    l->d = d;
+  } else {
+    l->d = tr_grow(l->d, (size_t)want * 8);
+  }
+  l->cap = want;
   return 0;
 }
 
@@ -2354,6 +2433,22 @@ static void tr_wide_fit(tr_list *l, int64_t n, int64_t k) {
     l->d = tr_grow(l->d, (size_t)(cap * k) * 8);
   }
   l->cap = cap;
+}
+
+API int64_t tr_wide_reserve(int64_t lw, int64_t n, int64_t k) {
+  tr_list *l = (tr_list *)lw;
+  if (n < 0 || n > (INT64_C(1) << 40)) tr_die("reserve: the room asked for is negative or too large");
+  int64_t want = l->len + n;
+  if (want <= l->cap) return 0;
+  if (l->d == tr_list_own(l)) {
+    int64_t *d = tr_mem_bytes((size_t)(want * k) * 8);
+    memcpy(d, l->d, (size_t)(l->len * k) * 8);
+    l->d = d;
+  } else {
+    l->d = tr_grow(l->d, (size_t)(want * k) * 8);
+  }
+  l->cap = want;
+  return 0;
 }
 
 /* Room for one more item at the end: where its fields go. */

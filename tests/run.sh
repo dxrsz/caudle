@@ -844,4 +844,20 @@ r4 'struct P {\n  // across\n  x: int,\n}\nfn add(a: int, b: int) -> int { retur
 r4 'fn main() {\n  var xs: list[int] = []\n  push(xs, 1)\n  var n = 1\n  n += 2\n  var ok = 0\n  ok += 1\n  let f = || ok\n  print(f())\n}\n' > "$W/ro.out"
 [ "$(grep -c 'is changed but never read' "$W/ro.out")" = 2 ] && grep -q '`xs` is changed but never read' "$W/ro.out" && grep -q '`n` is changed but never read' "$W/ro.out"; reg $? "a variable that is only ever changed is noted; one a function written in place reads is not"
 
+r4 'const head: text = """\n  name,qty // kept\n    "pear",2 { \\\\ }\n  """\nfn main() {\n  if true {\n    let t = """\n      one line here\n\n        two """ + "x"\n      """ + "!"\n    print(head + "|" + t)\n  }\n}\n' > /dev/null
+both 'name,qty // kept   "pear",2 { \ }|one line here    two """ + "x"! '; reg $? "a text of several lines: indentation taken off, // and quotes plain, the same from show and show --stored"
+"$T" --db "$W/r4.db" show main | grep -q '^    let t: text = """$' && "$T" --db "$W/r4.db" ls | grep -q '^const head: text = "name,qty // kept\\n'; reg $? "show prints a long text of several lines as a block, and a signature keeps it on one line"
+r4 'fn main() {\n  let t = """\n    one\n  two\n    """\n}\n' | grep -q 'line 4: a line of this text starts left of its closing'; reg $? "a line of a text block left of its closing line"
+
+r4 'fn inc(x: int) -> int { return x + 1 }\nfn dbl(x: int) -> int { return x * 2 }\nfn none0() -> int { return 7 }\nfn callit(mut f: fn(int) -> int, mut g: fn() -> int) {\n  print(f(5) + g())\n  f = dbl\n  print(f(5))\n}\nfn main() {\n  var fi = inc\n  var z = none0\n  callit(fi, z)\n  print(fi(1))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" warm > /dev/null 2>&1; [ "$("$T" --db "$W/r4.db" run 2>&1 | tr '\n' ' ')" = "13 10 2 " ] && "$T" --db "$W/r4.db" build -o "$W/mutf" > /dev/null 2>&1 && [ "$("$W/mutf" | tr '\n' ' ')" = "13 10 2 " ] && both "13 10 2 "; reg $? "a function held in a mut parameter is called, and changed for the caller, in compiled code"
+
+r4 'struct B { at: int, size: int }\nfn s::fill(n: int) -> list[B] {\n  var out: list[B] = []\n  for i in 0..n {\n    push(out, B { at: i, size: 2 })\n  }\n  return out\n}\nfn main() { print(len(s::fill(50000))) }\n' > /dev/null
+"$T" --db "$W/r4.db" run --no-warm --lines > "$W/lines.out" 2> "$W/lines.err"; grep -q '^50000$' "$W/lines.out" && grep -q 'blocks made (500[0-9][0-9] in all)' "$W/lines.err" && grep -q ' 500[0-9][0-9]  s::fill, line 4: push(out, B { at: i, size: 2 })' "$W/lines.err" && grep -q '^  time:' "$W/lines.err"; reg $? "run --lines: the line that makes the blocks, named as show prints it"
+r4 'fn s::h(x: int) -> int { return x }\nfn s::g(xs: list[int]) -> int { return h(xs[3]) }\nfn main() { print(s::g([1])) }\n' > /dev/null
+"$T" --db "$W/r4.db" run --no-warm 2>&1 | grep -q 'at s::g, line 2 of `caudle show s::g`: return h(xs\[3\])'; reg $? "a fault's line is printed with the names show uses"
+
+r4 'struct P { x: int, y: int }\nfn main() {\n  var xs: list[int] = [1]\n  reserve(xs, 1000)\n  let held = xs\n  for i in 0..1000 { push(xs, i) }\n  var ps: list[P] = []\n  reserve(ps, 500)\n  for i in 0..600 { push(ps, P { x: i, y: 1 }) }\n  var ts: list[text] = []\n  reserve(ts, 0)\n  push(ts, "a")\n  print(str(len(xs)) + " " + str(len(held)) + " " + str(ps[599].x) + ts[0])\n}\n' > /dev/null
+"$T" --db "$W/r4.db" build -o "$W/resv" > /dev/null 2>&1; [ "$("$W/resv" 2>&1 | tr '\n' ' ')" = "1001 1 599a " ] && both "1001 1 599a "; reg $? "reserve makes room and changes nothing else, built and interpreted"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

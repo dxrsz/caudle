@@ -345,7 +345,8 @@ fn main() {
 | `result[T]` | Either a `T` or an error message (see "Results"). |
 | `option[T]` | Either a `T` or nothing (see "Options"). |
 | `fn(A, B) -> R` | A function (see "Functions as values"). |
-| `Name` | A struct, or an enum: one of several variants (see "Enums"). |
+| `Name` | A struct (at most 64 fields), or an enum: one of several variants (see "Enums"). |
+| `Name[A, B]` | A struct with type parameters, for these types (see "Structs for any type"). |
 
 There is no null. To return several
 things, return a tuple or a struct. To report failure, return a `result[T]`.
@@ -381,7 +382,7 @@ same memory, and only a change to a value that is still shared copies it
 
 **What can be changed.** A change (`x.f = v`, `xs[i] = v`, `m[k] = v`, `push`,
 `pop`, `insert`, `remove_at`, `remove`, `reverse`, `sort`, `sort_by`,
-`truncate`, `clear`, `swap`, `extend`, `heap_push`, `heap_pop`) is made to a `var`, to a `mut` parameter, or to a
+`truncate`, `reserve`, `clear`, `swap`, `extend`, `heap_push`, `heap_pop`) is made to a `var`, to a `mut` parameter, or to a
 field, item or map entry of one, as deep as you like:
 `album.songs[i].tags["mood"] = 2`. Everything else never changes, and the
 checker says so with the fix:
@@ -957,6 +958,22 @@ continue
 
 ## Expressions
 
+- A text of several lines can be written as a block: `"""` ends a line,
+  the text's lines follow, and a line starting with `"""` closes it. The
+  closing line's indentation is taken off every line, and the text has no
+  line end after its last line (leave a blank line there for one):
+
+  ```
+  let page = """
+    Usage: report FILE
+      -q   print nothing but errors
+    """
+  // page == "Usage: report FILE\n  -q   print nothing but errors"
+  ```
+
+  `//` and `"` are plain text inside it, and the escapes work as in any
+  text (so a `\` is written `\\`). `show` prints a text of several lines
+  this way, and a short one on one line with `\n`.
 - Literals: `42`, `-9223372036854775808` (the smallest int), `0xff`, `0b1010` (hex and binary give the 64 bits written, so `0xffffffffffffffff` is `-1`; `show` prints them in hex or binary again), `true`, `false`, `"text"` with escapes `\n \r \t \" \\ \0` and `\x1f` (two hex digits below 80; for any other byte use `chr(n)`), and
   characters `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\''`, `'\\'`, `'\0'`. A character is an `int`:
   the byte value. `ord(line, i) == '#'`.
@@ -1048,6 +1065,7 @@ Lists:
 | `remove_at(xs, i)` | Removes and returns the item at `i`; later items move down. |
 | `slice(xs, from, to)` | A new list of positions `from` up to but not including `to`. |
 | `reverse(xs)` | Reverses in place. |
+| `reserve(xs, n)` | Makes room in the list for `n` more items now, so that adding them moves nothing. Changes nothing you can see; only worth it before a long run of `push` whose length is known. |
 | `truncate(xs, n)` | Keeps the first `n` items in place, and the list's room: filling it again allocates nothing. Faults if `n` is negative or more than `len(xs)`. |
 | `repeat(v, n)` | A new list of `n` copies of `v`. `repeat(repeat(0, cols), rows)` is a grid whose rows are separate. |
 | `sort(xs)` | Sorts a `list[int]`, `list[float]` or `list[text]` in place, ascending (text in byte order; a float that is not a number comes last). |
@@ -1217,6 +1235,26 @@ profiler (`sample` on macOS, `perf` on Linux) shows `caudle_NAME_ID`, with
 `::` written `__`. A function written in place is counted under the
 function that holds it or as `tn_l...`; the runtime's own work (maps,
 lists, text, reference counts) shows as `tr_...`.
+
+`caudle run --lines` says which lines: as the program ends it lists the
+lines it was found on most often (it looks every millisecond) and the
+lines that made the most blocks of memory, each as `show` prints it:
+
+```
+  time:
+     41.3%         212  layout::place, line 9: let w: int = width(cells[i]) + gap
+  blocks made (480311 in all):
+     62.5%      300000  layout::place, line 12: push(out, Box { at: x, size: w })
+```
+
+It runs the code as `run` does, compiled for development and slower than
+a built program, so read the shares, not the times. A line is charged for
+the built-ins it calls; time after a call on it returns is charged to the
+last line run in the function called, until the statement ends. A block
+is made for each struct, enum value with fields, tuple, list, map and text
+built, and a line that makes one per item of a long loop is where to look
+first. (A built program makes fewer: none for a struct whose fields are
+all numbers, nor for an enum value with one small field.)
 
 A value held in two places is copied when one of them is changed. That is
 what makes `let before = table` safe, and it is also the usual cause of a

@@ -1519,3 +1519,90 @@ struct's fields, an enum's variants or a function's parameters was
 dropped without a word (rounds twelve and thirteen each noted some of
 these). It is now moved above the statement, or joins the comment above
 the definition, and reads back the same from there.
+
+Texts of several lines. Asked for by the round-six builder (test
+fixtures and usage text were written as long lines of `\n`). `"""` ends
+a line, the text's lines follow, and a line starting with `"""` closes
+it; the closing line's indentation is taken off every line. `show`
+prints a text of two lines or more (and 24 bytes or more) this way,
+under the statement it is in; a signature, as `ls` shows a constant,
+keeps it on one line.
+
+## Round seventeen: an order book, with containers for any type
+
+One agent, on the build with structs of numbers held as numbers and
+structs with type parameters. It wrote a matching engine (limit and
+market orders, cancel, amend, partial fills, depth), a container library
+(`Heap[T]` with its ordering in a field, `Ring[T]`, `SortedMap[V]`,
+`Lru[V]`), a seeded generator, 22 tests, and the same engine in C.
+
+- Everything compiled and passed on the first write, the containers
+  included. All five ways of running agreed, with the C, at every size;
+  nothing was left unfreed. It found no tool bug.
+- Five million orders, median of five:
+
+  | | time | peak memory |
+  |---|---|---|
+  | Caudle as first written | 0.71 s | 525 MB |
+  | C, the same design | 0.22 s | 404 MB |
+  | Caudle after its own tuning | 0.35 s | 164 MB |
+  | C, that design | 0.18 s | 198 MB |
+
+  So 3.2 times C as first written and 2 times after tuning, in less
+  memory than C at the end. (Round fourteen's simulator was 3.2 times C
+  as first written on the build of its day and is 1.3 times now; this
+  program leans on different things.)
+- Where its time went, by its profile: writes through long paths
+  (`b.sides[k].vs[top].queue`), each step of which checks that the list
+  is this code's own and the index is in range (half the time); and the
+  generator, which makes an enum value per command and calls a small
+  function that is not put in line (a fifth).
+- What it had to find by trial, since nothing shows it: a tuple in a
+  list is a block each; an enum value with two fields is a block;
+  an argument that builds a struct is built even when it goes unused.
+  It asked for a way to see where blocks are made, per line.
+- Asked for: a way to hold a place deep in a value without repeating the
+  path; tuples and enums without blocks; room set aside in a list ahead
+  of time; enums with type parameters; profile by line.
+- The refactoring commands (`add-field` ten times, `rm-field`,
+  `add-param`, `rm-param`, `mv`, `replace` a dozen times) all did what
+  was asked. One trip: a fault trace prints `book::record(b, t)` where
+  `show` prints `record(b, t)`, so text copied from a trace into
+  `replace` matches nothing.
+
+## Round sixteen: a hunt through structs held as numbers
+
+One agent, about 2,300 generated programs and 30 written by hand plus 44
+fault cases, each run six ways (interpreter, both mixes, warm, built,
+built the old way). It could not make structs held as numbers, the typed
+copies of type-parameter functions, or the moved enum variable fail: no
+difference in output, exit status or fault line, nothing unfreed, never
+more copies than the interpreter. Covered: structs of 1 to 64 fields,
+every list operation, lists changed while looped over, self-referring
+calls, sharing through every kind of holder, nan and -0.0, 16 struct
+parameters, deep recursion, generics at compound types.
+
+It found one fault, older than this work: a function held in a `mut`
+parameter (`fn callit(mut f: fn(int) -> int)`) faulted when called in
+compiled code ("called with more than 16 values"), where the
+interpreter ran it. The call went to the parameter's address, not to
+what it holds. Fixed, with a test.
+
+From its notes on the reference: a struct's limit of 64 fields is now
+stated. Its slowest build: a 1,000-line `main` with a hundred typed
+copies took 4.7 s against 1.0 s for `warm`.
+
+`run --lines`. The round-fourteen and round-seventeen builders both lost
+time finding which line made the blocks or took the time (one read the
+machine code). `caudle run --lines` now lists, as the program ends, the
+lines it was found on most often and the lines that made the most
+blocks, as `show` prints them. On the round-fourteen simulator as first
+written it puts 96.7% of 3.9 million blocks on one line, the `Item { ... }`
+pushed onto the heap, which is what that builder took a profiler and
+several experiments to find. Fault traces print their line with the
+same names `show` uses (they printed full names, so a line copied from
+a trace into `replace` matched nothing).
+
+`reserve(xs, n)` makes room for `n` more items at once (the round-seventeen
+builder filled lists with `repeat` to the same end, for 7% of its time and
+a third of its memory).

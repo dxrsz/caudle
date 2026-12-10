@@ -60,11 +60,13 @@ read
   reindex             rebuild the index from defs/ (after changing defs/ with git)
 
 run
-  run [--interp] [--no-warm] [--stats]
+  run [--interp] [--no-warm] [--stats] [--lines]
                       run `main`: compiled code where it is current, the
                       interpreter for anything edited since; then compile the
                       rest in the background (unless --no-warm).
                       --mix 0|1 interprets every other function, for testing
+                      --lines lists, as it ends, the lines the most time
+                      was spent on and those that made the most blocks
   warm                compile every function that is not current
   build -o FILE       optimised standalone executable
   build --wasm DIR NAME...
@@ -219,6 +221,11 @@ unsafe extern "C" fn where_hook(at: i64) {
     // The file names other definitions by id; show their names.
     let by_id = |n: &str| ref_id(n).and_then(|id| names.get(id).cloned());
     db::map_names(&mut item, &by_id, false, None);
+    // (With the names as `show` gives them, so that a line can be found
+    // and replaced as it is printed here.)
+    item.name = name.clone();
+    let all: std::collections::HashSet<String> = names.iter().filter(|n| !n.is_empty()).cloned().collect();
+    let item = db::relative(&all, &item);
     let shown = print::short().item(&item);
     let line = item.doc.len() + rel;
     match shown.lines().nth(line) {
@@ -227,7 +234,55 @@ unsafe extern "C" fn where_hook(at: i64) {
     }
 }
 
-fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Option<usize>) -> R<()> {
+/// What `run --lines` counted for each line: where, blocks made, timer ticks.
+static mut LINES: Vec<(i64, i64, i64)> = Vec::new();
+
+unsafe extern "C" fn line_hook(at: i64, blocks: i64, ticks: i64) {
+    (*(&raw mut LINES)).push((at, blocks, ticks));
+}
+
+/// The line a position is on, as `caudle show` prints it.
+fn line_at(dir: &std::path::Path, names: &[String], at: i64) -> Option<(String, usize, String)> {
+    let (id, rel) = ((at >> 24) as usize, (at & 0xff_ffff) as usize);
+    let name = names.get(id).filter(|n| !n.is_empty())?;
+    let text = std::fs::read_to_string(db::def_path(dir, id)).unwrap_or_default();
+    let body = text.split_once('\n').map_or("", |p| p.1);
+    let mut item = parse_items(body).ok().and_then(|mut v| v.pop())?;
+    let by_id = |n: &str| ref_id(n).and_then(|id| names.get(id).cloned());
+    db::map_names(&mut item, &by_id, false, None);
+    // (With the names as `show` gives them, so that a line can be found
+    // and replaced as it is printed here.)
+    item.name = name.clone();
+    let all: std::collections::HashSet<String> = names.iter().filter(|n| !n.is_empty()).cloned().collect();
+    let item = db::relative(&all, &item);
+    let shown = print::short().item(&item);
+    let line = item.doc.len() + rel;
+    Some((name.clone(), line + 1, shown.lines().nth(line).unwrap_or("").trim().to_string()))
+}
+
+/// The report of `run --lines`: the lines the most time was spent on, and
+/// those that made the most blocks.
+fn report_lines(dir: &std::path::Path, names: &[String]) {
+    let counts = unsafe { std::mem::take(&mut *(&raw mut LINES)) };
+    let (blocks, ticks): (i64, i64) = counts.iter().fold((0, 0), |a, c| (a.0 + c.1, a.1 + c.2));
+    let show = |title: String, key: &dyn Fn(&(i64, i64, i64)) -> i64, total: i64| {
+        let mut top: Vec<&(i64, i64, i64)> = counts.iter().filter(|c| key(c) > 0).collect();
+        top.sort_by_key(|c| (-key(c), c.0));
+        eprintln!("{title}");
+        for c in top.iter().take(12) {
+            let share = 100.0 * key(c) as f64 / total.max(1) as f64;
+            match line_at(dir, names, c.0) {
+                Some((name, line, src)) => eprintln!("  {share:5.1}%  {:>10}  {name}, line {line}: {}", key(c), src.chars().take(90).collect::<String>()),
+                None => eprintln!("  {share:5.1}%  {:>10}  (the standard library)", key(c)),
+            }
+        }
+    };
+    eprintln!("[lines] where the program was, {ticks} times looked at 1 ms apart (a line is charged for the built-ins it calls, and for what runs after a call on it returns to the caller's line until that statement ends):");
+    show("  time:".into(), &|c| c.2, ticks);
+    show(format!("  blocks made ({blocks} in all):"), &|c| c.1, blocks);
+}
+
+fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Option<usize>, lines: bool) -> R<()> {
     let start = Instant::now();
     let main = main_id(db)?;
     let rt_lib = native::open(&native::ensure_runtime(&db.dir.join("cache"))?, true)?;
@@ -307,8 +362,17 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     // Everything the program needs has been read. Writers need not wait
     // for it to finish.
     db.unlock();
+    if lines {
+        let start: unsafe extern "C" fn() = unsafe { std::mem::transmute(native::sym(rt_lib, "tr_lines_start")?) };
+        unsafe { start() };
+    }
     machine.call(main, &[]);
     native::flush_c_stdout();
+    if lines {
+        let dump: unsafe extern "C" fn(unsafe extern "C" fn(i64, i64, i64)) = unsafe { std::mem::transmute(native::sym(rt_lib, "tr_lines_dump")?) };
+        unsafe { dump(line_hook) };
+        report_lines(&place.0, &place.1);
+    }
     if stats {
         let names: Vec<&str> = interpreted.iter().map(|id| db.defs[id].item.name.as_str()).collect();
         let shown = if names.is_empty() || names.len() > 8 { String::new() } else { format!(" ({})", names.join(", ")) };
@@ -1245,8 +1309,8 @@ fn real_main() -> R<()> {
         let _ = std::fs::remove_file(dir.join("index"));
     }
     if cmd == "run" {
-        if let Some(bad) = rest.iter().take_while(|a| *a != "--").find(|a| !["--interp", "--no-warm", "--stats", "--mix", "0", "1"].contains(&a.as_str())) {
-            return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats and --mix 0|1, then `--` and the program's own arguments"));
+        if let Some(bad) = rest.iter().take_while(|a| *a != "--").find(|a| !["--interp", "--no-warm", "--stats", "--lines", "--mix", "0", "1"].contains(&a.as_str())) {
+            return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats, --lines and --mix 0|1, then `--` and the program's own arguments"));
         }
     }
     let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "rm-param" | "replace" | "add-field" | "rm-field");
@@ -1746,7 +1810,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 std::env::set_var("CAUDLE_RUN_ARGS", given.iter().map(|a| format!("{a}\x1f")).collect::<String>());
             }
             let mix = rest.iter().position(|a| a == "--mix").and_then(|i| rest.get(i + 1)).and_then(|v| v.parse().ok());
-            run(db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix)?
+            run(db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix, has("--lines"))?
         }
         "bundle" => bundle_command(db, rest)?,
         "build" if rest.first().map(|s| s.as_str()) == Some("--wasm") => {
