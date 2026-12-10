@@ -1649,3 +1649,29 @@ the runtime's own functions (`entries`, `enumerate`, `zip`) make and read
 those lists. The simulator, the order book and the virtual machine give
 the same output as before and make the same number of blocks: none of them
 returns pairs on a hot path.
+
+Round eighteen (hunt on the new surface: generic structs, text blocks,
+kept comments, `reserve`, `--lines`). About 2,300 generated programs:
+no way of running disagreed with the interpreter, nothing leaked. Twelve
+bugs elsewhere, all fixed except as noted:
+- `mv Entry T`, where a user of `Entry` has a type parameter `T`, left a
+  database nothing could open. Now refused, like a clash with a variable.
+- A long text as the value of an arm of a `match` used as a value was
+  stored as a block squeezed onto one line, and `put` refused its own
+  output.
+- A function calling itself with ever deeper types (`nest(W { v: x })`)
+  took 50 s and 2 GB to build: 0.3 s now.
+- `rm-field` on the only field using a type parameter failed with a
+  message about a `T` that was not there; it now says what it will not do.
+- `add-param --from Req.zone` ignored parameters of type `Req[int]`.
+- `W { s: [], n: 1 }` was refused where `W { n: 1, s: [] }` was not; and
+  `x == S { f: none }`, `contains(xs, S { f: none })` got no type from the
+  other side.
+- `run --lines` printed nothing when the program ended by `exit` or a fault.
+- With `CAUDLE_RC_CHECK`, freeing reserved room touched all of it.
+- A comment after a closing `"""` went to the next statement, or was lost
+  after a constant's.
+- `view` left out a struct's type parameters.
+Not changed: a type parameter is still not worked out from the result
+wanted (`let a: list[int] = id([])`); a comment on a `scope` line becomes
+the next definition's.

@@ -448,7 +448,10 @@ impl<'a> Pr<'a> {
                     let mut parts = Vec::new();
                     for st in body {
                         let mut text = String::new();
+                        // (On one line, so a text in it is not a block.)
+                        let was = ONE_LINE.with(|f| f.replace(true));
                         self.stmt(st, 0, "", &mut text);
+                        ONE_LINE.with(|f| f.set(was));
                         parts.push(text.trim_end().replace('\n', " "));
                     }
                     parts.join("; ")
@@ -795,7 +798,9 @@ impl<'a> Pr<'a> {
             ItemKind::Struct(fields) => {
                 let name = (self.namer)(&item.name);
                 if self.py {
-                    out.push_str(&format!("class {name}:\n"));
+                    let types = crate::syntax::struct_tparams(fields);
+                    let types = if types.is_empty() { String::new() } else { format!("[{}]", types.join(", ")) };
+                    out.push_str(&format!("class {name}{types}:\n"));
                     for p in fields {
                         out.push_str(&format!("    {}: {}\n", p.name, self.ty(&p.ty)));
                     }

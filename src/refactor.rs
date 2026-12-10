@@ -272,7 +272,7 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
                     problems.push(format!("`{g}` already has a parameter `{}` of another type; choose another name", param.name));
                 }
                 Supply::Param
-            } else if let Some(p) = from.as_ref().and_then(|(ty, _)| f.params.iter().find(|p| p.ty == Ty::Struct(ty.clone()))) {
+            } else if let Some(p) = from.as_ref().and_then(|(ty, _)| f.params.iter().find(|p| matches!(&p.ty, Ty::Struct(n) | Ty::Of(n, _) if n == ty))) {
                 Supply::Field(p.name.clone(), from.as_ref().unwrap().1.clone())
             } else if g == "main" || is_test {
                 let what = if is_test { format!("test `{g}`") } else { "`main`".to_string() };
@@ -351,7 +351,7 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
     if let Some((ty, _)) = &from {
         for g in supply.keys() {
             if let (ItemKind::Fn(f), Some(Supply::Field(p, _))) = (&db.defs[&db.names[g]].item.kind, supply.get(g)) {
-                let n = f.params.iter().filter(|q| q.ty == Ty::Struct(ty.clone())).count();
+                let n = f.params.iter().filter(|q| matches!(&q.ty, Ty::Struct(n) | Ty::Of(n, _) if n == ty)).count();
                 if n > 1 {
                     notes.push(format!("`{g}` has {n} parameters of type `{ty}`; the first, `{p}`, was used"));
                 }
@@ -531,6 +531,18 @@ pub fn rm_field(db: &mut Db, target: &str, name: &str) -> R<(String, usize, usiz
     }
     if fields.len() == 1 {
         return Err(format!("`{name}` is the only field of `{target}`, and a struct has at least one\nnothing was changed"));
+    }
+    // (A type parameter that only this field uses would go with it, and
+    // with it a type from every `Name[...]` written anywhere.)
+    let before = crate::syntax::struct_tparams(fields);
+    let rest: Vec<crate::syntax::Param> = fields.iter().filter(|f| f.name != name).cloned().collect();
+    if let Some(gone) = before.iter().enumerate().find(|(i, _)| !rest.iter().any(|f| crate::syntax::ty_mentions(&f.ty, *i))) {
+        return Err(format!(
+            "`{name}` is the only field of `{target}` that uses its type parameter `{}`, so taking it out would take the parameter out of every `{}[...]` written; `rm-field` does not do that. Give the field a type without `{}` first (put the struct again), or put the struct and its users again without the parameter\nnothing was changed",
+            gone.1,
+            crate::syntax::leaf(target),
+            gone.1
+        ));
     }
     fields.retain(|f| f.name != name);
     let full = db.defs[&id].item.name.clone();

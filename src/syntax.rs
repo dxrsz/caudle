@@ -469,6 +469,7 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
     INNER.with(|c| c.borrow_mut().clear());
     let b = src.as_bytes();
     let (mut i, mut line, mut depth) = (0usize, 1u32, 0i32);
+    let mut block_end: Option<u32> = None;
     let mut out = Vec::new();
     // Braces open, and whether a `rust fn`, `rust type` or `crate` header is
     // being read, whose `{...}` or `= ...` is taken verbatim.
@@ -501,7 +502,13 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                 i += 1;
             }
             if depth == 0 {
-                out.push((Tok::Comment(src[s..i].trim().to_string()), line));
+                // (One after the `"""` that closes a text is on the line of
+                // the statement the text is in, as far as keeping it goes.)
+                let at = match out.last() {
+                    Some((Tok::Str(_), first)) if block_end == Some(line) => *first,
+                    _ => line,
+                };
+                out.push((Tok::Comment(src[s..i].trim().to_string()), at));
             } else {
                 // (Inside brackets a line does not end; the parser puts
                 // the comment above the statement it is in.)
@@ -588,7 +595,7 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             let mut rows: Vec<&str> = Vec::new();
             let indent = loop {
                 if at >= body.len() {
-                    return Err(format!("line {first}: this text is never closed: its last line is `\"\"\"` alone"));
+                    return Err(format!("line {first}: this text is never closed: end it with a line that is `\"\"\"` alone"));
                 }
                 let end = body[at..].find('\n').map_or(body.len(), |n| at + n);
                 let row = &body[at..end];
@@ -615,8 +622,16 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
                 s.extend(unescape(row, at_line)?);
             }
             i += 3 + at;
+            block_end = Some(line);
             let s = String::from_utf8(s).map_err(|_| format!("line {first}: text literal is not valid UTF-8"))?;
             out.push((Tok::Str(s), first));
+        } else if c == b'"' && b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'"') {
+            let rest = src[i + 3..].split('\n').next().unwrap_or("");
+            return Err(if rest.trim().is_empty() {
+                format!("line {line}: this text is never closed: end it with a line that is `\"\"\"` alone")
+            } else {
+                format!("line {line}: `\"\"\"` starts a text of several lines and must end its line: the text's lines follow, then a line that is `\"\"\"` alone. For a text on one line use one `\"`")
+            });
         } else if c == b'"' {
             i += 1;
             let mut s = Vec::new();

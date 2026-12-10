@@ -47,6 +47,8 @@ API int64_t (*tr_host)(int64_t id, int64_t *argv, int64_t argc);
  * interpreter and development code, and a host function that prints it. */
 API int64_t tr_at;
 API void (*tr_where)(int64_t at);
+/* Called before the program ends by `exit` or a fault. */
+API void (*tr_ending)(void);
 /* `caudle run --lines`: for each line, how many blocks were made on it and
  * how often a timer found the program there. */
 #define TR_LINES 1
@@ -77,6 +79,7 @@ static void tr_die(const char *msg) {
   fprintf(stderr, "fault: %s\n", msg);
 #ifndef TR_STATIC
   if (tr_where) tr_where(tr_at);
+  if (tr_ending) tr_ending();
 #endif
   exit(2);
 }
@@ -257,7 +260,9 @@ static void tr_free_block(void *p) {
   size_t n = tr_size(h), c = tr_class(n);
   tr_freed++;
   if (tr_check) {
-    memset(p, 0xdd, n);
+    /* (The start of it: a block of reserved room may be far larger than
+     * anything ever touched.) */
+    memset(p, 0xdd, n < 65536 ? n : 65536);
     h->kind = TR_DEAD;
     h->rc = 0;
     return;
@@ -1929,6 +1934,9 @@ API int64_t tr_exit(int64_t code) {
   if (getenv("CAUDLE_RC_STATS")) fprintf(stderr, "[rc] not counted: the program ended by `exit`, which frees nothing on its way out\n");
   tr_dying_of_fault = 1;
   fflush(stdout);
+#ifndef TR_STATIC
+  if (tr_ending) tr_ending();
+#endif
   exit((int)code);
   return 0;
 }

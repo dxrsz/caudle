@@ -763,6 +763,22 @@ impl Db {
                 }
             }
         }
+        // Likewise a type parameter called `new`: the type would be read as
+        // the parameter.
+        for (_, new) in pairs {
+            for t in &touched {
+                let item = &self.defs[t].item;
+                let tparams = match &item.kind {
+                    ItemKind::Fn(f) | ItemKind::Test(f) => f.tparams.clone(),
+                    ItemKind::Struct(fields) => crate::syntax::struct_tparams(fields),
+                    ItemKind::Enum(variants) => crate::syntax::enum_tparams(variants),
+                    _ => Vec::new(),
+                };
+                if tparams.iter().any(|p| p == leaf(new)) {
+                    return Err(format!("`{}` has a type parameter called `{}`, which would hide the renamed definition there; choose another name", item.name, leaf(new)));
+                }
+            }
+        }
         let rename = |n: &str| pairs.iter().find(|(old, _)| old == n).map(|(_, new)| new.clone());
         // A function with a variable that has a definition's old name means
         // the variable by it. Only a name at the top level can be one.

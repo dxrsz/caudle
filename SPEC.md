@@ -1103,7 +1103,7 @@ Lists:
 | `remove_at(xs, i)` | Removes and returns the item at `i`; later items move down. |
 | `slice(xs, from, to)` | A new list of positions `from` up to but not including `to`. |
 | `reverse(xs)` | Reverses in place. |
-| `reserve(xs, n)` | Makes room in the list for `n` more items now, so that adding them moves nothing. Changes nothing you can see; only worth it before a long run of `push` whose length is known. |
+| `reserve(xs, n)` | Makes room in the list for `n` more items now, so that adding them moves nothing. Changes nothing you can see; only worth it before a long run of `push` whose length is known. Faults if `n` is negative. |
 | `truncate(xs, n)` | Keeps the first `n` items in place, and the list's room: filling it again allocates nothing. Faults if `n` is negative or more than `len(xs)`. |
 | `repeat(v, n)` | A new list of `n` copies of `v`. `repeat(repeat(0, cols), rows)` is a grid whose rows are separate. |
 | `sort(xs)` | Sorts a `list[int]`, `list[float]` or `list[text]` in place, ascending (text in byte order; a float that is not a number comes last). |
@@ -1274,7 +1274,8 @@ profiler (`sample` on macOS, `perf` on Linux) shows `caudle_NAME_ID`, with
 function that holds it or as `tn_l...`; the runtime's own work (maps,
 lists, text, reference counts) shows as `tr_...`.
 
-`caudle run --lines` says which lines: as the program ends it lists the
+`caudle run --lines` says which lines: as the program ends (by returning,
+by `exit`, or by a fault) it lists the
 lines it was found on most often (it looks every millisecond) and the
 lines that made the most blocks of memory, each as `show` prints it:
 

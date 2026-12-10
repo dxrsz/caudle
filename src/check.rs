@@ -535,7 +535,11 @@ fn untyped(a: &Expr) -> bool {
         EK::MapLit(x) => x.iter().all(|(_, v)| untyped(v)),
         EK::Tuple(parts) => parts.iter().any(untyped),
         EK::Local(n, _) => n == "none",
-        EK::Variant(en, v, _, _) => en == "option" && v == "None",
+        EK::Variant(en, v, _, _) if en == "option" || en == "result" => en == "option" && v == "None",
+        // (A struct or a variant written out with one in a field may have
+        // a type parameter that only that field would say.)
+        EK::StructLit(_, fields) => fields.iter().any(|f| untyped(&f.1)),
+        EK::Variant(_, _, args, _) => args.iter().any(untyped),
         // (`ok([])` and `some(none)` say no more than what they hold.)
         EK::Call(n, args, _) if matches!(n.as_str(), "ok" | "some" | "@ok" | "@some") && args.len() == 1 => untyped(&args[0]),
         EK::Call(n, _, _) => matches!(n.as_str(), "err" | "@err") || LATE.with(|l| l.borrow().contains(n.trim_start_matches("::"))),
@@ -2999,8 +3003,16 @@ impl<'a> Ck<'a> {
                     Some(Ty::Of(n, args)) if n == name && args.len() == count => args.iter().cloned().map(Some).collect(),
                     _ => vec![None; count],
                 };
-                for i in 0..given.len() {
+                // (A value that does not say its own type, like `none`, `[]`
+                // or a struct holding one, waits for the other fields.)
+                let waits = |a: &Expr| untyped(a) || matches!(&a.kind, EK::StructLit(..)) || matches!(&a.kind, EK::Variant(n, _, xs, _) if n != "option" && n != "result" && xs.is_empty());
+                let mut done = vec![false; given.len()];
+                for (round, i) in (0..given.len()).map(|i| (0, i)).chain((0..given.len()).map(|i| (1, i))) {
                     let (fname, pos) = (given[i].0.clone(), given[i].2);
+                    if done[i] || (round == 0 && has_var_of(&fields[pos].1, &chosen) && waits(&given[i].1)) {
+                        continue;
+                    }
+                    done[i] = true;
                     let ft = subst(&fields[pos].1, &chosen);
                     if !has_var_of(&fields[pos].1, &chosen) {
                         self.want(&mut given[i].1, &ft, &format!("field `{fname}`"))?;

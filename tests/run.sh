@@ -880,4 +880,21 @@ r4 'enum Tree[T] { Leaf, Node(left: Tree[T], value: T, right: Tree[T]) }\nfn mai
 printf 'enum Tree[T] { Leaf, Node(v: T) }\nfn main() {\n  let x = Tree.Leaf\n}\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'nothing here says what `T` is for `Tree.Leaf`: say the type where the value goes, like `let x: Tree\[int\] = Tree.Leaf`'; reg $? "a variant that cannot tell its type asks for a written one"
 printf 'enum Tree[T, U] { Leaf, Node(v: T) }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'no variant of `Tree` holds a value of the type parameter `U`; take it out'; reg $? "an unused type parameter of an enum is refused"
 
+# Round eighteen.
+r4 'struct Entry[K, V] { key: K, value: V }\nstruct Wrap[T] { e: Entry[T, int] }\nfn main() {\n  let w = Wrap { e: Entry { key: "a", value: 2 } }\n  print(w.e.key)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" mv Entry T 2>&1 | grep -q '`Wrap` has a type parameter called `T`, which would hide the renamed definition there'; r=$?; both "a "; reg $(($? + r)) "a rename onto a user's type parameter is refused and the database still works"
+"$T" --db "$W/r4.db" rm-field Entry key 2>&1 | grep -q 'is the only field of `Entry` that uses its type parameter `K`'; reg $? "rm-field says why it will not take out a type parameter's only field"
+"$T" --db "$W/r4.db" view Entry | grep -q '^class Entry\[K, V\]:'; reg $? "view prints a struct's type parameters"
+r4 'enum E { A(n: int), B }\nfn main() {\n  let e = E.A(1)\n  let r = match e { A(n) { "first line that is long enough\\nsecond line that is long enough" } B { "" } }\n  print(r)\n}\n' > /dev/null
+both "first line that is long enough second line that is long enough "; reg $? "a text of several lines as the value of a match arm"
+r4 'struct W[T] { s: list[T], n: T }\nstruct S[T] { f: option[T] }\nfn main() {\n  let w = W { s: [], n: 1 }\n  let x = S { f: some(1) }\n  let zs = [S { f: none }, x]\n  print(len(w.s) + len(zs))\n  print(x == S { f: none })\n  print(contains([x], S { f: none }))\n}\n' > /dev/null
+both "2 false false "; reg $? "a field that says no type waits for the others; a struct holding one takes its type from the other side"
+r4 'fn main() {\n  var xs: list[int] = []\n  for i in 0..300000 { push(xs, i) }\n  print(len(xs))\n  exit(0)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" run --no-warm --lines 2>&1 | grep -q '^  blocks made'; r=$?; "$T" --db "$W/r4.db" run --interp --no-warm --lines 2>&1 | grep -q '^  blocks made'; reg $(($? + r)) "run --lines reports when the program ends by exit"
+r4 'const k: text = """\n  abc\n  def and more of it here\n  """ // tail-of-k\nfn main() {\n  let s = """\n    abc\n    def and more of it here\n    """ // about-s\n  print(s == k)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show k | grep -q '^// tail-of-k' && "$T" --db "$W/r4.db" show main | grep -B1 'let s' | grep -q '// about-s' && both "true "; reg $? "a comment after the closing line of a text block stays with its statement"
+r4 'struct W[T] { v: T }\nfn nest[T](x: T, n: int) -> int {\n  if n == 0 { return 0 }\n  return 1 + nest(W { v: x }, n - 1)\n}\nfn main() { print(nest(1, 40)) }\n' > /dev/null
+both "40 "; reg $? "a function that calls itself with ever deeper types builds at once"
+printf 'fn main() {\n  let s = """abc\n}\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'starts a text of several lines and must end its line'; reg $? "a text block opened mid-line says how one is written"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

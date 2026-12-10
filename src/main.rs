@@ -241,6 +241,18 @@ unsafe extern "C" fn line_hook(at: i64, blocks: i64, ticks: i64) {
     (*(&raw mut LINES)).push((at, blocks, ticks));
 }
 
+static mut LINES_DUMP: Option<unsafe extern "C" fn(unsafe extern "C" fn(i64, i64, i64))> = None;
+
+extern "C" fn lines_at_exit() {
+    unsafe {
+        let Some(dump) = (*(&raw mut LINES_DUMP)).take() else { return };
+        native::flush_c_stdout();
+        dump(line_hook);
+        let (dir, names) = &*PLACE;
+        report_lines(dir, names);
+    }
+}
+
 /// The line a position is on, as `caudle show` prints it.
 fn line_at(dir: &std::path::Path, names: &[String], at: i64) -> Option<(String, usize, String)> {
     let (id, rel) = ((at >> 24) as usize, (at & 0xff_ffff) as usize);
@@ -366,12 +378,17 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
         let start: unsafe extern "C" fn() = unsafe { std::mem::transmute(native::sym(rt_lib, "tr_lines_start")?) };
         unsafe { start() };
     }
+    if lines {
+        // (Reported however the program ends: by returning, `exit` or a fault.)
+        unsafe {
+            LINES_DUMP = Some(std::mem::transmute::<_, unsafe extern "C" fn(unsafe extern "C" fn(i64, i64, i64))>(native::sym(rt_lib, "tr_lines_dump")?));
+            *(native::sym(rt_lib, "tr_ending")? as *mut extern "C" fn()) = lines_at_exit;
+        }
+    }
     machine.call(main, &[]);
     native::flush_c_stdout();
     if lines {
-        let dump: unsafe extern "C" fn(unsafe extern "C" fn(i64, i64, i64)) = unsafe { std::mem::transmute(native::sym(rt_lib, "tr_lines_dump")?) };
-        unsafe { dump(line_hook) };
-        report_lines(&place.0, &place.1);
+        lines_at_exit();
     }
     if stats {
         let names: Vec<&str> = interpreted.iter().map(|id| db.defs[id].item.name.as_str()).collect();
