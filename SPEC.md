@@ -911,7 +911,7 @@ continue
 
 ## Expressions
 
-- Literals: `42`, `0xff`, `0b1010` (hex and binary give the 64 bits written, so `0xffffffffffffffff` is `-1`), `true`, `false`, `"text"` with escapes `\n \r \t \" \\ \0` and `\x1f` (two hex digits below 80; for any other byte use `chr(n)`), and
+- Literals: `42`, `0xff`, `0b1010` (hex and binary give the 64 bits written, so `0xffffffffffffffff` is `-1`; `show` prints them in hex or binary again), `true`, `false`, `"text"` with escapes `\n \r \t \" \\ \0` and `\x1f` (two hex digits below 80; for any other byte use `chr(n)`), and
   characters `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\''`, `'\\'`, `'\0'`. A character is an `int`:
   the byte value. `ord(line, i) == '#'`.
 - Arithmetic on ints: `+ - * / %`. Division truncates toward zero and the

@@ -81,7 +81,7 @@ pub fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 walk(k, f);
                 walk(v, f);
             }),
-            EK::Int(_) | EK::Bool(_) | EK::Char(_) | EK::Str(..) | EK::Local(..) | EK::FnRef(..) | EK::Float(_) | EK::Context(..) | EK::Flag(_) => {}
+            EK::Int(_) | EK::Hex(..) | EK::Bool(_) | EK::Char(_) | EK::Str(..) | EK::Local(..) | EK::FnRef(..) | EK::Float(_) | EK::Context(..) | EK::Flag(_) => {}
         }
     }
     for s in body {

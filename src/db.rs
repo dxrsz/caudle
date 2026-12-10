@@ -1064,7 +1064,7 @@ pub fn rename_expr(e: &mut Expr, map: Map, values: bool) {
                 *n = to;
             }
         }
-        EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Flag(_) => {}
+        EK::Int(_) | EK::Hex(..) | EK::Float(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) | EK::Flag(_) => {}
     }
 }
 

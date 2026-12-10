@@ -748,4 +748,7 @@ r4 'fn main() {\n  let a = args()\n  match read_file(a[0]) { ok(t) { print(len(t
 head -c 300000 /dev/urandom > "$W/blob"; [ "$("$T" --db "$W/r4.db" run --interp --no-warm -- "$W/blob" | tr '\n' ' ')" = "300000 0 31 " ]; reg $? "read_file of an ordinary file and of an empty device; extend"
 r4 'fn f(t: text) -> int { return len(t) }\nfn main() { print(f([])) }\n' | grep -q 'this must be text, found an empty list'; reg $? "[] where a text is wanted: the message says what is wanted"
 
+r4 'const mask: int = 0xffffffff\nfn k() -> list[int] {\n  return [0x428a2f98, 0b1010, 0xFFFFFFFFFFFFFFFF, 17]\n}\nfn main() {\n  var t = 0\n  for v in k() { t += bit_and(v, mask) }\n  print(t + 0x10 * 2 - -0x1)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show k mask | grep -c '0x428a2f98, 0b1010, 0xffffffffffffffff, 17\|= 0xffffffff$' | grep -q 2 && both "5411319763 "; reg $? "hex and binary literals are shown as written and read back"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

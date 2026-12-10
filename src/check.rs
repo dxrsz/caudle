@@ -1340,7 +1340,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             }
             ck.ty(ty, line)?;
             let literal = match &default.kind {
-                EK::Int(_) | EK::Bool(_) | EK::Float(_) | EK::Str(..) | EK::Char(_) => true,
+                EK::Int(_) | EK::Hex(..) | EK::Bool(_) | EK::Float(_) | EK::Str(..) | EK::Char(_) => true,
                 EK::Neg(v) => matches!(v.kind, EK::Int(_) | EK::Float(_)),
                 // (A negative float, as it is stored.)
                 EK::Call(n, args, _) => n == "@float_neg" && matches!(args.first().map(|a| &a.kind), Some(EK::Float(_))),
@@ -1610,7 +1610,7 @@ impl<'a> Ck<'a> {
     fn steady(&self, x: &Expr) -> bool {
         fn fixed(ck: &Ck, x: &Expr) -> bool {
             match &x.kind {
-                EK::Int(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) => true,
+                EK::Int(_) | EK::Hex(..) | EK::Char(_) | EK::Bool(_) | EK::Str(..) => true,
                 EK::Local(name, _) => ck.lookup(name).map_or(false, |v| !v.3),
                 EK::Field(o, _, _) => fixed(ck, o),
                 _ => false,
@@ -2504,7 +2504,7 @@ impl<'a> Ck<'a> {
             return Ok(());
         }
         let ty = match &mut x.kind {
-            EK::Int(_) | EK::Char(_) => Ty::Int,
+            EK::Int(_) | EK::Hex(..) | EK::Char(_) => Ty::Int,
             EK::Bool(_) => Ty::Bool,
             EK::Str(..) => Ty::Text,
             EK::Local(name, slot) => match self.lookup(name) {

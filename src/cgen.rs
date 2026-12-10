@@ -661,6 +661,7 @@ impl<'a> Gen<'a> {
                 plain(format!("(int64_t){name}.w"))
             }
             EK::Char(c) => plain(c.to_string()),
+            EK::Hex(n, _) => plain(format!("INT64_C({n})")),
             EK::Bool(b) => plain((*b as i64).to_string()),
             EK::Local(_, slot) if self.mutp[*slot] && !(self.shaky[*slot] && !self.refs[*slot] && self.slots[*slot] == Repr::W) => Val { c: format!("(*(int64_t *)v{slot})"), r: self.slots[*slot], owned: false },
             EK::Flag(inner) => self.val(inner),

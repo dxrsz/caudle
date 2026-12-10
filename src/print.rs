@@ -205,6 +205,9 @@ impl<'a> Pr<'a> {
             // digits alone do not fit.)
             EK::Int(i64::MIN) => "0x8000000000000000".to_string(),
             EK::Int(n) => n.to_string(),
+            EK::Hex(n, 2) if !self.py => format!("0b{:b}", *n as u64),
+            EK::Hex(n, _) if !self.py => format!("0x{:x}", *n as u64),
+            EK::Hex(n, _) => n.to_string(),
             EK::Bool(b) => match (self.py, *b) {
                 (true, true) => "True".into(),
                 (true, false) => "False".into(),

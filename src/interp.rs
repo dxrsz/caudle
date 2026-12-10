@@ -282,7 +282,7 @@ unsafe extern "C" fn sort_before(a: i64, b: i64) -> i64 {
 /// Whether an expression plainly has nothing to do with the local in `slot`.
 fn apart(e: &Expr, slot: usize) -> bool {
     match &e.kind {
-        EK::Str(..) | EK::Int(_) | EK::Float(_) | EK::Char(_) | EK::Bool(_) => true,
+        EK::Str(..) | EK::Int(_) | EK::Hex(..) | EK::Float(_) | EK::Char(_) | EK::Bool(_) => true,
         EK::Local(_, s) => *s != slot,
         EK::Call(_, args, _) => args.iter().all(|a| apart(a, slot)),
         EK::Field(o, _, _) => apart(o, slot),
@@ -1026,6 +1026,7 @@ impl<'a> Machine<'a> {
         match &e.kind {
             EK::Int(n) => *n,
             EK::Char(c) => *c as i64,
+            EK::Hex(n, _) => *n,
             EK::Bool(b) => *b as i64,
             EK::Str(s, cache) => {
                 let mut v = cache.get();

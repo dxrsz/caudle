@@ -113,6 +113,8 @@ pub enum EK {
     Bool(bool),
     /// A byte written as a character, `'a'`. An int.
     Char(u8),
+    /// An int written in hex (16) or binary (2), shown again as written.
+    Hex(i64, u8),
     /// The cell caches the runtime text object the interpreter made for it.
     Str(String, Cell<i64>),
     Local(String, usize),
@@ -363,7 +365,14 @@ const SYMS1: &[&str] = &[
     "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!", "?", "|",
 ];
 
+thread_local! {
+    /// For the text last given to `lex`: the tokens that are numbers written
+    /// in hex or binary, by position, and which.
+    static RADIX: std::cell::RefCell<std::collections::HashMap<usize, u8>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
+    RADIX.with(|r| r.borrow_mut().clear());
     let b = src.as_bytes();
     let (mut i, mut line, mut depth) = (0usize, 1u32, 0i32);
     let mut out = Vec::new();
@@ -410,6 +419,8 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             }
             let digits: String = src[s..i].chars().filter(|c| *c != '_').collect();
             let n = u64::from_str_radix(&digits, radix).map_err(|_| format!("line {line}: `{}` is not a number that fits in 64 bits", &src[s - 2..i]))?;
+            // (Which it was written in is kept, to be shown again: see `RADIX`.)
+            RADIX.with(|r| r.borrow_mut().insert(out.len(), radix as u8));
             out.push((Tok::Int(n as i64), line));
         } else if c.is_ascii_digit() {
             let s = i;
@@ -1457,8 +1468,9 @@ impl Parser {
         }
         match self.peek().clone() {
             Tok::Int(n) => {
+                let radix = RADIX.with(|r| r.borrow().get(&self.p).copied());
                 self.p += 1;
-                Ok(ex(EK::Int(n), line))
+                Ok(ex(radix.map_or(EK::Int(n), |r| EK::Hex(n, r)), line))
             }
             Tok::Float(x) => {
                 self.p += 1;
