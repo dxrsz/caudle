@@ -4,9 +4,9 @@
 set -u
 cd "$(dirname "$0")/.."
 cargo build --release --quiet || exit 1
-T="$PWD/target/release/tern"
+T="$PWD/target/release/caudle"
 W=$(mktemp -d); D="$W/r.db"; fail=0
-"$T" --db "$D" put examples/rust.tn > "$W/put" 2>&1 || { cat "$W/put"; echo "FAIL put"; exit 1; }
+"$T" --db "$D" put examples/rust.cdl > "$W/put" 2>&1 || { cat "$W/put"; echo "FAIL put"; exit 1; }
 "$T" --db "$D" warm > /dev/null && "$T" --db "$D" build -o "$W/prog" > /dev/null || { echo "FAIL build"; exit 1; }
 
 printf 'true\n1,22,333\na# b#\n42\n39\n' > "$W/head"
@@ -41,43 +41,43 @@ printf 'rust fn bad(s: text) -> int {\n    s.to_string()\n}\n' | "$T" --db "$D" 
 # Removing a crate that Rust code still uses is refused.
 "$T" --db "$D" rm regex > "$W/err" 2>&1 && { echo "FAIL removing a used crate was accepted"; fail=1; }
 "$T" --db "$D" ls regex | grep -q 'crate regex' && echo "ok   a crate in use cannot be removed" || { echo "FAIL crate removed"; fail=1; }
-# A Rust type cannot be built or taken apart from Tern.
+# A Rust type cannot be built or taken apart from Caudle.
 printf 'fn sneaky() -> Regex {\n  return Regex { }\n}\n' | "$T" --db "$D" put 2>&1 | grep -q 'is a Rust type' \
-  && echo "ok   a Rust type cannot be constructed in Tern" || { echo "FAIL opaque"; fail=1; }
+  && echo "ok   a Rust type cannot be constructed in Caudle" || { echo "FAIL opaque"; fail=1; }
 # Floats and tuples cross in both directions.
-printf 'rust fn hypot(p: (float, float)) -> float {\n    p.0.hypot(p.1)\n}\nrust fn split_at(s: text, at: int) -> (text, text, int) {\n    let (a, b) = s.split_at(at as usize);\n    (a, b, s.len())\n}\nfn main() {\n  let (a, b, n) = split_at("hello", 2)\n  print(a + "|" + b + "|" + str(n) + "|" + str(hypot((3.0, 4.0))))\n}\n' > "$W/ft.tn"
-"$T" --db "$W/ft.db" put "$W/ft.tn" > /dev/null 2>&1; "$T" --db "$W/ft.db" build -o "$W/ftprog" > /dev/null 2>&1
+printf 'rust fn hypot(p: (float, float)) -> float {\n    p.0.hypot(p.1)\n}\nrust fn split_at(s: text, at: int) -> (text, text, int) {\n    let (a, b) = s.split_at(at as usize);\n    (a, b, s.len())\n}\nfn main() {\n  let (a, b, n) = split_at("hello", 2)\n  print(a + "|" + b + "|" + str(n) + "|" + str(hypot((3.0, 4.0))))\n}\n' > "$W/ft.cdl"
+"$T" --db "$W/ft.db" put "$W/ft.cdl" > /dev/null 2>&1; "$T" --db "$W/ft.db" build -o "$W/ftprog" > /dev/null 2>&1
 [ "$("$T" --db "$W/ft.db" run --interp --no-warm)" = "he|llo|5|5.0" ] && [ "$("$W/ftprog")" = "he|llo|5|5.0" ] \
-  && echo "ok   floats and tuples cross to Rust and back" || { echo "FAIL rust floats/tuples"; "$T" --db "$W/ft.db" put "$W/ft.tn" 2>&1 | head -20; fail=1; }
+  && echo "ok   floats and tuples cross to Rust and back" || { echo "FAIL rust floats/tuples"; "$T" --db "$W/ft.db" put "$W/ft.cdl" 2>&1 | head -20; fail=1; }
 
 # The Breakout example (minifb): with no window, the game plays itself to the
 # same result however it is run, including linked into a release executable.
-"$T" --db "$W/bo.db" put examples/breakout.tn > /dev/null 2>&1 || { echo "FAIL breakout put"; fail=1; }
+"$T" --db "$W/bo.db" put examples/breakout.cdl > /dev/null 2>&1 || { echo "FAIL breakout put"; fail=1; }
 "$T" --db "$W/bo.db" warm > /dev/null; "$T" --db "$W/bo.db" build -o "$W/bo" > /dev/null 2>&1
 want="frames 7633 score 600 lives 3 bricks 0 phase won"
-a=$(TERN_HEADLESS=1 "$T" --db "$W/bo.db" run --interp --no-warm | head -1)
-b=$(TERN_HEADLESS=1 "$T" --db "$W/bo.db" run --no-warm | head -1)
-c=$(TERN_HEADLESS=1 "$W/bo" | head -1)
+a=$(CAUDLE_HEADLESS=1 "$T" --db "$W/bo.db" run --interp --no-warm | head -1)
+b=$(CAUDLE_HEADLESS=1 "$T" --db "$W/bo.db" run --no-warm | head -1)
+c=$(CAUDLE_HEADLESS=1 "$W/bo" | head -1)
 [ "$a" = "$want" ] && [ "$b" = "$want" ] && [ "$c" = "$want" ] && echo "ok   breakout plays itself to a win in every mode" || { echo "FAIL breakout: $a / $b / $c"; fail=1; }
 
-# Rust calling back into Tern: every way of running, and the two refusals.
-"$T" --db "$W/cb.db" put tests/callbacks.tn > /dev/null 2>&1 || { echo "FAIL callbacks put"; fail=1; }
+# Rust calling back into Caudle: every way of running, and the two refusals.
+"$T" --db "$W/cb.db" put tests/callbacks.cdl > /dev/null 2>&1 || { echo "FAIL callbacks put"; fail=1; }
 "$T" --db "$W/cb.db" warm > /dev/null; "$T" --db "$W/cb.db" build -o "$W/cb" > /dev/null 2>&1
 want="30 6 A0.0 B0.5 STOP1.0 3 18 1000 30 3021 done "
 for mode in "run --interp --no-warm" "run --no-warm" "run --mix 0" "run --mix 1"; do
   [ "$("$T" --db "$W/cb.db" $mode < /dev/null | tr '\n' ' ')" = "$want" ] || { echo "FAIL callbacks [$mode]"; fail=1; }
 done
-[ "$("$W/cb" < /dev/null | tr '\n' ' ')" = "$want" ] && echo "ok   Rust calls back into Tern in every mode" || { echo "FAIL callbacks [release]"; fail=1; }
+[ "$("$W/cb" < /dev/null | tr '\n' ' ')" = "$want" ] && echo "ok   Rust calls back into Caudle in every mode" || { echo "FAIL callbacks [release]"; fail=1; }
 echo x | "$T" --db "$W/cb.db" run --no-warm 2>&1 | grep -q 'already had it' && echo x | "$W/cb" 2>&1 | grep -q 'already had it' \
   && echo "ok   a callback cannot reuse the Rust value its caller was lent" || { echo "FAIL held check"; fail=1; }
 printf 'x\ny\n' | "$T" --db "$W/cb.db" run --no-warm 2>&1 | grep -q 'another thread' && printf 'x\ny\n' | "$W/cb" 2>&1 | grep -q 'another thread' \
   && echo "ok   a callback from another thread is refused" || { echo "FAIL thread check"; fail=1; }
 
-# Editing a Tern function does not rebuild the Rust.
+# Editing a Caudle function does not rebuild the Rust.
 before=$(ls "$D/cache" | grep -c '^rust-')
 printf 'fn numbers(re: Regex, line: text) -> int {\n  return len(find_all(re, line))\n}\n' | "$T" --db "$D" put > /dev/null
 [ "$before" = "$(ls "$D/cache" | grep -c '^rust-')" ] && [ "$("$T" --db "$D" run --no-warm < /dev/null | sed -n 4p)" = 3 ] \
-  && echo "ok   editing Tern code leaves the Rust library alone" || { echo "FAIL rust rebuilt"; fail=1; }
+  && echo "ok   editing Caudle code leaves the Rust library alone" || { echo "FAIL rust rebuilt"; fail=1; }
 
 # A Rust body that never returns (exit, panic) builds.
 printf 'rust fn quit(code: int) {\n    std::process::exit(code as i32)\n}\nfn main() {\n  print("before")\n  quit(3)\n}\n' | "$T" --db "$W/never.db" put > "$W/o" 2>&1; "$T" --db "$W/never.db" run --no-warm > "$W/o2" 2>&1

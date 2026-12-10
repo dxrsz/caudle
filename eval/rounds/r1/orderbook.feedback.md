@@ -1,4 +1,4 @@
-# Tern feedback (order book task)
+# Caudle feedback (order book task)
 
 The whole program (16 definitions, about 200 lines) was accepted by the first `put`
 and matched the TASK.md example on the first run. I then checked it against a
@@ -10,7 +10,7 @@ fighting the language.
 
 ## Spec problems
 
-- **`--db` is not documented.** The command table shows `tern ls`, `tern put` and so on
+- **`--db` is not documented.** The command table shows `caudle ls`, `caudle put` and so on
   with no database argument. I only knew about `--db` from the task prompt. SPEC.md
   also does not say that a database is a directory, not a file (I found out when
   `rm t.db` failed), what happens when `--db` is left out, or whether a missing
@@ -76,7 +76,7 @@ text-processing program needs.
 - In my own scratch tests, I tried `rm t.db` and it failed because the database is a
   directory. Cause: the tool and the spec (undocumented).
 - Interpretation choices I made that the hidden tests might judge differently
-  (these come from TASK.md being ambiguous, not from Tern): a line holding only a
+  (these come from TASK.md being ambiguous, not from Caudle): a line holding only a
   tab is **not** blank (TASK.md says "only spaces"), so it is rejected. A trailing
   `\r` is removed by `input()` before parsing. `007` is a valid price, printed as `7`.
   The notional sum is exact even past 2^63, using my two-limb accumulator.

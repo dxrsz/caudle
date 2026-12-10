@@ -1,4 +1,4 @@
-# Feedback: limit order book in Tern
+# Feedback: limit order book in Caudle
 
 Result: the program was accepted on the first `put` (10 definitions, ~190 lines) and
 gave the right output for the TASK.md example on the first run. I checked it against
@@ -43,7 +43,7 @@ command, empty input, and a notional above 2^63. All outputs matched.
 - I never hit a checker error, so I cannot judge how helpful the error messages are.
 
 ## Mistakes
-- None in the Tern program: no rejected writes and no wrong results.
+- None in the Caudle program: no rejected writes and no wrong results.
 - In my own hand check of the notional total, I first left out one trade and thought
   the program was off by 5. The program was right. That was my arithmetic, not the
   language or the tool.

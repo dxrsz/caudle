@@ -1,15 +1,15 @@
 #!/bin/sh
-# usage: kit_large.sh GENERATED OUT  -> OUT/tern-1, tern-2 (Tern), rust-1,
+# usage: kit_large.sh GENERATED OUT  -> OUT/caudle-1, caudle-2 (Caudle), rust-1,
 # rust-2 (Rust as asked), rust-3, rust-4 (Rust, mode passed explicitly).
 D=$(cd "$(dirname "$0")" && pwd)
 gen=$1; out=$2
 for n in 1 2; do
-  t="$out/tern-$n"
+  t="$out/caudle-$n"
   mkdir -p "$t"
-  cp "$D/../../target/release/tern" "$D/../../SPEC.md" "$gen/sample.in" "$gen/sample.out" "$t/"
+  cp "$D/../../target/release/caudle" "$D/../../SPEC.md" "$gen/sample.in" "$gen/sample.out" "$t/"
   cp "$D/TASK_LARGE.md" "$t/TASK.md"
-  "$t/tern" --db "$t/work.db" put "$gen/before/system.tn" > /dev/null
-  "$t/tern" --db "$t/work.db" warm > /dev/null
+  "$t/caudle" --db "$t/work.db" put "$gen/before/system.cdl" > /dev/null
+  "$t/caudle" --db "$t/work.db" warm > /dev/null
 done
 for n in 1 2 3 4; do
   r="$out/rust-$n"

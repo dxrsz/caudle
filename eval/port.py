@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""port.py FILE.tn: applies what the checker's messages spell out, until none are left.
+"""port.py FILE.cdl: applies what the checker's messages spell out, until none are left.
 `let x` that is changed becomes `var x`; a parameter that is changed becomes `mut`.
 Prints what is left for a person."""
 import re, subprocess, sys, tempfile, os
-T = os.environ.get("TERN", "tern")
+T = os.environ.get("CAUDLE", "caudle")
 path = sys.argv[1]
 for rounds in range(200):
     db = tempfile.mkdtemp()

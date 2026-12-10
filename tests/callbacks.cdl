@@ -14,7 +14,7 @@ rust fn cell_sum(c: Cell) -> int {
     c.iter().sum::<i64>()
 }
 
-// Rust drives the loop and calls Tern for each number.
+// Rust drives the loop and calls Caudle for each number.
 rust fn each_upto(n: int, mut state: Tally, visit: fn(mut Tally, int)) {
     for i in 0..n {
         visit(state, i);

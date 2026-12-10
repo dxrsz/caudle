@@ -1,4 +1,4 @@
-# Feedback on Tern (amend task)
+# Feedback on Caudle (amend task)
 
 Outcome: one `put` of 10 definitions (2 structs changed, 3 functions added, 5 replaced)
 was accepted on the first try; the TASK.md example matched exactly and my own edge
@@ -55,7 +55,7 @@ I expected. No rejected writes.
   `show --short` would save effort.
 - Changing a struct and a function signature (`place` gained a 6th parameter,
   `best_match` a 4th) meant I had to know all callers myself; I relied on
-  reading the code rather than `tern users`, which I didn't need because the
+  reading the code rather than `caudle users`, which I didn't need because the
   program is small. For a big program, an error listing "these callers no
   longer check" would be the main workflow, and it would be worth documenting
   what it looks like.

@@ -1,6 +1,6 @@
 # Task: cheapest routes on a grid
 
-Write a Tern program that reads a grid and some queries from standard input
+Write a Caudle program that reads a grid and some queries from standard input
 and prints cheapest-route costs, exactly as described here.
 
 ## Input

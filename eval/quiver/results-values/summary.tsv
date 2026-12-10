@@ -1,4 +1,4 @@
 developer	tickets	seconds	tokens	tool_calls	lines	new_work_pass	earlier_still_passing	speed_ticket_seconds
-tern, first run (shared values, collector)	55	3194	598751	251	12466	55/55	1485/1485	2.0
-tern, second run (values their own, counted)	55	3418	618620	353	12211	55/55	1485/1485	0.72
+caudle, first run (shared values, collector)	55	3194	598751	251	12466	55/55	1485/1485	2.0
+caudle, second run (values their own, counted)	55	3418	618620	353	12211	55/55	1485/1485	0.72
 rust	55	3830	663630	293	12074	55/55	1485/1485	0.55

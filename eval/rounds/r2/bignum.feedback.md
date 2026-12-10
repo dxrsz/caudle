@@ -1,4 +1,4 @@
-# Feedback on Tern (bignum task)
+# Feedback on Caudle (bignum task)
 
 Result: the whole program (13 functions, ~200 lines) was accepted by the first
 `put` and produced the TASK.md example output exactly on the first run. I then
@@ -51,8 +51,8 @@ POW/FACT limits) with zero differences. FACT 400 plus POW of a 20-digit number t
   deliberately provoked errors in `./scratch.db` to judge messages: reassigning a
   `let`, untyped `[]`, missing return, `text + int`, `i++` -- all caught with
   clear messages except `i++` as noted.)
-- One self-inflicted shell mistake (storing `./tern --db x` in a zsh variable and
-  calling `$T`, which zsh doesn't word-split); unrelated to Tern.
+- One self-inflicted shell mistake (storing `./caudle --db x` in a zsh variable and
+  calling `$T`, which zsh doesn't word-split); unrelated to Caudle.
 
 ## What worked well
 
@@ -61,7 +61,7 @@ POW/FACT limits) with zero differences. FACT 400 plus POW of a 20-digit number t
   handling (`\r`, final newline) and the no-shadowing rule were all spelled out.
 - Error messages name the function, the line and usually the fix
   (`declare it with var`, `write let xs: list[int] = []`).
-- Fault output with `line N of tern show NAME` plus the source line is very
+- Fault output with `line N of caudle show NAME` plus the source line is very
   useful.
 - Checking all definitions atomically on `put` meant there was never a half-
   updated database.

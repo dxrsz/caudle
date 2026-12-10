@@ -10,7 +10,7 @@ real requests do: a rounding setting, error codes on every message, undo,
 prices that include tax.
 
 Three developers, each one Claude Opus 5.5 agent working alone, in Python,
-Rust and Tern.
+Rust and Caudle.
 
 - `CHARTER.md`: what every developer is told at the start.
 - `tickets-*.txt`: the queue. `build_queue.py` packs it for the ticket tool.
@@ -20,7 +20,7 @@ Rust and Tern.
 - The Python developer went first, with no expected outputs. `gen_ref.py`
   then ran its program, as it stood at each ticket, on every example so far,
   and on a hidden variant of each example with different numbers. The Rust
-  and Tern developers were given each ticket with the Python program's exact
+  and Caudle developers were given each ticket with the Python program's exact
   output for its example.
 - `grade.py` runs a developer's program as it stood when each ticket was
   closed on the hidden variants: the new ticket's ("new work") and every

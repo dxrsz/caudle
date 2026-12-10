@@ -1,4 +1,4 @@
-# Feedback: wordstats in Tern
+# Feedback: wordstats in Caudle
 
 Result: 6 definitions (`WordCount`, `text_lt`, `split_words`, `sort_texts`,
 `sort_by_count`, `main`). It matches the TASK.md example byte for byte, handles
@@ -59,10 +59,10 @@ Python reference on 9 randomized inputs, including a 1000-line, 6000-word one
   ``x` is already defined here; choose another name`, both followed by
   `nothing was changed`.
 - The `for x in xs` syntax error (`expected `..`, found `{``) is accurate, but
-  it could add "Tern has no for-each over lists; use `for i in 0..len(xs)`".
+  it could add "Caudle has no for-each over lists; use `for i in 0..len(xs)`".
 - Pleasant surprise: `put` reports `(replaced, interface unchanged)` and
   `checked N of M definitions`, which made it clear what was rechecked.
-- Mild surprise: `tern show` prints the expanded form (`text_concat(text_concat(...))`),
+- Mild surprise: `caudle show` prints the expanded form (`text_concat(text_concat(...))`),
   which is much harder to read than what I submitted, for example for nested
   string joins. I'd like an option to show the short form.
 - No `--db` mention in the SPEC command table. TASK told me to use it, but the

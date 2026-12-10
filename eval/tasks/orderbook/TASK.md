@@ -1,6 +1,6 @@
-# Task: a limit order book in Tern
+# Task: a limit order book in Caudle
 
-Write a Tern program that reads commands from standard input (one per line) and
+Write a Caudle program that reads commands from standard input (one per line) and
 prints results to standard output, exactly as described here.
 
 ## Input lines

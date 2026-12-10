@@ -23,7 +23,7 @@
 ## Mistakes
 
 - No rejected writes and no wrong results from the program.
-- One self-inflicted test-harness mistake: I used `printf` with `%` in the test input, and the shell's `printf` ate `% 0` as a directive. Unrelated to Tern.
+- One self-inflicted test-harness mistake: I used `printf` with `%` in the test input, and the shell's `printf` ate `% 0` as a directive. Unrelated to Caudle.
 
 ## What worked well
 

@@ -54,7 +54,7 @@ No write was rejected. What agents still reported, and what changed:
 | 2 of 6 | A missing `return` was only reported after other errors were fixed | Reported together |
 | 2 of 6 | No priority queue or tuples | Not added |
 | 1 each | Reassigning a parameter suggested `var`; `i++` gave a bare syntax error; a broken dependent was not quoted; resubmitting a file listed every definition | Messages fixed; unchanged definitions are skipped |
-| 1 each | No conditional expression, no custom sort, no set, no `tern diff` | Not added |
+| 1 each | No conditional expression, no custom sort, no set, no `caudle diff` | Not added |
 
 ## Round 3 (two agents per task: the first attempt at the criterion)
 
@@ -199,7 +199,7 @@ Confirmed and fixed, each with a regression test in `tests/run.sh` or
 | `mv` to a name a local variable already had silently rebound calls to the local | wrong result |
 | `1e400` was stored as `inf`, and `(7,)` as `(7)`; neither could be read back | database unusable |
 | `xs[next(c)] += 5` called `next` twice | wrong result |
-| Release executables had an 8 MB stack against 512 MB under `tern run` | crash |
+| Release executables had an 8 MB stack against 512 MB under `caudle run` | crash |
 | Running out of stack aborted with no fault and lost printed output | crash |
 | A fault in a `while` condition was reported on the wrong line | misleading |
 | Compiled code stayed in use after a `defs/` file was changed outside the tool | wrong result |
@@ -216,14 +216,14 @@ collector added afterwards.
 
 ## Baseline: the same tasks in Python and Rust
 
-All of the above measures Tern against itself. For a comparison, the six
+All of the above measures Caudle against itself. For a comparison, the six
 tasks were given to fresh Opus 5.5 agents again, once each in Python, Rust
-and Tern, with the same task text and the same hidden tests. The Python and
-Rust agents got no reference material; the Tern agent got SPEC.md.
+and Caudle, with the same task text and the same hidden tests. The Python and
+Rust agents got no reference material; the Caudle agent got SPEC.md.
 
-All 18 programs passed every hidden test. No Tern write was rejected.
+All 18 programs passed every hidden test. No Caudle write was rejected.
 
-| | Python | Rust | Tern |
+| | Python | Rust | Caudle |
 |---|---|---|---|
 | Tokens, mean per task | 61,600 | 63,300 | 76,600 |
 | Tool calls, mean | 3.3 | 4.3 | 5.3 |
@@ -232,7 +232,7 @@ All 18 programs passed every hidden test. No Tern write was rejected.
 
 Per task, with tokens, tool calls and seconds:
 
-| Task | Python | Rust | Tern |
+| Task | Python | Rust | Caudle |
 |---|---|---|---|
 | orderbook | 62,337 / 3 / 24.4 | 64,029 / 4 / 31.6 | 77,178 / 5 / 36.1 |
 | wordstats | 59,814 / 3 / 10.8 | 60,440 / 3 / 15.1 | 73,708 / 4 / 16.0 |
@@ -241,11 +241,11 @@ Per task, with tokens, tool calls and seconds:
 | bignum | 60,684 / 3 / 15.8 | 63,709 / 6 / 38.4 | 74,800 / 5 / 23.5 |
 | amend | 64,087 / 5 / 23.8 | 66,105 / 5 / 31.6 | 82,448 / 8 / 45.4 |
 
-What this shows: on a small program written from nothing, Tern has no
+What this shows: on a small program written from nothing, Caudle has no
 advantage. It costs about 13,000 more tokens per task than Rust. SPEC.md,
 29 KB then, is very roughly 8,000 of those (not measured in tokens): the
 price of a language the model has never seen. The rest is extra steps. It is
-as fast as Rust to finish and slower than Python. Tern programs are the
+as fast as Rust to finish and slower than Python. Caudle programs are the
 longest of the three. The token counts include a fixed overhead of roughly
 58,000 per agent, so the differences are larger in proportion than the table
 suggests.
@@ -256,7 +256,7 @@ Data: `eval/baseline/usage.tsv` and `scores.tsv`.
 
 The comparison the design is meant to win. One generated pricing system (60
 rules over shared helpers, 375 definitions, about 2,000 lines) exists as a
-Tern database and as a Rust crate with a module per rule. Fresh Opus 5.5
+Caudle database and as a Rust crate with a module per rule. Fresh Opus 5.5
 agents were asked for the same change in each: orders gain a rounding mode
 that every percentage calculation must respect. Passing the mode down alters
 about 160 definitions. See `eval/wide/`.
@@ -267,25 +267,25 @@ All six runs passed all 12 hidden tests.
 |---|---|---|---|---|
 | Rust, as asked (2 runs) | 71,900 | 5 | 22 | 2 files |
 | Rust, mode must be an explicit argument (2 runs) | 87,800 | 6.5 | 38 | 62 files |
-| Tern (2 runs) | 93,300 | 12.5 | 58 | 1 write of about 160 definitions |
+| Caudle (2 runs) | 93,300 | 12.5 | 58 | 1 write of about 160 definitions |
 
 What happened:
 
 - **Both unconstrained Rust agents avoided the wide change.** They put the
-  mode in a thread-local that `percent` reads and touched two files. Tern has
+  mode in a thread-local that `percent` reads and touched two files. Caudle has
   no global state, so that route does not exist there. Whether that is a
   strength (the dependency is visible in every signature) or a cost (three
   times the work) is a matter of taste; in this measurement it is a cost.
 - **Asked for the same explicit change, Rust was still cheaper**: about
   5,500 fewer tokens, half the tool calls, two thirds of the time. The token
   gap is smaller than SPEC.md (29 KB, very roughly 8,000 tokens), so apart
-  from learning the language the Tern agents may have spent slightly less,
+  from learning the language the Caudle agents may have spent slightly less,
   but they have to learn it.
 - **Every agent made the edit the same way**: dump the code as text, rewrite
   it with a Perl or Python script, and let the checker find what was missed.
-  The Tern agents ran `show --all`, edited the dump and `put` it back. The
+  The Caudle agents ran `show --all`, edited the dump and `put` it back. The
   database was used as a file.
-- **Tern's check at write time did what rustc did.** Both Tern agents named
+- **Caudle's check at write time did what rustc did.** Both Caudle agents named
   it as the thing that helped: a signature change is refused unless every
   caller changes in the same write. One agent had a write refused for that
   reason, with nothing changed, and fixed it. It is equivalent to the
@@ -302,8 +302,8 @@ model state the change instead of scripting it, and that is untested.
 
 ## The same change at ten times the size, with scopes
 
-After that result, Tern gained scopes (`rules::retail::r017::discount`), an
-outline of them (`tern index`) and search over the database (`tern find`).
+After that result, Caudle gained scopes (`rules::retail::r017::discount`), an
+outline of them (`caudle index`) and search over the database (`caudle find`).
 The test was repeated on a system ten times larger: 600 rules in twelve
 families, 3,687 definitions, about 20,000 lines; in Rust, 615 files. Two
 things were made harder. Rules reach `percent` through helpers belonging to
@@ -317,31 +317,31 @@ All six runs passed all 12 hidden tests.
 |---|---|---|---|---|
 | Rust, as asked (2 runs) | 72,700 | 7.5 | 36 | 8 files |
 | Rust, mode must be an explicit argument (2 runs) | 78,500 | 10.5 | 52 | 614 files |
-| Tern (2 runs) | 96,700 | 11.5 | 66 | see below |
+| Caudle (2 runs) | 96,700 | 11.5 | 66 | see below |
 
 - **Size made almost no difference to anyone.** Ten times the code cost
   about what the small system did, in both languages, because nobody reads
   the code: they search it, read a handful of definitions, and script the
   rest.
-- **The navigation commands were used and did their job.** One Tern agent
+- **The navigation commands were used and did their job.** One Caudle agent
   ran `find` nine times and `index` three; the other dumped the program to a
   file and searched that, using `find` three times. Both found all six inline
   percentages. `grep` did the same for the Rust agents at lower cost: it is
   already known, and its use needs no reference to read.
-- **Tern is still the most expensive arm**, by about 18,000 tokens over Rust
+- **Caudle is still the most expensive arm**, by about 18,000 tokens over Rust
   made the same way. SPEC.md is now 32 KB, very roughly 9,000 tokens, so
   about half of the gap is the cost of learning the language and the rest
   is extra work.
-- **One Tern agent found a global after all.** Rather than thread the mode
+- **One Caudle agent found a global after all.** Rather than thread the mode
   through 1,850 definitions, it wrote a three-line `rust fn` holding the mode
   in a Rust static, and had `percent` read it. It passed, in 56 seconds
   against 77 for the agent that threaded the value. It noted the cost itself:
-  that program can no longer be built for the browser. "Tern has no global
+  that program can no longer be built for the browser. "Caudle has no global
   state" is therefore true of the language and false of the toolkit.
 - Both unconstrained Rust agents used a thread-local again.
 
 Scopes, `index` and `find` make a large database workable, which it was not
-before: `show --all` on this system is 20,000 lines. They do not make Tern
+before: `show --all` on this system is 20,000 lines. They do not make Caudle
 cheaper than Rust for this change, and on this evidence navigation is not
 where a file tree loses. What remains untested is the other half: letting a
 model state a structural change ("add a parameter to `percent` and to
@@ -355,7 +355,7 @@ Two further rounds on the same 3,687-definition system and the same task,
 each after adding the thing the previous round pointed at. Rust numbers are
 those of the section above; nothing about the Rust side changed.
 
-**`tern add-param` and `tern replace`.** One command threads a new parameter
+**`caudle add-param` and `caudle replace`.** One command threads a new parameter
 up every chain of callers; the other makes the same text edit in many
 definitions. Both are a single checked write. Two runs were made with a
 SPEC.md whose example for the command used this task's own names; an agent
@@ -365,7 +365,7 @@ rewritten on another subject and two more runs made.
 **Contexts.** `context NAME: TYPE = DEFAULT` and `with NAME = VALUE { ... }`:
 a value read without being passed, set for everything a block calls. Added
 because every agent given a free hand had reached for exactly this, in Rust
-with a thread-local and once in Tern through a static hidden in a `rust fn`.
+with a thread-local and once in Caudle through a static hidden in a `rust fn`.
 
 All runs passed all 12 hidden tests, also as release builds.
 
@@ -373,9 +373,9 @@ All runs passed all 12 hidden tests, also as release builds.
 |---|---|---|---|---|
 | Rust, as asked | 72,700 | 7.5 | 36 | 8 files (thread-local) |
 | Rust, explicit argument | 78,500 | 10.5 | 52 | 614 files |
-| Tern, before either | 96,700 | 11.5 | 66 | 1,850 definitions, or a Rust static |
-| Tern with add-param (2 fair runs) | 96,900 | 13.5 | 57 | 821 functions by one command |
-| Tern with contexts (2 runs) | 88,900 | 10 | 50 | 9 definitions |
+| Caudle, before either | 96,700 | 11.5 | 66 | 1,850 definitions, or a Rust static |
+| Caudle with add-param (2 fair runs) | 96,900 | 13.5 | 57 | 821 functions by one command |
+| Caudle with contexts (2 runs) | 88,900 | 10 | 50 | 9 definitions |
 
 - **add-param was found and used unprompted**, by all four agents, and did
   in 0.2 seconds what had taken a script. It saved time and no tokens: the
@@ -385,7 +385,7 @@ All runs passed all 12 hidden tests, also as release builds.
   and finished in the time Rust takes when made to pass the argument, and
   14 seconds behind Rust using a thread-local. One wrapped a loop body in
   `with` and left it by `continue`, which the test suite covers.
-- **What is left is the cost of an unfamiliar language.** Tern with contexts
+- **What is left is the cost of an unfamiliar language.** Caudle with contexts
   is about 16,000 tokens and 14 seconds behind Rust doing the equivalent
   thing. SPEC.md is 29 KB, very roughly 8,000 tokens, read in the first tool
   call. The Rust agents read nothing before starting. I do not see a way to
@@ -393,7 +393,7 @@ All runs passed all 12 hidden tests, also as release builds.
   of making the reference shorter, and it is already the minimum that got
   every write accepted in the earlier rounds.
 
-So on this task Tern went from clearly worse than Rust to level with it apart
+So on this task Caudle went from clearly worse than Rust to level with it apart
 from the reading. It did not go past it, and nothing measured here shows a
 definition database beating files for a model. The checker catches what
 rustc catches; `find` finds what `grep` finds; a context is a thread-local
@@ -426,11 +426,11 @@ Everything above is one task at a time. This is a job: 72 ordered feature
 tickets for one back-office product, each revealed when the one before is
 closed, worked by a single Opus 5.5 agent per language until none remain.
 See `eval/depot/`. The Python developer went first and its program became
-the reference; the Rust and Tern developers got each ticket with the
+the reference; the Rust and Caudle developers got each ticket with the
 reference's exact output for the ticket's example, and were graded on hidden
 variants of every example with the program as it stood at each ticket.
 
-| | Python (reference) | Tern | Rust |
+| | Python (reference) | Caudle | Rust |
 |---|---|---|---|
 | Tickets closed | 72 | 72 | 72 |
 | Time | 61 min | 66 min | 94 min |
@@ -442,43 +442,43 @@ variants of every example with the program as it stood at each ticket.
 
 Time by quarter of the queue, in seconds:
 
-| Tickets | Python | Tern | Rust |
+| Tickets | Python | Caudle | Rust |
 |---|---|---|---|
 | 1 to 18 | 599 | 609 | 748 |
 | 19 to 36 | 927 | 1,194 | 1,457 |
 | 37 to 54 | 926 | 1,038 | 1,381 |
 | 55 to 72 | 1,207 | 1,136 | 2,031 |
 
-- **This is the first comparison Tern wins.** It finished in 70% of Rust's
+- **This is the first comparison Caudle wins.** It finished in 70% of Rust's
   time with 10% fewer tokens and 12% fewer tool calls, at the same
   correctness: both ended with 70 of 71 earlier variants passing, and the
   one both fail is the same (the variant of ticket 19 reaches a case its
   example did not).
-- **The gap grew as the program did.** Tern was 19% quicker than Rust over
+- **The gap grew as the program did.** Caudle was 19% quicker than Rust over
   the first quarter and 44% quicker over the last, where it was also quicker
   than Python. That is the shape the design predicts: a write that is
   checked and runnable at once, against a build that takes longer as the
   crate grows. It is one run per language, so the size of the gap is not
   established, only that it was there and widening.
-- **Tern's three failures on new work** were two tickets closed while still
+- **Caudle's three failures on new work** were two tickets closed while still
   failing (the developer said so for one) and the shared ticket 19 case.
   Rust's one was ticket 19.
-- **Both reached for ambient state.** Tern used contexts for the rounding
+- **Both reached for ambient state.** Caudle used contexts for the rounding
   mode, date format, current user and replay mode; Rust used thread-locals
   for the rounding mode, date format and output mode. Both implemented undo
   by replaying the audit log.
 - **Neither reached 25,000 lines**, which was the aim; the models write more
   compactly than estimated.
 
-What the Tern developer found wrong with the toolkit, all since fixed:
+What the Caudle developer found wrong with the toolkit, all since fixed:
 a definition named like a built-in silently replacing it within a scope (now
 announced, and explained when a call hits it by mistake); `text` refused as
 a variable name; `?` only at the end of a statement (now anywhere); adding a
-struct field meant resubmitting every literal (`tern add-field`); most of the
+struct field meant resubmitting every literal (`caudle add-field`); most of the
 20,000-order script's time going to the collector (a third faster since);
 and a corrupted compiled cache, which was not reproduced but led to finding
 that reads were not consistent with concurrent writes and that
-`tern show x | tern put` could deadlock.
+`caudle show x | caudle put` could deadlock.
 
 Data: `eval/depot/results/`.
 
@@ -487,10 +487,10 @@ Data: `eval/depot/results/`.
 Depot is business rules. Quiver was chosen to be harder on a small language:
 a graph database with a Cypher-like query language, so a lexer, a parser, an
 executor, pattern matching, path search and graph algorithms. Same method;
-see `eval/quiver/`. The Tern developer had the current toolkit, including
+see `eval/quiver/`. The Caudle developer had the current toolkit, including
 tests as definitions, which Depot's did not.
 
-| | Python (reference) | Tern | Rust |
+| | Python (reference) | Caudle | Rust |
 |---|---|---|---|
 | Tickets closed | 55 | 55 | 55 |
 | Time | 53 min | 53 min | 64 min |
@@ -503,24 +503,24 @@ tests as definitions, which Depot's did not.
 
 Time by part of the queue, in seconds:
 
-| Tickets | Python | Tern | Rust |
+| Tickets | Python | Caudle | Rust |
 |---|---|---|---|
 | 1 to 14 | 665 | 717 | 754 |
 | 15 to 28 | 450 | 505 | 587 |
 | 29 to 42 | 898 | 885 | 1,124 |
 | 43 to 55 | 1,156 | 1,087 | 1,365 |
 
-- **Tern won again, by less.** It took 83% of Rust's time (70% on Depot),
+- **Caudle won again, by less.** It took 83% of Rust's time (70% on Depot),
   with 10% fewer tokens and 14% fewer tool calls, and tied Python. Both Rust
-  and Tern were perfect on the hidden variants at every stage.
+  and Caudle were perfect on the hidden variants at every stage.
 - **The pattern of the gap repeated**: small at first (5% over the first
   quarter), wider later (20 to 21% over the second half).
-- **Rust's program is three times faster** on the speed ticket. The Tern
+- **Rust's program is three times faster** on the speed ticket. The Caudle
   developer reported that most of what remains is the collector. Where the
   product's own speed is the point, that matters.
 - **This is two products now, one run each.** Two for two in the same
   direction is better evidence than one, and still not a distribution.
-- The Tern developer wrote 35 tests as definitions and reported that the
+- The Caudle developer wrote 35 tests as definitions and reported that the
   automatic reruns helped. It also hit a bug introduced the same day:
   background compiling failed to link when two functions in different
   scopes had the same text. It worked around it by building an executable;
@@ -534,20 +534,20 @@ Data: `eval/quiver/results/`.
 
 ### What the collector costs Quiver, and what ownership would
 
-The Tern Quiver takes 2.10 s on the speed ticket against Rust's 0.65 s
+The Caudle Quiver takes 2.10 s on the speed ticket against Rust's 0.65 s
 (re-timed together, best of five). Patching the generated C to model other
-memory management, with the Tern program unchanged
+memory management, with the Caudle program unchanged
 ([details](quiver/memory/README.md)):
 
 | Variant | Time |
 |---|---|
-| Tern as built | 2.10 s |
+| Caudle as built | 2.10 s |
 | Memory management at no cost (bump allocation, nothing freed) | 0.61 s |
 | Structs inline; each list, map and text allocated and freed singly | 0.91-0.99 s |
 | The same with container headers inline | 0.81 s |
 | Rust | 0.65 s |
 
-So about 70% of the Tern program's time is memory management, and the code
+So about 70% of the Caudle program's time is memory management, and the code
 the compiler generates is otherwise as fast as Rust's here. An ownership
 model would not reach Rust on this program as written: it makes 11.2
 million container allocations where the Rust program makes 6.1 million, a
@@ -586,23 +586,23 @@ programs, unchanged (details in `quiver/memory/COUNTING.md`):
 again, small lists and maps as one block, locals dropped where their block
 ends):
 
-| Best of five | Tern | Rust |
+| Best of five | Caudle | Rust |
 |---|---|---|
 | Quiver speed ticket | 0.44 s, 194 MB | 0.55 s, 322 MB |
 | Depot speed ticket | 0.25 s, 168 MB | 0.34 s, 121 MB |
 
-The Tern builds of both programs are now faster than the Rust builds on
+The Caudle builds of both programs are now faster than the Rust builds on
 these scripts. They are two agent-written programs per product, neither
 tuned by hand, so it is a statement about these programs.
 
 ## Value semantics: porting the two large programs
 
-Tern changed from sharing lists, maps and structs by reference to every
+Caudle changed from sharing lists, maps and structs by reference to every
 value being its own (see SPEC.md, "Values, and changing them"). Depot and
 Quiver were written under the old rule, so they were ported: a script
 (`port.py`) applied what the checker's messages spell out (`let` to `var`,
 parameters to `mut`), then one agent per program did the rest, with the
-hidden examples as the test. `built/depot.tn` and `built/quiver.tn` are the
+hidden examples as the test. `built/depot.cdl` and `built/quiver.cdl` are the
 ported programs.
 
 | | Depot | Quiver |
@@ -653,7 +653,7 @@ After the language pass that followed the ports (equality on values,
 `context mut`, `match` as a value, functions with type parameters, 16
 parameters, `copy`), one fresh agent built Quiver again from ticket 1: the
 same 55 tickets, the same brief, the same model, the new reference. Its
-program is `quiver/built-values/quiver.tn`; grades per ticket are in
+program is `quiver/built-values/quiver.cdl`; grades per ticket are in
 `quiver/results-values/`.
 
 | | First run (shared values, collector) | Second run (values their own) | Rust |

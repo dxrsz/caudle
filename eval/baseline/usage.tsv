@@ -2,10 +2,10 @@ lang	task	tokens	tool_uses	seconds
 python	wordstats	59814	3	10.8
 rust	wordstats	60440	3	15.1
 python	bignum	60684	3	15.8
-tern	wordstats	73708	4	16.0
+caudle	wordstats	73708	4	16.0
 python	route	60755	3	17.9
-tern	route	74602	4	21.6
-tern	bignum	74800	5	23.5
+caudle	route	74602	4	21.6
+caudle	bignum	74800	5	23.5
 python	amend	64087	5	23.8
 python	orderbook	62337	3	24.4
 python	calc	62124	3	26.0
@@ -13,7 +13,7 @@ rust	route	61856	3	26.3
 rust	orderbook	64029	4	31.6
 rust	amend	66105	5	31.6
 rust	calc	63661	5	35.9
-tern	orderbook	77178	5	36.1
+caudle	orderbook	77178	5	36.1
 rust	bignum	63709	6	38.4
-tern	calc	77124	6	39.9
-tern	amend	82448	8	45.4
+caudle	calc	77124	6	39.9
+caudle	amend	82448	8	45.4

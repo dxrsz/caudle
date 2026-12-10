@@ -6,7 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LANG = os.path.basename(HERE)
 QUEUE = os.path.join(HERE, "..", "queue")
 STATE = os.path.join(QUEUE, LANG + ".json")
-SKIP = {"target", "cache", "examples", "__pycache__", "tern", "ticket", ".git", "build.log", "SPEC.md", "CHARTER.md"}
+SKIP = {"target", "cache", "examples", "__pycache__", "caudle", "ticket", ".git", "build.log", "SPEC.md", "CHARTER.md"}
 
 
 def tickets():
@@ -52,8 +52,8 @@ def run(j):
 
 
 def count_lines():
-    if LANG == "tern":
-        r = subprocess.run([os.path.join(HERE, "tern"), "--db", os.path.join(HERE, "work.db"), "show", "--all"], capture_output=True, text=True)
+    if LANG == "caudle":
+        r = subprocess.run([os.path.join(HERE, "caudle"), "--db", os.path.join(HERE, "work.db"), "show", "--all"], capture_output=True, text=True)
         return len(r.stdout.splitlines())
     ext = {"python": ".py", "rust": ".rs"}.get(LANG, "")
     n = 0

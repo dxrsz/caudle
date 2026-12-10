@@ -1,4 +1,4 @@
-# Feedback on Tern (bignum task)
+# Feedback on Caudle (bignum task)
 
 Outcome: the 16-definition program was accepted by `put` on the first attempt,
 matched the TASK.md example exactly, and matched a Python reference on six

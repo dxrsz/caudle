@@ -11,7 +11,7 @@ unchanged, on the same scripts, best of five:
 
 Both give the reference's output on every hidden example they did before
 (Quiver 55 of 55, Depot 71 of 72), also with freed blocks never reused and
-any touch of one stopping the program (`TERN_RC_CHECK=1`).
+any touch of one stopping the program (`CAUDLE_RC_CHECK=1`).
 
 Quiver makes 29.8 million blocks on its script; 1.6 million are never
 freed, which is the graph still held when the program ends. Depot frees all
@@ -32,18 +32,18 @@ The last was the largest and was not about allocation: the expression
 evaluator has over a hundred locals across its `match` arms, and dropped
 every one of them, mostly empty, each time it returned.
 
-| Best of five | Tern | Rust |
+| Best of five | Caudle | Rust |
 |---|---|---|
 | Quiver speed ticket | 0.44 s, 194 MB | 0.55 s, 322 MB |
 | Depot speed ticket | 0.25 s, 168 MB | 0.34 s, 121 MB |
 
 Both programs still give the reference's output on every hidden example
 they did before (55 of 55 and 71 of 72), with and without
-`TERN_RC_CHECK=1`. Depot frees every block; Quiver ends with 1.1 million
+`CAUDLE_RC_CHECK=1`. Depot frees every block; Quiver ends with 1.1 million
 unfreed, which has not been traced.
 
 These compare two programs an agent wrote, one per language, from the same
 tickets. Neither was tuned by hand, and the Rust one was built with Cargo's
-default release settings, so this says the Tern build of this program is
-now faster than the Rust build of that one, not that Tern is faster than
+default release settings, so this says the Caudle build of this program is
+now faster than the Rust build of that one, not that Caudle is faster than
 Rust.

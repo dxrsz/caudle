@@ -3,14 +3,14 @@
 //!
 //! The idea is borrowed from Crubit: nobody writes FFI by hand. From each
 //! `rust fn` signature this module generates an `extern "C"` thunk that
-//! converts Tern values to Rust types, runs the body, converts the result
-//! back, and turns panics and `Err` into Tern faults. All thunks and all
+//! converts Caudle values to Rust types, runs the body, converts the result
+//! back, and turns panics and `Err` into Caudle faults. All thunks and all
 //! `crate` dependencies go into one generated Cargo project, which `rustc`
 //! type-checks when the definition is written, so the database still never
 //! holds code that does not compile.
 //!
 //! The result is one library exporting `tn_f<id>` with the same calling
-//! convention as compiled Tern functions (64-bit words in, a word out), so
+//! convention as compiled Caudle functions (64-bit words in, a word out), so
 //! the interpreter, development code and release builds all call it the same
 //! way they call each other.
 
@@ -41,13 +41,13 @@ fn is_handle(t: &Ty, db: &Db) -> bool {
 }
 
 /// The Rust type of a value inside a callback's signature: converted where
-/// Tern and Rust both have the type, otherwise opaque.
+/// Caudle and Rust both have the type, otherwise opaque.
 fn callback_type(t: &Ty, db: &Db) -> String {
     match t {
         Ty::Unit => "()".into(),
-        Ty::Mut(_) => "tern::Mut".into(),
+        Ty::Mut(_) => "caudle::Mut".into(),
         t if crate::check::converts(t) => arg_type(t, db),
-        _ => "tern::Any".into(),
+        _ => "caudle::Any".into(),
     }
 }
 
@@ -64,21 +64,21 @@ fn arg_type(t: &Ty, db: &Db) -> String {
             let Ty::Struct(n) = t else { unreachable!() };
             format!("&mut {}", rust_path(n, db))
         }
-        _ => "tern::Any".into(),
+        _ => "caudle::Any".into(),
     }
 }
 
-/// The marker type that says which Tern type a result must convert to.
+/// The marker type that says which Caudle type a result must convert to.
 fn marker(t: &Ty) -> String {
     match t {
-        Ty::Int => "tern::Int".into(),
-        Ty::Bool => "tern::Bool".into(),
-        Ty::Text => "tern::Text".into(),
-        Ty::Float => "tern::Float".into(),
+        Ty::Int => "caudle::Int".into(),
+        Ty::Bool => "caudle::Bool".into(),
+        Ty::Text => "caudle::Text".into(),
+        Ty::Float => "caudle::Float".into(),
         Ty::Tuple(ts) => format!("({},)", ts.iter().map(marker).collect::<Vec<_>>().join(", ")),
-        Ty::List(t) if crate::check::converts(t) => format!("tern::List<{}>", marker(t)),
-        Ty::Unit => "tern::Unit".into(),
-        _ => "tern::Opaque".into(),
+        Ty::List(t) if crate::check::converts(t) => format!("caudle::List<{}>", marker(t)),
+        Ty::Unit => "caudle::Unit".into(),
+        _ => "caudle::Opaque".into(),
     }
 }
 
@@ -104,7 +104,7 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
         }
     }
     let cargo_toml = format!(
-        "[package]\nname = \"tern_glue\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\", \"staticlib\"]\npath = \"lib.rs\"\n\n[dependencies]\n{deps}\n[profile.release]\nopt-level = 2\ndebug = false\n\n[workspace]\n"
+        "[package]\nname = \"caudle_glue\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\", \"staticlib\"]\npath = \"lib.rs\"\n\n[dependencies]\n{deps}\n[profile.release]\nopt-level = 2\ndebug = false\n\n[workspace]\n"
     );
     let mut lib = String::from(PRELUDE);
     let mut regions = Vec::new();
@@ -112,10 +112,10 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
         let d = &db.defs[id];
         let ItemKind::RustFn { params, ret, body, path } = &d.item.kind else { unreachable!() };
         let words: Vec<String> = (0..params.len()).map(|i| format!("a{i}: i64")).collect();
-        lib.push_str(&format!("\n#[no_mangle]\npub unsafe extern \"C\" fn tn_f{id}({}) -> i64 {{\n    tern::guard(move || {{\n        let _roots = tern::roots(&[{}]);\n", words.join(", "), (0..params.len()).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ")));
+        lib.push_str(&format!("\n#[no_mangle]\npub unsafe extern \"C\" fn tn_f{id}({}) -> i64 {{\n    caudle::guard(move || {{\n        let _roots = caudle::roots(&[{}]);\n", words.join(", "), (0..params.len()).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ")));
         for (i, p) in params.iter().enumerate() {
             if let Ty::Fn(ps, r) = &p.ty {
-                // A Tern function arrives as a Rust closure that converts its
+                // A Caudle function arrives as a Rust closure that converts its
                 // arguments, calls the function by id, and converts the result.
                 let args: Vec<String> = ps.iter().enumerate().map(|(k, t)| format!("p{k}: {}", callback_type(t, db))).collect();
                 let words: Vec<String> = ps
@@ -127,20 +127,20 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
                         if matches!(t, Ty::Mut(_)) {
                             return format!("p{k}.0");
                         }
-                        let m = if crate::check::converts(t) { marker(t) } else { "tern::Opaque".into() };
-                        format!("tern::IntoTern::<{m}>::into_tern(p{k})")
+                        let m = if crate::check::converts(t) { marker(t) } else { "caudle::Opaque".into() };
+                        format!("caudle::IntoCaudle::<{m}>::into_caudle(p{k})")
                     })
                     .collect();
-                let call = format!("tern::call(a{i}, &[{}])", words.join(", "));
+                let call = format!("caudle::call(a{i}, &[{}])", words.join(", "));
                 let (ret, body) = match &**r {
                     Ty::Unit => ("()".to_string(), format!("{{ {call}; }}")),
-                    t => (callback_type(t, db), format!("{{ let w = {call}; unsafe {{ tern::FromTern::from_tern(w) }} }}")),
+                    t => (callback_type(t, db), format!("{{ let w = {call}; unsafe {{ caudle::FromCaudle::from_caudle(w) }} }}")),
                 };
                 lib.push_str(&format!("        let {} = move |{}| -> {ret} {body};\n", p.name, args.join(", ")));
                 continue;
             }
             if p.mutable {
-                lib.push_str(&format!("        let {}: tern::Mut = tern::Mut(a{i});\n", p.name));
+                lib.push_str(&format!("        let {}: caudle::Mut = caudle::Mut(a{i});\n", p.name));
                 continue;
             }
             let conv = if is_handle(&p.ty, db) {
@@ -148,10 +148,10 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
                 // Held for the length of the call: Rust is given `&mut`, and a
                 // second `&mut` to the same value (the same value passed twice,
                 // or a callback that calls back in with it) must not exist.
-                lib.push_str(&format!("        let _held{i} = tern::hold(a{i});\n"));
-                format!("tern::handle::<{}>(a{i})", rust_path(n, db))
+                lib.push_str(&format!("        let _held{i} = caudle::hold(a{i});\n"));
+                format!("caudle::handle::<{}>(a{i})", rust_path(n, db))
             } else {
-                format!("tern::FromTern::from_tern(a{i})")
+                format!("caudle::FromCaudle::from_caudle(a{i})")
             };
             // A text parameter named `..._bytes` arrives as raw bytes, unchecked.
             let ty = if p.ty == Ty::Text && p.name.ends_with("_bytes") { "&[u8]".to_string() } else { arg_type(&p.ty, db) };
@@ -167,8 +167,8 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
             lib.push_str(&format!("        let out = (move || {{{body}}})();\n"));
         }
         let convert = match ret {
-            Ty::Struct(n) if is_handle(ret, db) => format!("tern::IntoHandle::<{}>::into_handle(out)", rust_path(n, db)),
-            t => format!("tern::IntoTern::<{}>::into_tern(out)", marker(t)),
+            Ty::Struct(n) if is_handle(ret, db) => format!("caudle::IntoHandle::<{}>::into_handle(out)", rust_path(n, db)),
+            t => format!("caudle::IntoCaudle::<{}>::into_caudle(out)", marker(t)),
         };
         lib.push_str(&format!("        {convert}\n    }})\n}}\n"));
         regions.push((first, lib.lines().count() - 2, d.item.name.clone(), ret.to_string()));
@@ -260,8 +260,8 @@ pub fn ensure(db: &Db, glue: &Glue) -> R<()> {
         let tmp = to.with_extension(format!("tmp{}", std::process::id()));
         std::fs::copy(&from, &tmp).and_then(|_| std::fs::rename(&tmp, to)).map_err(|e| format!("{}: {e}", from.display()))
     };
-    copy(built.join("libtern_glue.a"), &stat)?;
-    copy(built.join(format!("libtern_glue.{}", lib_ext())), &shared)
+    copy(built.join("libcaudle_glue.a"), &stat)?;
+    copy(built.join(format!("libcaudle_glue.{}", lib_ext())), &shared)
 }
 
 /// Rewrites `lib.rs:LINE` positions in compiler output as lines of the
@@ -315,10 +315,10 @@ pub fn verify(db: &mut Db) -> R<()> {
 }
 
 /// The fixed part of the generated crate: value conversion both ways.
-pub const PRELUDE: &str = r#"// Generated by tern. Do not edit.
+pub const PRELUDE: &str = r#"// Generated by caudle. Do not edit.
 #![allow(unused, clippy::all, dependency_on_unit_never_type_fallback)]
 
-pub mod tern {
+pub mod caudle {
     use std::fmt::Display;
     use std::marker::PhantomData;
 
@@ -343,7 +343,7 @@ pub mod tern {
         fn tr_refs(w: i64, refs: i64) -> i64;
     }
 
-    /// Tern lends a `rust fn` its arguments for the length of the call, and
+    /// Caudle lends a `rust fn` its arguments for the length of the call, and
     /// frees nothing it was lent meanwhile, so a `&str` borrowed from a text
     /// stays good wherever Rust puts it. (Kept as a guard for generated code.)
     pub struct Roots;
@@ -352,13 +352,13 @@ pub mod tern {
     }
 
     /// A `mut` parameter: the caller's value, where it is. Rust can pass it
-    /// on to a Tern function that takes a `mut` parameter, and that is all;
+    /// on to a Caudle function that takes a `mut` parameter, and that is all;
     /// it is good only until the `rust fn` returns.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct Mut(pub i64);
 
-    /// A Tern value Rust cannot look inside (a struct, enum, map, ...). It can
-    /// be kept, copied, and handed back to Tern.
+    /// A Caudle value Rust cannot look inside (a struct, enum, map, ...). It can
+    /// be kept, copied, and handed back to Caudle.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct Any(pub i64);
     pub struct Opaque;
@@ -368,11 +368,11 @@ pub mod tern {
     }
     static HOME: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
-    /// Calls a Tern function by id. Tern runs on one thread, so a callback
+    /// Calls a Caudle function by id. Caudle runs on one thread, so a callback
     /// from any other thread is refused.
     pub fn call(id: i64, args: &[i64]) -> i64 {
         if HOME.get() != Some(&std::thread::current().id()) {
-            fault("Rust called a Tern function from another thread; callbacks must come from the thread the program runs on");
+            fault("Rust called a Caudle function from another thread; callbacks must come from the thread the program runs on");
         }
         unsafe {
             // What it returns, and the arguments made for it, are not given
@@ -397,16 +397,16 @@ pub mod tern {
             HELD.with(|h| h.borrow_mut().retain(|x| *x != self.0));
         }
     }
-    impl FromTern for Any {
-        unsafe fn from_tern(w: i64) -> Self {
+    impl FromCaudle for Any {
+        unsafe fn from_caudle(w: i64) -> Self {
             // Rust may keep it anywhere for any length of time, so it takes
             // a reference that is never given back.
             tr_retain(w);
             Any(w)
         }
     }
-    impl IntoTern<Opaque> for Any {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Opaque> for Any {
+        fn into_caudle(self) -> i64 {
             unsafe { tr_retain(self.0) }
         }
     }
@@ -425,62 +425,62 @@ pub mod tern {
         std::slice::from_raw_parts((t as *const u8).add(8), (*t).len as usize)
     }
 
-    /// Tern value to Rust argument.
-    pub trait FromTern {
-        unsafe fn from_tern(w: i64) -> Self;
+    /// Caudle value to Rust argument.
+    pub trait FromCaudle {
+        unsafe fn from_caudle(w: i64) -> Self;
     }
-    impl FromTern for i64 {
-        unsafe fn from_tern(w: i64) -> Self {
+    impl FromCaudle for i64 {
+        unsafe fn from_caudle(w: i64) -> Self {
             w
         }
     }
-    impl FromTern for bool {
-        unsafe fn from_tern(w: i64) -> Self {
+    impl FromCaudle for bool {
+        unsafe fn from_caudle(w: i64) -> Self {
             w != 0
         }
     }
-    impl FromTern for &'static str {
-        unsafe fn from_tern(w: i64) -> Self {
+    impl FromCaudle for &'static str {
+        unsafe fn from_caudle(w: i64) -> Self {
             match std::str::from_utf8(bytes(w)) {
                 Ok(s) => s,
                 Err(_) => fault("a text passed to Rust is not valid UTF-8"),
             }
         }
     }
-    impl FromTern for String {
-        unsafe fn from_tern(w: i64) -> Self {
+    impl FromCaudle for String {
+        unsafe fn from_caudle(w: i64) -> Self {
             String::from_utf8_lossy(bytes(w)).into_owned()
         }
     }
-    impl FromTern for f64 {
-        unsafe fn from_tern(w: i64) -> Self {
+    impl FromCaudle for f64 {
+        unsafe fn from_caudle(w: i64) -> Self {
             f64::from_bits(w as u64)
         }
     }
-    // A Tern tuple is a block of words, one per part.
+    // A Caudle tuple is a block of words, one per part.
     macro_rules! tuples_in {
         ($(($($t:ident $i:tt),+))*) => {$(
-            impl<$($t: FromTern),+> FromTern for ($($t,)+) {
-                unsafe fn from_tern(w: i64) -> Self {
-                    ($($t::from_tern(*(w as *const i64).add($i)),)+)
+            impl<$($t: FromCaudle),+> FromCaudle for ($($t,)+) {
+                unsafe fn from_caudle(w: i64) -> Self {
+                    ($($t::from_caudle(*(w as *const i64).add($i)),)+)
                 }
             }
         )*};
     }
     tuples_in!((A 0, B 1) (A 0, B 1, C 2) (A 0, B 1, C 2, D 3));
-    impl FromTern for &'static [u8] {
-        unsafe fn from_tern(w: i64) -> Self {
+    impl FromCaudle for &'static [u8] {
+        unsafe fn from_caudle(w: i64) -> Self {
             bytes(w)
         }
     }
-    impl<T: FromTern> FromTern for Vec<T> {
-        unsafe fn from_tern(w: i64) -> Self {
+    impl<T: FromCaudle> FromCaudle for Vec<T> {
+        unsafe fn from_caudle(w: i64) -> Self {
             let l = w as *const RList;
-            (0..(*l).len as usize).map(|i| T::from_tern(*(*l).d.add(i))).collect()
+            (0..(*l).len as usize).map(|i| T::from_caudle(*(*l).d.add(i))).collect()
         }
     }
 
-    /// A `rust type` value is a leaked `Box`; Tern holds the pointer.
+    /// A `rust type` value is a leaked `Box`; Caudle holds the pointer.
     pub unsafe fn handle<T>(w: i64) -> &'static mut T {
         &mut *(w as *mut T)
     }
@@ -492,7 +492,7 @@ pub mod tern {
     pub struct Float;
     pub struct List<T>(PhantomData<T>);
 
-    /// Whether values of the Tern type a marker names are counted blocks,
+    /// Whether values of the Caudle type a marker names are counted blocks,
     /// which a tuple or list holding one has to know.
     pub trait Marker {
         const REF: bool;
@@ -505,27 +505,27 @@ pub mod tern {
     impl Marker for Opaque { const REF: bool = true; }
     impl<T> Marker for List<T> { const REF: bool = true; }
 
-    /// Rust result to Tern value of the type the marker `M` names.
-    pub trait IntoTern<M> {
-        fn into_tern(self) -> i64;
+    /// Rust result to Caudle value of the type the marker `M` names.
+    pub trait IntoCaudle<M> {
+        fn into_caudle(self) -> i64;
     }
     macro_rules! ints {
         ($($t:ty)*) => {$(
-            impl IntoTern<Int> for $t {
-                fn into_tern(self) -> i64 {
+            impl IntoCaudle<Int> for $t {
+                fn into_caudle(self) -> i64 {
                     self as i64
                 }
             }
         )*};
     }
     ints!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize);
-    impl IntoTern<Float> for f64 {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Float> for f64 {
+        fn into_caudle(self) -> i64 {
             self.to_bits() as i64
         }
     }
-    impl IntoTern<Float> for f32 {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Float> for f32 {
+        fn into_caudle(self) -> i64 {
             (self as f64).to_bits() as i64
         }
     }
@@ -536,11 +536,11 @@ pub mod tern {
     macro_rules! tuples_out {
         ($(($n:expr; $($t:ident $m:ident $i:tt),+))*) => {$(
             impl<$($m),+> Marker for ($($m,)+) { const REF: bool = true; }
-            impl<$($m: Marker, $t: IntoTern<$m>),+> IntoTern<($($m,)+)> for ($($t,)+) {
-                fn into_tern(self) -> i64 {
+            impl<$($m: Marker, $t: IntoCaudle<$m>),+> IntoCaudle<($($m,)+)> for ($($t,)+) {
+                fn into_caudle(self) -> i64 {
                     unsafe {
                         let p = tr_alloc($n, 0 $(| (<$m as Marker>::REF as i64) << $i)+) as *mut i64;
-                        $(*p.add($i) = self.$i.into_tern();)+
+                        $(*p.add($i) = self.$i.into_caudle();)+
                         p as i64
                     }
                 }
@@ -548,75 +548,75 @@ pub mod tern {
         )*};
     }
     tuples_out!((2; A MA 0, B MB 1) (3; A MA 0, B MB 1, C MC 2) (4; A MA 0, B MB 1, C MC 2, D MD 3));
-    impl IntoTern<Bool> for bool {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Bool> for bool {
+        fn into_caudle(self) -> i64 {
             self as i64
         }
     }
-    impl IntoTern<Unit> for () {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Unit> for () {
+        fn into_caudle(self) -> i64 {
             0
         }
     }
-    impl IntoTern<Text> for String {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Text> for String {
+        fn into_caudle(self) -> i64 {
             text(self.as_bytes())
         }
     }
-    impl IntoTern<Text> for &str {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Text> for &str {
+        fn into_caudle(self) -> i64 {
             text(self.as_bytes())
         }
     }
-    impl IntoTern<Text> for &String {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Text> for &String {
+        fn into_caudle(self) -> i64 {
             text(self.as_bytes())
         }
     }
-    impl IntoTern<Text> for std::borrow::Cow<'_, str> {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Text> for std::borrow::Cow<'_, str> {
+        fn into_caudle(self) -> i64 {
             text(self.as_bytes())
         }
     }
-    impl IntoTern<Text> for std::borrow::Cow<'_, [u8]> {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Text> for std::borrow::Cow<'_, [u8]> {
+        fn into_caudle(self) -> i64 {
             text(&self)
         }
     }
-    impl IntoTern<Text> for Vec<u8> {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Text> for Vec<u8> {
+        fn into_caudle(self) -> i64 {
             text(&self)
         }
     }
-    impl IntoTern<Text> for &[u8] {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Text> for &[u8] {
+        fn into_caudle(self) -> i64 {
             text(self)
         }
     }
-    impl IntoTern<Text> for char {
-        fn into_tern(self) -> i64 {
+    impl IntoCaudle<Text> for char {
+        fn into_caudle(self) -> i64 {
             text(self.to_string().as_bytes())
         }
     }
-    impl<M: Marker, T: IntoTern<M>> IntoTern<List<M>> for Vec<T> {
-        fn into_tern(self) -> i64 {
+    impl<M: Marker, T: IntoCaudle<M>> IntoCaudle<List<M>> for Vec<T> {
+        fn into_caudle(self) -> i64 {
             unsafe {
                 let l = tr_list_new(self.len() as i64);
                 if M::REF {
                     tr_refs(l, 1);
                 }
                 for x in self {
-                    tr_push_own(l, x.into_tern());
+                    tr_push_own(l, x.into_caudle());
                 }
                 l
             }
         }
     }
-    /// An `Err` stops the Tern program with the error as the fault message.
-    impl<M, T: IntoTern<M>, E: Display> IntoTern<M> for Result<T, E> {
-        fn into_tern(self) -> i64 {
+    /// An `Err` stops the Caudle program with the error as the fault message.
+    impl<M, T: IntoCaudle<M>, E: Display> IntoCaudle<M> for Result<T, E> {
+        fn into_caudle(self) -> i64 {
             match self {
-                Ok(v) => v.into_tern(),
+                Ok(v) => v.into_caudle(),
                 Err(e) => fault(&e.to_string()),
             }
         }
@@ -639,7 +639,7 @@ pub mod tern {
         }
     }
 
-    /// Runs a thunk, turning a panic into a Tern fault.
+    /// Runs a thunk, turning a panic into a Caudle fault.
     pub fn guard<F: FnOnce() -> i64>(f: F) -> i64 {
         static QUIET: std::sync::Once = std::sync::Once::new();
         QUIET.call_once(|| std::panic::set_hook(Box::new(|_| {})));

@@ -81,7 +81,7 @@ pub fn executable(src: &Path, out: &Path, extra: &[String]) -> R<()> {
     // `pow(x, 0.5)` must be the same `pow` the interpreter calls, not a
     // square root the compiler prefers; and generated code nests deeply.
     cmd.args(["-O2", "-w", "-fno-builtin-pow"]).args(deep()).arg("-o").arg(out).arg(src).args(extra).arg("-lm");
-    // The same stack `tern run` has, so a program that runs there does not
+    // The same stack `caudle run` has, so a program that runs there does not
     // overflow once built. (The most arm64 macOS allows.)
     if cfg!(target_os = "macos") {
         cmd.arg("-Wl,-stack_size,0x20000000");

@@ -4,7 +4,7 @@ The other tasks here are small programs written from nothing. This one asks
 what the design is for: a change that touches a large part of an existing
 codebase.
 
-`gen.py` writes the same pricing system as Tern definitions, as a Rust crate
+`gen.py` writes the same pricing system as Caudle definitions, as a Rust crate
 (one module per rule) and as a Python reference: 60 pricing rules over shared
 helpers, 375 definitions, about 2,000 lines. It also writes the system with
 the change already made, which is how the task is known to be fair, and
@@ -19,10 +19,10 @@ down, it alters about 160 of the 375 definitions.
     for i in OUT/tests/*.in; do python3 OUT/after/ref.py < $i > ${i%.in}.out; done
     python3 OUT/after/ref.py < OUT/sample.in > OUT/sample.out
     sh kit.sh OUT KITS                      # work directories for four runs
-    sh grade.sh OUT KITS/tern-1/tern --db KITS/tern-1/work.db run
+    sh grade.sh OUT KITS/caudle-1/caudle --db KITS/caudle-1/work.db run
 
 `gen_large.py` is the same system at ten times the size (600 rules in twelve
-families, 3,687 definitions), in scopes for Tern and nested modules for Rust,
+families, 3,687 definitions), in scopes for Caudle and nested modules for Rust,
 with some percentages worked out outside the shared helper. `TASK_LARGE.md`
 and `kit_large.sh` go with it; they are used the same way.
 

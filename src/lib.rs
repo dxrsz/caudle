@@ -1,4 +1,4 @@
-//! Tern: a definition database with an interpreter and a compiler.
+//! Caudle: a definition database with an interpreter and a compiler.
 //!
 //! The command-line tool is `main.rs`. This library exists so that the parts
 //! a browser needs (parser, checker, interpreter) can be compiled to

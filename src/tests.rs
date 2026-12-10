@@ -7,9 +7,9 @@
 //! passing without running it. A test that failed stopped part-way, so what
 //! it ran says too little: it is rerun when anything it could reach changes.
 //!
-//! This holds because a Tern program has no state that a definition does not
+//! This holds because a Caudle program has no state that a definition does not
 //! declare: no globals, no clock, no files. The exception is Rust reached
-//! through `rust fn`, which can read anything; `tern test --all` reruns
+//! through `rust fn`, which can read anything; `caudle test --all` reruns
 //! everything regardless.
 
 use crate::db::{hash, Db};
@@ -28,7 +28,7 @@ pub struct Rec {
 }
 
 /// The message of a result that is not one: the test ran out of time
-/// during a write, and waits for `tern test`.
+/// during a write, and waits for `caudle test`.
 pub const SLOW: &str = "did not finish within the time a write allows";
 
 /// How many past results are kept per test. Going back to code a test has

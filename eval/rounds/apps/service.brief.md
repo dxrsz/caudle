@@ -1,7 +1,7 @@
 # Brief: a small web service
 
 A URL shortener with statistics, served over HTTP, using the Rust crate
-`tiny_http` (or another small synchronous HTTP crate) through Tern's Rust
+`tiny_http` (or another small synchronous HTTP crate) through Caudle's Rust
 interop. The network may be used by `cargo` to fetch crates and by you to
 talk to your own server on 127.0.0.1, and for nothing else.
 
@@ -14,8 +14,8 @@ talk to your own server on 127.0.0.1, and for nothing else.
 - State survives a restart: append changes to a log file and replay it.
 - A way to stop the server cleanly.
 
-Let Rust own the accept loop and call a Tern function per request (see "Rust
-calling Tern" in SPEC.md). Keep routing, validation, state, JSON output and
-the log format in Tern. Test it end to end with `curl`, in every way of
+Let Rust own the accept loop and call a Caudle function per request (see "Rust
+calling Caudle" in SPEC.md). Keep routing, validation, state, JSON output and
+the log format in Caudle. Test it end to end with `curl`, in every way of
 running, including a restart, and build a release executable. Pick a port
 between 19100 and 19199.

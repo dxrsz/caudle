@@ -1,7 +1,7 @@
-# Can a model that has never seen Tern write it?
+# Can a model that has never seen Caudle write it?
 
 Six tasks. For each, a fresh Claude Opus 5.5 agent gets a folder holding only
-the `tern` binary, [SPEC.md](../SPEC.md) and the task's `TASK.md`. It has never
+the `caudle` binary, [SPEC.md](../SPEC.md) and the task's `TASK.md`. It has never
 seen the language, the tests or this repository. It hands back a database.
 `grade.sh` runs that database against hidden tests three ways: interpreted,
 compiled, and as a release executable.

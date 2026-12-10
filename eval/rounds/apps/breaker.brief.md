@@ -1,7 +1,7 @@
 # Brief: try to break it
 
 You are not building one application. Your job is to find wrong behaviour in
-Tern by attacking it, with small programs and command sequences, in a
+Caudle by attacking it, with small programs and command sequences, in a
 database at `./app.db` and as many scratch databases as you like.
 
 Things worth attacking, in rough order:

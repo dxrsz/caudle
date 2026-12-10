@@ -1,4 +1,4 @@
 developer	tickets	seconds	tokens	tool_calls	lines	new_work_pass	earlier_still_passing	speed_ticket_seconds
 python (reference)	55	3169	574130	252	9372	-	-	3.0
-tern	55	3194	598751	251	12466	55/55	1485/1485	2.0
+caudle	55	3194	598751	251	12466	55/55	1485/1485	2.0
 rust	55	3830	663630	293	12074	55/55	1485/1485	0.7

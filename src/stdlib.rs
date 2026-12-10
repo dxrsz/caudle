@@ -1,4 +1,4 @@
-//! The standard library: Tern definitions, in scope `std`, that every
+//! The standard library: Caudle definitions, in scope `std`, that every
 //! database has. They are ordinary definitions (shown, searched, compiled
 //! and tested like any others), written to the database before the first
 //! write to it, and again when a newer tool has a newer library.
@@ -11,12 +11,12 @@ use crate::db::Db;
 
 /// The library's source, a file per area.
 pub const SOURCES: &[(&str, &str)] = &[
-    ("core", include_str!("std/core.tn")),
-    ("fmt", include_str!("std/fmt.tn")),
-    ("date", include_str!("std/date.tn")),
-    ("random", include_str!("std/random.tn")),
-    ("json", include_str!("std/json.tn")),
-    ("csv", include_str!("std/csv.tn")),
+    ("core", include_str!("std/core.cdl")),
+    ("fmt", include_str!("std/fmt.cdl")),
+    ("date", include_str!("std/date.cdl")),
+    ("random", include_str!("std/random.cdl")),
+    ("json", include_str!("std/json.cdl")),
+    ("csv", include_str!("std/csv.cdl")),
 ];
 
 /// The scope the library lives in.
@@ -39,7 +39,7 @@ pub fn ensure(db: &mut Db) -> Result<(), String> {
     if std::fs::read_to_string(&marker).ok().as_deref() == Some(version.as_str()) {
         return Ok(());
     }
-    db.put(&source).map_err(|e| format!("the standard library did not load; this is a bug in tern, please report it:\n{e}"))?;
+    db.put(&source).map_err(|e| format!("the standard library did not load; this is a bug in caudle, please report it:\n{e}"))?;
     // Remarks made while checking it are for the library's authors.
     crate::check::NOTES.lock().unwrap().clear();
     std::fs::write(&marker, version).map_err(|e| format!("{}: {e}", marker.display()))

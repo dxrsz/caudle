@@ -1,6 +1,6 @@
 # Task: word statistics
 
-Write a Tern program that reads text from standard input and prints statistics
+Write a Caudle program that reads text from standard input and prints statistics
 about its words, exactly as described here.
 
 A **word** is a longest possible run of ASCII letters (`a`-`z`, `A`-`Z`). Every

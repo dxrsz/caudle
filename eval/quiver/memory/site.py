@@ -13,7 +13,7 @@ s=s.replace(decl,'''#include <dlfcn.h>
 static uintptr_t bp_site[BP_N], bp_lo; static size_t bp_sc[BP_N], bp_sb[BP_N];
 static void bp_sites(void){ for (size_t i=0;i<BP_N;i++) if (bp_site[i]) { Dl_info d; const char *n="?"; if (dladdr((void*)bp_site[i],&d) && d.dli_sname) n=d.dli_sname; fprintf(stderr,"SITE %s %zu %zu\\n",n,bp_sc[i],bp_sb[i]); } }
 '''+decl,1)
-s=s.replace('if (getenv("TERN_ALLOC_STATS")) atexit(bp_report);','atexit(bp_sites);',1)
+s=s.replace('if (getenv("CAUDLE_ALLOC_STATS")) atexit(bp_report);','atexit(bp_sites);',1)
 # bp_lo: address of first generated function, set at start of main
 import re
 m=re.search(r'\nint main\(([^)]*)\)\s*\{',s)

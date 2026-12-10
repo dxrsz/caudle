@@ -9,7 +9,7 @@
   well, but it is not stated whether functions that only *read* the struct
   (no literal) are rechecked silently. The `put` output answered it
   ("rechecked 4 dependent(s)"), which was reassuring.
-- Not a Tern problem, but TASK.md leaves `POSITION -` unspecified (does the
+- Not a Caudle problem, but TASK.md leaves `POSITION -` unspecified (does the
   anonymous owner accumulate a position?). I chose to track `-` like any other
   owner.
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generates the same pricing system three times over: as Tern definitions,
+"""Generates the same pricing system three times over: as Caudle definitions,
 as a Rust crate, and as a Python reference. Then generates it again with one
 wide change already made (the answer), and hidden tests from that.
 
 usage: gen.py OUT [RULES] [SEED]
 
-OUT/before/  what a model is given:  system.tn, rust/, ref.py
+OUT/before/  what a model is given:  system.cdl, rust/, ref.py
 OUT/after/   the change made by the generator, used to check the task is fair
 OUT/tests/   NN.in and NN.out, in the format after the change
 OUT/sample.in, OUT/sample.out   one case the model may see
@@ -76,18 +76,18 @@ def shared(after):
     return fns
 
 
-LANGS = ("tern", "rust", "py")
+LANGS = ("caudle", "rust", "py")
 
 
 def fn(lang, name, params, lets, result, ret="int"):
-    ty = {"tern": {"int": "int", "bool": "bool", "Order": "Order"}, "rust": {"int": "i64", "bool": "bool", "Order": "&Order"}}
+    ty = {"caudle": {"int": "int", "bool": "bool", "Order": "Order"}, "rust": {"int": "i64", "bool": "bool", "Order": "&Order"}}
     if lang == "py":
         result = result.replace("/", "//")
         lets = [l.replace("/", "//") for l in lets]
         body = "".join(f"    {l}\n" for l in lets) + f"    return {result}\n"
         return f"def {name}({', '.join(n for n, _ in params)}):\n{body}\n"
     ps = ", ".join(f"{n}: {ty[lang][t]}" for n, t in params)
-    if lang == "tern":
+    if lang == "caudle":
         body = "".join(f"  let {l}\n" for l in lets) + f"  return {result}\n"
         return f"fn {name}({ps}) -> {ty[lang][ret]} {{\n{body}}}\n\n"
     body = "".join(f"    let {l};\n" for l in lets) + f"    {result}\n"
@@ -96,7 +96,7 @@ def fn(lang, name, params, lets, result, ret="int"):
 
 # The helpers that need a branch are written out per language.
 HAND = {
-    "tern": '''struct Order { rule: int, qty: int, price: int, tier: int, code: int%(field_t)s }
+    "caudle": '''struct Order { rule: int, qty: int, price: int, tier: int, code: int%(field_t)s }
 
 fn clamp(x: int, lo: int, hi: int) -> int {
   if x < lo { return lo }
@@ -221,7 +221,7 @@ def rule_fns(lang, R, after):
             [f"base = {p}_base(o.qty, o.price)", f"net = clamp(base - {p}_discount(base, o.tier{dm}), 0, base)"],
             f"round_to(net + {p}_fee(net{fm}), {R['step']})")
     s += fn(lang, f"{p}_ok", [("o", "Order")], [], f"clamp(o.qty, 1, {R['maxq']}) == o.qty", ret="bool")
-    if lang == "tern":
+    if lang == "caudle":
         s += f'fn {p}_line(o: Order) -> text {{\n  return tag("{R["tagp"]}", o.code) + " " + money({p}_total(o))\n}}\n\n'
     elif lang == "rust":
         s += f'pub fn {p}_line(o: &Order) -> String {{\n    format!("{{}} {{}}", tag("{R["tagp"]}", o.code), money({p}_total(o)))\n}}\n\n'
@@ -231,7 +231,7 @@ def rule_fns(lang, R, after):
 
 
 def dispatch(lang, what, ret, default):
-    if lang == "tern":
+    if lang == "caudle":
         t = {"int": "int", "bool": "bool", "text": "text"}[ret]
         s = f"fn {what}_for(o: Order) -> {t} {{\n"
         for R in rules:
@@ -253,7 +253,7 @@ def dispatch(lang, what, ret, default):
 
 def main(lang, after):
     n = 6 if after else 5
-    if lang == "tern":
+    if lang == "caudle":
         extra = ", rounding: parse_int(f[5])" if after else ""
         return f'''fn read_order(f: list[text]) -> Order {{
   return Order {{ rule: parse_int(f[0]), qty: parse_int(f[1]), price: parse_int(f[2]), tier: parse_int(f[3]), code: parse_int(f[4]){extra} }}
@@ -343,8 +343,8 @@ def emit(dir, after):
     fill = BUMP if after else NONE
     dispatches = lambda lang: dispatch(lang, "total", "int", "0") + dispatch(lang, "ok", "bool", "false") + dispatch(lang, "line", "text", '""')
     helpers = lambda lang: HAND[lang] % fill + "".join(fn(lang, *f) for f in shared(after))
-    # Tern: one file of definitions, to be `put` into a database.
-    write(f"{dir}/system.tn", helpers("tern") + "".join(rule_fns("tern", R, after) for R in rules) + dispatches("tern") + main("tern", after))
+    # Caudle: one file of definitions, to be `put` into a database.
+    write(f"{dir}/system.cdl", helpers("caudle") + "".join(rule_fns("caudle", R, after) for R in rules) + dispatches("caudle") + main("caudle", after))
     # Python: one file.
     write(f"{dir}/ref.py", "import sys\n\n\n" + helpers("py") + "".join(rule_fns("py", R, after) for R in rules) + dispatches("py") + main("py", after))
     # Rust: a crate with one module per rule.

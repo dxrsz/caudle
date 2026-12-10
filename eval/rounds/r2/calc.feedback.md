@@ -1,9 +1,9 @@
-# Feedback on Tern (calculator task)
+# Feedback on Caudle (calculator task)
 
 Program: tokenizer + recursive-descent parser building an AST in parallel
 lists, then a separate evaluation pass (so syntax errors are found before any
 evaluation). ~190 lines, 17 definitions. Source I piped to `put` is kept in
-`prog.tern` in this folder.
+`prog.caudle` in this folder.
 
 ## Spec problems
 

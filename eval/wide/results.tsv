@@ -3,5 +3,5 @@ rust-1	none	12/12	71941	6	23.2	2 files (thread-local)
 rust-2	none	12/12	71884	4	20.5	2 files (thread-local)
 rust-3	explicit argument	12/12	83941	8	43.9	62 files
 rust-4	explicit argument	12/12	91576	5	32.4	62 files
-tern-1	none	12/12	93396	13	50.9	1 put, 0 rejected
-tern-2	none	12/12	93171	12	65.0	2 puts, 1 rejected
+caudle-1	none	12/12	93396	13	50.9	1 put, 0 rejected
+caudle-2	none	12/12	93171	12	65.0	2 puts, 1 rejected

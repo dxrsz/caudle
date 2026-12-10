@@ -1,4 +1,4 @@
-# Feedback on Tern (calculator task)
+# Feedback on Caudle (calculator task)
 
 The program (20 definitions, about 230 lines) was accepted by `put` on the first
 try and produced the TASK.md example output exactly. I then tested about 35 edge

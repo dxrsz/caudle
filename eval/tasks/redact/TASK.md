@@ -1,11 +1,11 @@
 # Task: redact text with regular expressions (uses Rust)
 
-Write a Tern program that reads lines from standard input and prints each one
+Write a Caudle program that reads lines from standard input and prints each one
 redacted, then a summary, exactly as described here.
 
-Tern has no regular expressions of its own. **Use the `regex` crate from
-crates.io through Tern's Rust interop** (see `tern help rust`). Keep the
-program's control flow, counting and output in Tern; use Rust only for the
+Caudle has no regular expressions of its own. **Use the `regex` crate from
+crates.io through Caudle's Rust interop** (see `caudle help rust`). Keep the
+program's control flow, counting and output in Caudle; use Rust only for the
 matching and replacing.
 
 ## Rules

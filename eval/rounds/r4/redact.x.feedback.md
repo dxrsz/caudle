@@ -1,4 +1,4 @@
-# Feedback: redact task (Tern + Rust `regex`)
+# Feedback: redact task (Caudle + Rust `regex`)
 
 Result: work.db passed the TASK.md example on the first run, and also handled empty input,
 a last line with no line break, CRLF input, non-UTF-8 bytes, `$` in the input,
@@ -42,7 +42,7 @@ Program: 3 `rust fn`s (compile, count_matches, replace_literal), 1 `rust type`, 
   with the source line and caret, numbered from the `rust fn` line as promised. It pointed at
   exactly the right place, with no generated-wrapper noise.
 - Runtime Rust errors (`Err` from `Regex::new("(")`) printed the full multi-line regex error
-  plus the Tern call site. Good.
+  plus the Caudle call site. Good.
 
 ## Mistakes
 - None in work.db: there were no rejected writes, and the first run was correct. The only rejected

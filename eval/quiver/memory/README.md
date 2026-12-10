@@ -1,14 +1,14 @@
 # What memory management costs Quiver
 
-A measurement, not a new implementation: the C that `tern build` generates
-for the finished Tern Quiver (`cache/release.c`) is patched to model other
+A measurement, not a new implementation: the C that `caudle build` generates
+for the finished Caudle Quiver (`cache/release.c`) is patched to model other
 ways of managing memory, and each variant runs the speed ticket
 (`speed.txt`: 20,000 nodes, 100,000 relationships). All print the same
 output. Best of five runs, one machine.
 
 | Variant | Time | What it models |
 |---|---|---|
-| Tern as built | 2.10 s | the collector as it is |
+| Caudle as built | 2.10 s | the collector as it is |
 | Collector never runs | 0.95-1.17 s | `malloc` for every block, nothing freed |
 | Bump allocation, nothing freed | 0.61 s | memory management at no cost (the ceiling) |
 | Owned containers | 0.91-0.99 s | structs, enums, tuples and results held inline; every list, map and text allocated and freed singly (18.0 million pairs) |
@@ -29,13 +29,13 @@ copies that value semantics would add where the program shares today, nor
 the copies it would remove (`copy_row` exists because rows are shared).
 Inline structs are modelled as free.
 
-- `patch.py`: writes `base.c`, `nogc.c`, `bump.c` from `tern.db/cache/release.c`.
+- `patch.py`: writes `base.c`, `nogc.c`, `bump.c` from `caudle.db/cache/release.c`.
 - `owned.py N`: the owned-containers variant, freeing N allocations later.
-- `site.py`, `top.py`: allocations by the Tern function that made them.
+- `site.py`, `top.py`: allocations by the Caudle function that made them.
 - `cnt.c`: counts the allocator calls of any program (macOS interposer).
 
-Build each with the flags `tern build` uses, linking the Rust glue library
-from `tern.db/cache/` (Quiver has two `rust fn`s).
+Build each with the flags `caudle build` uses, linking the Rust glue library
+from `caudle.db/cache/` (Quiver has two `rust fn`s).
 
 These numbers are from before release builds kept results and small enum
 values out of the heap; see `../../RESULTS.md` for the figures after.

@@ -10,7 +10,7 @@ components, topological order), error positions with a caret, and a speed
 ticket on 20,000 nodes and 100,000 relationships.
 
 One Claude Opus 5.5 agent per language, working alone, in Python, Rust and
-Tern. Python went first and is the reference; Rust and Tern were given each
+Caudle. Python went first and is the reference; Rust and Caudle were given each
 ticket with the reference's exact output for its example, and graded on
 hidden variants with the program as it stood at every ticket. All three were
 asked to keep an automated test suite.

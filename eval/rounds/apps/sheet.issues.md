@@ -1,16 +1,16 @@
-# ISSUES: spreadsheet engine in Tern
+# ISSUES: spreadsheet engine in Caudle
 
 ## Bugs
 
 ### 1. Release build segfaults on recursion that `run` handles, and loses printed output
 - **Severity:** crash. The output printed before the crash is lost too.
-- **Repro:** `repro/deep_recursion2.tern`, with the commands in `repro/README-deep.txt`:
+- **Repro:** `repro/deep_recursion2.caudle`, with the commands in `repro/README-deep.txt`:
   ```
-  ./tern --db repro/deep2.db put repro/deep_recursion2.tern
-  ./tern --db repro/deep2.db build -o repro/deep2
+  ./caudle --db repro/deep2.db put repro/deep_recursion2.caudle
+  ./caudle --db repro/deep2.db build -o repro/deep2
   echo 80000 | repro/deep2; echo $?                          # prints nothing, exit 139 (SIGSEGV)
-  echo 80000 | ./tern --db repro/deep2.db run --no-warm        # start / 0
-  echo 80000 | ./tern --db repro/deep2.db run --interp --no-warm  # start / 0
+  echo 80000 | ./caudle --db repro/deep2.db run --no-warm        # start / 0
+  echo 80000 | ./caudle --db repro/deep2.db run --interp --no-warm  # start / 0
   ```
   The program is a Tarjan-style recursion down a chain. Each frame does a
   `for` over a one-item list and two map updates. 60,000 levels work in the
@@ -22,18 +22,18 @@
   small, I expected a `fault:` message, with the earlier output written. The
   spec says "output printed before a fault is still written" and "Recursion
   thousands of calls deep is fine". The release limit is much lower than the
-  `run` limit, so code tested with `tern run` crashes once it is shipped.
+  `run` limit, so code tested with `caudle run` crashes once it is shipped.
 - **Seen in the app:** a `SET` that closed a cycle of 700,000 cells
   (`tests/work/chain2.txt`) crashed only the release build. So did a formula
   with 100,000 nested parentheses: release exit 139, while interpreted and
   compiled both print `1`. I worked around the first case by making the SCC
   pass iterative (`strong_from`). The parser is still recursive.
-- **Related:** the interpreter has its own limit. `repro/deep_recursion.tern`
+- **Related:** the interpreter has its own limit. `repro/deep_recursion.caudle`
   with input 800000 makes `run --interp` abort with Rust's
   `thread 'main' has overflowed its stack / fatal runtime error`, exit 134. It
-  gives no Tern fault and names no function. Compiled and release give
+  gives no Caudle fault and names no function. Compiled and release give
   `799999`. I am less sure this one is a bug, because some limit has to exist,
-  but the three modes disagree and none of them reports it as a Tern fault.
+  but the three modes disagree and none of them reports it as a Caudle fault.
 
 No other differences. Across about 1,350 random scripts of 120 to 400
 commands, the interpreted, compiled, release and `--mix 0`/`--mix 1` runs all
@@ -67,10 +67,10 @@ gave byte-identical output that also matched a Python reference.
 
 - **The source line in an interface-change error is in neither form `put`
   accepts.** When a struct change broke a stored `main`, the error said "line
-  numbers are those of `tern show`". The line it quoted was
-  `map_set(s.cells, ...)`. `tern show` prints `s.cells[...] = ...` and
+  numbers are those of `caudle show`". The line it quoted was
+  `map_set(s.cells, ...)`. `caudle show` prints `s.cells[...] = ...` and
   `--stored` prints `@map_set(...)`. This cost me a moment, not more.
-- **`rm` has no undo.** I ran `tern rm main` while trying out `rm`'s refusal.
+- **`rm` has no undo.** I ran `caudle rm main` while trying out `rm`'s refusal.
   Nothing uses `main`, so it was removed, and the database has no history. I
   restored it from a `show --all` snapshot. This is my mistake and the
   behaviour matches the spec, but an undo or a confirmation for `main` would
@@ -83,8 +83,8 @@ gave byte-identical output that also matched a Python reference.
 
 ## What you built
 
-There are 60 definitions, about 1,075 lines as printed by `tern show --all`.
-The source stages are in `src/s1_*.tern` to `src/s12_*.tern`, in the order
+There are 60 definitions, about 1,075 lines as printed by `caudle show --all`.
+The source stages are in `src/s1_*.caudle` to `src/s12_*.caudle`, in the order
 they were `put`. Along the way I changed `Cell` and `Sheet` fields twice,
 changed the signatures of `set_formula` and `recompute`, renamed with `mv`
 (`assign` became `set_formula`), removed definitions with `rm` (`expr_text`
@@ -116,7 +116,7 @@ iterative one.
   - An empty cell counts as 0 in formulas.
   - The aggregates skip empty cells.
   - `MIN` and `MAX` of nothing give 0.
-  - Whole numbers below 1e15 print without `.0`. Other numbers use Tern's
+  - Whole numbers below 1e15 print without `.0`. Other numbers use Caudle's
     `str`, so `inf` and `nan` can appear.
 - **Commands:**
   - `SET cell formula` prints nothing. An empty formula clears the cell.

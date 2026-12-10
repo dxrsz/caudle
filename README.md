@@ -1,10 +1,10 @@
-# Tern
+# Caudle
 
 A small language built for a model to write and a machine to rebuild quickly,
 rather than for a person to organise in files.
 
 - **No source files.** A program is a database of definitions. A model changes
-  it with `tern put`, addressed by definition name.
+  it with `caudle put`, addressed by definition name.
 - **The database always type-checks.** A write is checked first and applied
   only if every definition still checks. There is no broken intermediate state.
 - **A definition's interface is exactly its written signature.** Nothing is
@@ -20,18 +20,18 @@ rather than for a person to organise in files.
   no collector, and no value can refer to itself.
 - **A standard library in the language itself.** Functions for lists, maps
   and text (`map`, `filter`, `group_by`, `sorted_by`, ...) are ordinary
-  generic Tern definitions in the scope `std`, in every database, called by
+  generic Caudle definitions in the scope `std`, in every database, called by
   their plain names. A build compiles only what `main` reaches.
-- **Interpreted and compiled, mixed per definition.** After an edit, `tern run`
+- **Interpreted and compiled, mixed per definition.** After an edit, `caudle run`
   runs the edited definition in an interpreter and everything else as native
-  code. A background step then compiles the edit. `tern build` makes an
+  code. A background step then compiles the edit. `caudle build` makes an
   optimised executable.
 - **Rust and crates.io from inside the language.** A definition can be a
   `rust fn` whose body is Rust; `crate regex = "1"` adds a dependency. The
   glue is generated and `rustc` checks it when the definition is written.
 
-[SPEC.md](SPEC.md) is the full reference, written to be handed to a model. Rust interop and the browser build are kept out of it, in `tern help rust` and `tern help browser` ([docs/](docs/)), since most programs need neither.
-[eval/](eval/README.md) tests whether a model that has never seen Tern can
+[SPEC.md](SPEC.md) is the full reference, written to be handed to a model. Rust interop and the browser build are kept out of it, in `caudle help rust` and `caudle help browser` ([docs/](docs/)), since most programs need neither.
+[eval/](eval/README.md) tests whether a model that has never seen Caudle can
 write it from that file alone.
 
 ## Try it
@@ -40,25 +40,25 @@ Needs `cargo` and a C compiler (`cc`). Tested on macOS arm64 only.
 
 ```
 cargo build --release
-alias tern=$PWD/target/release/tern
+alias caudle=$PWD/target/release/caudle
 
-tern put examples/shop.tn      # load definitions; creates ./tern.db
-tern ls                        # signatures: what a model reads instead of files
-tern run --stats               # everything interpreted the first time
-tern run --stats               # everything compiled (the first run compiled it in the background)
+caudle put examples/shop.cdl      # load definitions; creates ./caudle.db
+caudle ls                        # signatures: what a model reads instead of files
+caudle run --stats               # everything interpreted the first time
+caudle run --stats               # everything compiled (the first run compiled it in the background)
 
 # edit one body: checked alone, runs at once, the rest stays native
-printf 'fn discount(cents: int) -> int {\n  return cents / 4\n}\n' | tern put
-tern run --stats
+printf 'fn discount(cents: int) -> int {\n  return cents / 4\n}\n' | caudle put
+caudle run --stats
 
-tern show money                # the definition, ready to edit and put back
-tern show --stored money       # the explicit form the database keeps
-tern view money                # the reading view
-tern mv line_cents line_price  # rename everywhere; nothing is recompiled
-tern build -o shop && ./shop
+caudle show money                # the definition, ready to edit and put back
+caudle show --stored money       # the explicit form the database keeps
+caudle view money                # the reading view
+caudle mv line_cents line_price  # rename everywhere; nothing is recompiled
+caudle build -o shop && ./shop
 
-tern --db rust.db put examples/rust.tn    # Rust functions and the regex crate
-tern --db rust.db run < /dev/null
+caudle --db rust.db put examples/rust.cdl    # Rust functions and the regex crate
+caudle --db rust.db run < /dev/null
 ```
 
 Tests: `tests/tracker.sh` is the end-to-end test of the web application
@@ -80,7 +80,7 @@ fn money(cents: int) -> text {
 }
 ```
 
-`tern show --stored money` (what is kept):
+`caudle show --stored money` (what is kept):
 
 ```
 fn money(cents: int) -> text {
@@ -93,7 +93,7 @@ fn money(cents: int) -> text {
 }
 ```
 
-`tern view money` (for people):
+`caudle view money` (for people):
 
 ```
 def money(cents: int) -> str:
@@ -104,7 +104,7 @@ def money(cents: int) -> str:
     return "$" + str(cents // 100) + "." + pad + str(c)
 ```
 
-`tern show money` prints the first form again, with the binding types kept.
+`caudle show money` prints the first form again, with the binding types kept.
 
 ## Scopes, index and find
 
@@ -118,18 +118,18 @@ are scopes.
   import lists. `::name` reaches the top level past a nearer definition.
 - That is settled when a definition is written and stored by id. Adding a
   nearer definition of the same name later does not change what stored code
-  means, and moving a scope (`tern mv old:: new::`) rewrites only the moved
+  means, and moving a scope (`caudle mv old:: new::`) rewrites only the moved
   definitions, however many others use them.
-- `tern index` prints the scopes as a tree with each definition's signature.
+- `caudle index` prints the scopes as a tree with each definition's signature.
   Past 300 definitions it prints an outline: a generated system of 3,687
-  definitions comes out as 114 lines, from which `tern index SCOPE` descends.
-- `tern find` searches by name, by text in a signature or body, by direct
+  definitions comes out as 114 lines, from which `caudle index SCOPE` descends.
+- `caudle find` searches by name, by text in a signature or body, by direct
   use, and by reach (`--reaches percent`: everything that uses `percent`
   through any chain of calls).
 - `show`, `rm` and `mv` take a scope where they take a name.
 
 ```
-$ tern index
+$ caudle index
 struct Order { qty: int, price: int }
 fn main()
 money::    (5 definitions)
@@ -147,7 +147,7 @@ There is no command to run before knowing where the tests stand, because
 every write ends by reporting it:
 
 ```
-$ tern put fix.tn
+$ caudle put fix.cdl
 ok  fn label(o: Order) -> text (replaced, interface unchanged)
 tests: 3 unaffected, 2 rerun in 0 ms: 2 pass
 ```
@@ -155,9 +155,9 @@ tests: 3 unaffected, 2 rerun in 0 ms: 2 pass
 - When a test passes, the definitions it actually called are recorded. A
   later write reruns it only if one of those has changed, or a type or
   context they use. A change to a function a test never ran cannot change
-  its result, so it is not run. This is sound because a Tern program has no
+  its result, so it is not run. This is sound because a Caudle program has no
   state that a definition does not declare; the exception is Rust reached
-  through `rust fn`, for which `tern test --all` exists.
+  through `rust fn`, for which `caudle test --all` exists.
 - A test that failed stopped part-way, so it is rerun when anything it could
   reach changes.
 - Results are keyed by a hash of what they depend on: undoing a change gives
@@ -170,40 +170,40 @@ rule, against the same tests as `#[test]` functions in the Rust version
 (whose build is unusually quick: the code is small functions with no
 dependencies):
 
-| After | Tern: the write and its report | Rust: `cargo test` |
+| After | Caudle: the write and its report | Rust: `cargo test` |
 |---|---|---|
 | changing one rule's function | 0.03 s (1 test rerun) | 0.63 s (600 run) |
 | changing `percent`, which most rules reach | 0.51 s (488 rerun) | 0.62 s |
 | putting that change back | 0.02 s (none rerun) | 0.62 s |
 | changing something no test runs | 0.02 s (none rerun) | 0.63 s |
 
-A local change is where the difference is: Tern answers in the time it takes
+A local change is where the difference is: Caudle answers in the time it takes
 to store the definition. When a change really does reach most tests, the two
 are level here, because starting a process per test costs about what this
 project's Rust build does.
 
 ## Wide changes: contexts, add-param, replace
 
-Tern has no global variables, which makes a function's signature its whole
+Caudle has no global variables, which makes a function's signature its whole
 interface and is what lets a write be checked against just the definitions
 that depend on it. The price is that a value needed deep in a program has to
 get there. In testing, every model given a free hand avoided threading one
-through hundreds of functions: in Rust with a thread-local, and once in Tern
+through hundreds of functions: in Rust with a thread-local, and once in Caudle
 by hiding a static inside a `rust fn`. Three things answer that.
 
 - **Contexts.** `context zone: text = "UTC"` declares a value that code reads
   like a variable without being passed it. `with zone = req.zone { ... }`
   sets it for everything the block does and calls, and every way out of the
   block puts the old value back. It is a definition like any other: readers
-  depend on it, so `tern find --reaches zone` lists them, and changing its
+  depend on it, so `caudle find --reaches zone` lists them, and changing its
   type rechecks them. It works the same interpreted, compiled and in a page.
-- **`tern add-param`.** When the value should be a parameter, say so:
-  `tern add-param 'zone: text' format_time --from Request.zone` adds the
+- **`caudle add-param`.** When the value should be a parameter, say so:
+  `caudle add-param 'zone: text' format_time --from Request.zone` adds the
   parameter and walks up every chain of callers, passing `req.zone` where a
   function is given a `Request` and adding the parameter where it is not. On
   the 3,687-definition test system one command changed 821 functions and
   1,703 calls in 0.2 s, as one checked write.
-- **`tern replace OLD NEW`.** The same text edit in every definition that
+- **`caudle replace OLD NEW`.** The same text edit in every definition that
   has it, shown before it is made and checked like any write.
 
 ## Rust interop
@@ -227,28 +227,28 @@ rust fn replace_all(re: Regex, s: text, with: text) -> text = regex::Regex::repl
 The approach follows [Crubit](https://github.com/google/crubit) in one
 respect: nobody writes FFI by hand, and the compiler is the judge of whether a
 binding is right. It differs in how much is automatic. Crubit reads a whole
-library's API and generates bindings for it. Tern generates the binding for
+library's API and generates bindings for it. Caudle generates the binding for
 each function you name, from the signature you give it:
 
-- For every `rust fn`, Tern writes an `extern "C"` wrapper that converts the
+- For every `rust fn`, Caudle writes an `extern "C"` wrapper that converts the
   arguments to Rust types, runs the body, and converts the result back.
   Conversion is by trait, so `rustc` rejects a body whose result cannot become
-  the declared Tern type.
-- `Err` and panics become Tern faults, with the Tern source line attached.
-- A `rust type` is a leaked `Box` that Tern holds as a pointer. Passing one
+  the declared Caudle type.
+- `Err` and panics become Caudle faults, with the Caudle source line attached.
+- A `rust type` is a leaked `Box` that Caudle holds as a pointer. Passing one
   value twice to the same call is refused at run time, because the body would
   get two `&mut` to it.
 - All Rust definitions and crates go into one generated Cargo project. It is
   built when a Rust definition is written, so a Rust compile error refuses the
-  write, and editing Tern code never rebuilds it.
-- The built library exports the same calling convention as compiled Tern
+  write, and editing Caudle code never rebuilds it.
+- The built library exports the same calling convention as compiled Caudle
   functions, so the interpreter, development code and release builds call it
   the same way. Release builds link it statically.
 
-Rust can call back into Tern. A `rust fn` may take a Tern function as a
+Rust can call back into Caudle. A `rust fn` may take a Caudle function as a
 parameter and gets a Rust closure for it, so Rust code that owns a loop can
-drive a Tern program. Tern values Rust has no type for (structs, enums, maps)
-cross as opaque `tern::Any` values that Rust can hold and hand back, which is
+drive a Caudle program. Caudle values Rust has no type for (structs, enums, maps)
+cross as opaque `caudle::Any` values that Rust can hold and hand back, which is
 how a callback gets its state.
 
 - A function value is its definition id. Calling one goes through the same
@@ -260,42 +260,42 @@ how a callback gets its state.
 - Callbacks from another thread are refused: the runtime is single-threaded.
 
 What it does not do: bind a crate's API without you naming the functions, give
-Rust a view inside Tern structs, or let a callback capture variables (there
+Rust a view inside Caudle structs, or let a callback capture variables (there
 are no closures; state is passed as an argument).
 
 ### A game
 
-[examples/breakout.tn](examples/breakout.tn) is Breakout in about 300 lines of
-Tern, drawn through the Rust crate `minifb`. Eight short `rust fn`s open a
+[examples/breakout.cdl](examples/breakout.cdl) is Breakout in about 300 lines of
+Caudle, drawn through the Rust crate `minifb`. Eight short `rust fn`s open a
 window, fill rectangles, show a frame and read keys; state, physics,
-collisions, scoring and drawing are Tern, using structs, an enum, floats and
+collisions, scoring and drawing are Caudle, using structs, an enum, floats and
 tuples.
 
 ![Breakout](examples/breakout.png)
 
 ```
-tern --db breakout.db put examples/breakout.tn
-tern --db breakout.db run                        # arrows or A/D, space, escape
-tern --db breakout.db build -o breakout && ./breakout
-TERN_AUTOPLAY=1 ./breakout                       # watch it play itself
+caudle --db breakout.db put examples/breakout.cdl
+caudle --db breakout.db run                        # arrows or A/D, space, escape
+caudle --db breakout.db build -o breakout && ./breakout
+CAUDLE_AUTOPLAY=1 ./breakout                       # watch it play itself
 ```
 
-Here Tern owns the game loop and calls Rust each frame. On macOS a window must
-be created on the first thread, so `tern run` runs the program there.
+Here Caudle owns the game loop and calls Rust each frame. On macOS a window must
+be created on the first thread, so `caudle run` runs the program there.
 
 ### A web application
 
-[examples/tracker.tn](examples/tracker.tn) is an issue tracker served over
+[examples/tracker.cdl](examples/tracker.cdl) is an issue tracker served over
 HTTP, about 480 lines, on the Rust crate `tiny_http`. Here Rust owns the
-control flow: `serve` runs the accept loop and calls the Tern function
+control flow: `serve` runs the accept loop and calls the Caudle function
 `handle` for each request, and `each_line` reads the log file and calls
 `replay` for each line. Routing, validation, state, the storage format, JSON
-and HTML are Tern, using enums with `match`, `result` with `?`, maps, tuples
+and HTML are Caudle, using enums with `match`, `result` with `?`, maps, tuples
 and `sort_by`.
 
 ```
-tern --db tracker.db put examples/tracker.tn
-tern --db tracker.db run &
+caudle --db tracker.db put examples/tracker.cdl
+caudle --db tracker.db run &
 curl -d 'title=First+issue&labels=bug' localhost:8087/issues
 curl 'localhost:8087/issues?status=all'
 curl -X POST localhost:8087/shutdown
@@ -305,7 +305,7 @@ curl -X POST localhost:8087/shutdown
 executable, sends each the same 29 requests with `curl`, restarts it to check
 the log replays, and requires identical responses.
 
-### The same Tern in the browser
+### The same Caudle in the browser
 
 [examples/tracker-web](examples/tracker-web) is a front-end for the tracker
 written with [Leptos](https://leptos.dev), a Rust framework that runs in the
@@ -313,7 +313,7 @@ browser as WebAssembly. The page does not reimplement the server's rules. It
 calls them: six functions from the tracker's database are compiled to
 WebAssembly and linked into the Leptos app.
 
-| Tern function | On the server | In the page |
+| Caudle function | On the server | In the page |
 |---|---|---|
 | `check_title`, `check_comment` | reject a bad request | show the same message as you type |
 | `normalize_labels` | decide what is stored | preview what will be stored |
@@ -324,12 +324,12 @@ WebAssembly and linked into the Leptos app.
 ![The tracker front-end](examples/tracker-web/screenshot.jpg)
 
 ```
-tern --db tracker.db put examples/tracker.tn
-examples/tracker-web/build.sh tracker.db     # tern build --wasm, then trunk
-tern --db tracker.db run                     # then open http://127.0.0.1:8087/app/
+caudle --db tracker.db put examples/tracker.cdl
+examples/tracker-web/build.sh tracker.db     # caudle build --wasm, then trunk
+caudle --db tracker.db run                     # then open http://127.0.0.1:8087/app/
 ```
 
-`tern build --wasm DIR NAME...` takes the named functions and everything they
+`caudle build --wasm DIR NAME...` takes the named functions and everything they
 use, and writes a WebAssembly object and a Rust file of typed bindings, so the
 Leptos code calls `shared::check_title(title.get())` and gets a
 `Result<String, String>`.
@@ -338,36 +338,36 @@ Leptos code calls `shared::check_title(title.get())` and gets a
   The browser has no C library, so a 200-line shim supplies the dozen
   functions the runtime needs; memory, output and float formatting come from
   Rust.
-- Each call into Tern runs in an arena that is emptied when the call returns,
+- Each call into Caudle runs in an arena that is emptied when the call returns,
   after the result has been copied into Rust values. So only data crosses
   (numbers, text, lists, tuples, results), and a page left open does not grow.
 - A function that reaches a `rust fn` is refused, with the reason: the
   server's Rust is not part of a browser build.
-- The UI itself is Rust. Leptos views are a Rust macro, and Tern does not
+- The UI itself is Rust. Leptos views are a Rust macro, and Caudle does not
   write them; it supplies the logic behind them.
 
 #### Changing the logic of an open page
 
-Built with `--hot`, the page carries Tern's parser, checker and interpreter
-and fetches the definitions as text. `tern put` rewrites that text, the page
+Built with `--hot`, the page carries Caudle's parser, checker and interpreter
+and fetches the definitions as text. `caudle put` rewrites that text, the page
 notices within a second, and loads the new definitions into itself. It is not
 rebuilt and does not reload, so what has been typed stays typed.
 
 ```
 examples/tracker-web/build.sh tracker.db --hot
-tern --db tracker.db run            # open http://127.0.0.1:8087/app/ and type a title
-tern --db tracker.db show check_title > t.tn   # edit a rule in t.tn, then:
-tern --db tracker.db put t.tn       # the open page now applies the new rule
+caudle --db tracker.db run            # open http://127.0.0.1:8087/app/ and type a title
+caudle --db tracker.db show check_title > t.cdl   # edit a rule in t.cdl, then:
+caudle --db tracker.db put t.cdl       # the open page now applies the new rule
 ```
 
 ![After a put, with the typed text still in place](examples/tracker-web/hot-reload.jpg)
 
-- `tern bundle -o FILE NAME...` registers a file that holds the definitions
+- `caudle bundle -o FILE NAME...` registers a file that holds the definitions
   of the named functions and everything they use. Every `put`, `rm` and `mv`
   rewrites it.
-- `tern build --wasm` writes both flavours with the same Rust interface, so
+- `caudle build --wasm` writes both flavours with the same Rust interface, so
   the Leptos code is identical and a Cargo feature picks one. Interpreted,
-  only the runtime is compiled; the page links the `tern` library.
+  only the runtime is compiled; the page links the `caudle` library.
 - The bindings record the signatures they were generated for. If a function
   the page calls is missing or has changed shape, the new definitions are
   refused, the old ones keep running, and the page says to rebuild.
@@ -377,7 +377,7 @@ tern --db tracker.db put t.tn       # the open page now applies the new rule
 - The interpreter adds about 320 KB to the page, and the tracker's server
   keeps its own definitions until it is restarted: only the page is live.
 
-`tests/wasm.sh` runs a set of Tern functions as WebAssembly under Node both
+`tests/wasm.sh` runs a set of Caudle functions as WebAssembly under Node both
 ways, compiled and interpreted, requires them to agree, then swaps
 definitions in the running interpreted module and checks a reshaped function
 is refused. `tests/web.sh` builds the front-end both ways and checks the
@@ -399,18 +399,18 @@ A generated database of 2,001 functions and one struct (20,005 lines as text):
 | Rename a function | 17 ms, nothing recompiled |
 | Optimised executable (`build`) | 2.3 s |
 
-A compute benchmark (`examples/bench.tn`: sieve to 5,000,000, longest Collatz
+A compute benchmark (`examples/bench.cdl`: sieve to 5,000,000, longest Collatz
 chain under 1,000,000, 10 queens), best of 3:
 
 | | Time |
 |---|---|
-| Tern, interpreted | 3.81 s |
-| Tern, development compiled | 0.35 s |
-| Tern, `build` | 0.12 s |
+| Caudle, interpreted | 3.81 s |
+| Caudle, development compiled | 0.35 s |
+| Caudle, `build` | 0.12 s |
 | The same program hand-written in C, `-O2` | 0.11 s |
 | The same program in Python 3 (measured on an earlier build) | 6.13 s |
 
-Rust: the first `put` of `examples/rust.tn` took about 3 s with the `regex`
+Rust: the first `put` of `examples/rust.cdl` took about 3 s with the `regex`
 crate already downloaded; a `put` of Rust functions with no crates took 0.3 s.
 
 ## Can a model write it unseen?
@@ -425,7 +425,7 @@ no missing feature be named by two agents, was not met.
 See [eval/RESULTS.md](eval/RESULTS.md).
 
 Against other languages the picture is less kind. On the same six tasks in
-Python and Rust, all three languages passed everything, and Tern cost about
+Python and Rust, all three languages passed everything, and Caudle cost about
 13,000 more tokens per task than Rust (well over half of it SPEC.md) for no gain. On a
 change touching 160 of 375 definitions in a generated codebase, Rust agents
 finished in two thirds of the time with half the tool calls, and when not
@@ -433,33 +433,33 @@ told otherwise they avoided the wide change altogether with a thread-local.
 The database gave the model nothing a file tree does not, because the only
 structural command it offers is a rename.
 
-Scopes, `tern index` and `tern find` were added after that, and the change
+Scopes, `caudle index` and `caudle find` were added after that, and the change
 repeated on a system ten times larger (3,687 definitions). The agents used
 them and found everything, but Rust with `grep` was still cheaper: about
 78,500 tokens and 52 seconds against 96,700 and 66. Ten times the code cost
 both languages about the same as the small system.
 
 Two more rounds followed, each adding what the last one pointed at:
-`tern add-param` (used unprompted by every agent; saved time, not tokens) and
+`caudle add-param` (used unprompted by every agent; saved time, not tokens) and
 contexts (both agents chose one, changed nine definitions, and took 50
 seconds against Rust's 36 with a thread-local and 52 passing the argument).
-That leaves Tern level with Rust on this task apart from reading the
+That leaves Caudle level with Rust on this task apart from reading the
 reference, about 16,000 tokens and 14 seconds, which is the cost of a
 language the model was not trained on. Nothing measured shows the database
 beating files on a single change.
 
 Over a whole job it did better. One agent per language built the same
 product, [Depot](eval/depot/README.md), through 72 ordered feature tickets,
-ending near 12,000 lines. Tern took 66 minutes, Rust 94 and Python 61, with
-Tern and Rust equally correct on hidden tests, and the gap between them
+ending near 12,000 lines. Caudle took 66 minutes, Rust 94 and Python 61, with
+Caudle and Rust equally correct on hidden tests, and the gap between them
 widened as the program grew: 19% over the first quarter of the tickets, 44%
 over the last.
 
 A second product, [Quiver](eval/quiver/README.md), a graph database with a
 Cypher-like query language built over 55 tickets, gave the same direction on
-harder ground: Tern 53 minutes, Rust 64, Python 53, with Tern and Rust both
+harder ground: Caudle 53 minutes, Rust 64, Python 53, with Caudle and Rust both
 perfect on the hidden tests. Rust's finished program is three times faster
-than Tern's. One run per language on each product. All of it is in
+than Caudle's. One run per language on each product. All of it is in
 [eval/RESULTS.md](eval/RESULTS.md).
 
 ## How it works
@@ -498,8 +498,8 @@ than Tern's. One run per language on each product. All of it is in
 ## Storage
 
 ```
-tern.db/
-  defs/<id>.tn   one definition per file: the source of truth, plain text for git
+caudle.db/
+  defs/<id>.cdl   one definition per file: the source of truth, plain text for git
   index          id, hash, dependencies and signature per definition (derived)
   lock           OS file lock: shared while reading, exclusive while writing
   journal        present only while a write is being applied
@@ -518,21 +518,21 @@ tern.db/
   not by name, and a first line lists those ids. Names are put back when a
   definition is shown. A rename therefore rewrites one file, the renamed
   definition's, however many others use it; the cost is that `defs/` is
-  harder to read directly and in a git diff than `tern show`.
+  harder to read directly and in a git diff than `caudle show`.
 - A write is refused unless the text about to be stored reads back as the
   same definition: parsed, checked and printed again, it must come out
   identical. A printer bug then stops one write instead of leaving a
   database that cannot be opened.
 - Commit `defs/` to git. `index` and `cache/` can be ignored; after `defs/`
-  changes underneath the tool (a checkout or merge), run `tern reindex` and
-  `tern check`.
+  changes underneath the tool (a checkout or merge), run `caudle reindex` and
+  `caudle check`.
 
 ## Memory
 
 Every block counts the references to it and is freed when the last one goes.
 There is no collector, and nothing pauses.
 
-- Tern values are untagged 64-bit words, so the runtime cannot tell a
+- Caudle values are untagged 64-bit words, so the runtime cannot tell a
   reference from a number. Each block records which of its words are
   references instead, set from the types by whatever made it: a mask for a
   struct, tuple or enum value, and a flag for a list's items and a map's
@@ -544,10 +544,10 @@ There is no collector, and nothing pauses.
   to pass it on costs nothing; only keeping a value does.
 - The text of a literal is never counted or freed.
 - A `rust fn` is lent its arguments for the length of the call. A
-  `tern::Any` takes a reference that is never given back, because Rust may
+  `caudle::Any` takes a reference that is never given back, because Rust may
   store it anywhere.
-- `TERN_RC_STATS=1` reports at exit how many blocks were made and how many
-  were never freed. `TERN_RC_CHECK=1` never reuses a freed block and stops
+- `CAUDLE_RC_STATS=1` reports at exit how many blocks were made and how many
+  were never freed. `CAUDLE_RC_CHECK=1` never reuses a freed block and stops
   the program if one is touched again; the tests run every mode under it.
 - Counting frees everything, because values are their own (see SPEC.md,
   "Values, and changing them"): a value cannot come to hold itself, so there
@@ -595,8 +595,8 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
   Taking a large list out of a struct into a `var`, changing it and putting
   it back therefore copies the list; changing it by its path
   (`push(book.pages, p)`) does not.
-- `rust type` values are never freed, nor is any Tern value handed to Rust as
-  `tern::Any`.
+- `rust type` values are never freed, nor is any Caudle value handed to Rust as
+  `caudle::Any`.
 - There are no closures and no concurrency. Functions take type parameters
   (`fn last[T](xs: list[T]) -> T`); structs and enums do not.
 - Tests are interpreted and each runs in its own process: quick to start,
@@ -605,7 +605,7 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
 - Floats and big integers are stored as calls into the runtime. In release
   builds the C compiler inlines them; in development builds each operation is
   a call.
-- In the browser, Tern cannot call Rust or keep values between calls, and a
+- In the browser, Caudle cannot call Rust or keep values between calls, and a
   fault stops the page's WebAssembly call with no recovery.
 - Functions are values, but only named ones: there are no closures. A
   function held in a struct field or list must be put in a variable to call it. It is not yet a systems language; it shows the tooling shape

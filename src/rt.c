@@ -1,4 +1,4 @@
-/* The Tern runtime.
+/* The Caudle runtime.
  *
  * This one file is the only implementation of every operation that could
  * behave differently between the interpreter and compiled code: division,
@@ -97,8 +97,8 @@ __attribute__((constructor)) static void tr_watch_stack(void) {
  * value takes a reference of its own (tr_retain). Whoever owns a reference
  * gives it up with tr_drop.
  *
- * TERN_RC_CHECK=1 never reuses a freed block and stops the program if one is
- * touched again. TERN_RC_STATS=1 reports at exit how many blocks were made
+ * CAUDLE_RC_CHECK=1 never reuses a freed block and stops the program if one is
+ * touched again. CAUDLE_RC_STATS=1 reports at exit how many blocks were made
  * and how many were never freed.
  */
 enum { TR_RAW = 0, TR_REC = 1, TR_LIST = 2, TR_MAP = 3, TR_DEAD = 0xff };
@@ -129,8 +129,8 @@ static void tr_mem_report(void) {
 static void tr_mem_init(void) {
   tr_mem_ready = 1;
 #ifndef __wasm__
-  if (getenv("TERN_RC_CHECK")) tr_check = 1;
-  if (getenv("TERN_RC_STATS")) atexit(tr_mem_report);
+  if (getenv("CAUDLE_RC_CHECK")) tr_check = 1;
+  if (getenv("CAUDLE_RC_STATS")) atexit(tr_mem_report);
 #endif
 }
 
@@ -1232,7 +1232,7 @@ API int64_t tr_is_digit(int64_t c) { return c >= '0' && c <= '9'; }
 API int64_t tr_is_alpha(int64_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 API int64_t tr_is_space(int64_t c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 
-/* Stable merge sort with a Tern function deciding order: before(a, b) is
+/* Stable merge sort with a Caudle function deciding order: before(a, b) is
  * non-zero when a must come before b. */
 typedef int64_t (*tr_before_fn)(int64_t, int64_t);
 
@@ -1905,8 +1905,8 @@ API int64_t tr_big_to_int(int64_t aw) {
 }
 
 /* ---- calling a function by its definition id ----
- * A function value is the id. This is how Tern calls one held in a variable
- * and how Rust calls back into Tern. In development the id goes through the
+ * A function value is the id. This is how Caudle calls one held in a variable
+ * and how Rust calls back into Caudle. In development the id goes through the
  * slot table (or back into the interpreter); a release build has a table of
  * all its functions. */
 /* ---- more for text, lists and maps ---- */

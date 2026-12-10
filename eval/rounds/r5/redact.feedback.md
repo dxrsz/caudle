@@ -1,4 +1,4 @@
-# Feedback: redact task (Tern + Rust interop)
+# Feedback: redact task (Caudle + Rust interop)
 
 Result: the program (`work.db`, 5 definitions, ~30 lines) was accepted on the first
 `put` and produced the expected output for the TASK.md example and my edge cases
@@ -38,7 +38,7 @@ smoothly.
 
 - None really needed for this task. Counting matches I did in Rust inside the same
   call as the replace (`find_iter(..).count()`), returning a `(text, int)` tuple
-  (1 line). In pure Tern there would be no way to do regexes at all (would be a
+  (1 line). In pure Caudle there would be no way to do regexes at all (would be a
   ~60-line hand-written matcher for these two patterns).
 
 ## Tool problems
@@ -51,7 +51,7 @@ smoothly.
   with rustc's caret diagram, pointing at the exact line of my body, and
   `nothing was changed`. It names the definition, which is what matters; but the
   line is relative to the `rust fn`, not the submitted file (file line 9).
-- `tern show replace_count` in a db that lacks it says `no definition named
+- `caudle show replace_count` in a db that lacks it says `no definition named
   ...`: clear.
 
 ## Mistakes
@@ -59,13 +59,13 @@ smoothly.
 - None in work.db: no rejected writes, no wrong results. In a scratch db I made
   one deliberate Rust type error to test the reporting (see above); the error
   pointed to the right place.
-- I double-checked that the Tern string `"\\."` becomes the regex `\.` (it does:
+- I double-checked that the Caudle string `"\\."` becomes the regex `\.` (it does:
   `x@y.z` is correctly not an email).
 
 ## What worked well
 
 - Rust interop is very low-friction: `crate`, `rust type`, `rust fn` with a body,
-  tuples returned to Tern destructure with `let (a, n) = ...`, and `Result` errors
+  tuples returned to Caudle destructure with `let (a, n) = ...`, and `Result` errors
   become faults automatically.
 - The `_bytes` convention neatly solves non-UTF-8 input; bytes `\xff\xfe`
   passed through unchanged.

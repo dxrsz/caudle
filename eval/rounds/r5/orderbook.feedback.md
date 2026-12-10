@@ -1,4 +1,4 @@
-# Feedback: order book in Tern
+# Feedback: order book in Caudle
 
 The program (9 definitions, about 150 lines) was accepted on the first `put` and gave the
 expected output on the TASK.md example on the first `run`. I checked it against a small
@@ -42,7 +42,7 @@ outputs were identical.
 
 - None encountered. `put` printed one clear line per definition plus a summary, and
   `run` was instant.
-- One small surprise: `tern help` lists `run --mix 0|1` with a cryptic description
+- One small surprise: `caudle help` lists `run --mix 0|1` with a cryptic description
   ("interprets every other function, for testing").
 
 ## Mistakes

@@ -1,6 +1,6 @@
 # Task: a calculator with variables
 
-Write a Tern program that reads statements from standard input, one per line,
+Write a Caudle program that reads statements from standard input, one per line,
 and prints results exactly as described here.
 
 ## Statements

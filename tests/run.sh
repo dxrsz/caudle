@@ -5,7 +5,7 @@
 set -u
 cd "$(dirname "$0")/.."
 cargo build --release --quiet || exit 1
-T="$PWD/target/release/tern"
+T="$PWD/target/release/caudle"
 W=$(mktemp -d)
 fail=0
 
@@ -40,7 +40,7 @@ check() {
 }
 
 load() {
-  "$T" --db "$W/$1.db" put "tests/$1.tn" > /dev/null || { echo "FAIL put $1"; exit 1; }
+  "$T" --db "$W/$1.db" put "tests/$1.cdl" > /dev/null || { echo "FAIL put $1"; exit 1; }
   "$T" --db "$W/$1.db" warm > /dev/null || exit 1
   "$T" --db "$W/$1.db" build -o "$W/$1.db/prog" > /dev/null || exit 1
 }
@@ -53,16 +53,16 @@ load features
 { cat tests/features.out; echo "exit 0"; } > "$W/want"
 check features /dev/null "$W/want" "features (maps, sorting, text, lists)"
 
-# Memory. With TERN_RC_CHECK a freed block is never reused and touching one
-# stops the program, so a value dropped too early shows; TERN_RC_STATS says
+# Memory. With CAUDLE_RC_CHECK a freed block is never reused and touching one
+# stops the program, so a value dropped too early shows; CAUDLE_RC_STATS says
 # how many blocks were never freed.
 load gc
 echo 4 > "$W/gc.in"
 { cat tests/gc.out; echo "exit 0"; } > "$W/want"
-export TERN_RC_CHECK=1
+export CAUDLE_RC_CHECK=1
 check gc "$W/gc.in" "$W/want" "nothing is used after it is freed, in any mode"
-unset TERN_RC_CHECK
-left=$(echo 4 | TERN_RC_STATS=1 "$W/gc.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
+unset CAUDLE_RC_CHECK
+left=$(echo 4 | CAUDLE_RC_STATS=1 "$W/gc.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
 [ "$left" = 0 ] && echo "ok   every block is freed by the end" || { echo "FAIL blocks were never freed (${left:-?})"; fail=1; }
 peak=$(echo 5000 | /usr/bin/time -l "$W/gc.db/prog" 2>&1 > /dev/null | awk '/maximum resident set size/ { print int($1 / 1048576) }')
 [ -z "$peak" ] && peak=$(echo 5000 | /usr/bin/time -v "$W/gc.db/prog" 2>&1 > /dev/null | awk '/Maximum resident set size/ { print int($NF / 1024) }')
@@ -73,50 +73,50 @@ peak=$(echo 5000 | /usr/bin/time -l "$W/gc.db/prog" 2>&1 > /dev/null | awk '/max
 load unboxed
 { cat tests/unboxed.out; echo "exit 0"; } > "$W/want"
 check unboxed /dev/null "$W/want" "results and enum values, moved every way"
-export TERN_RC_CHECK=1
+export CAUDLE_RC_CHECK=1
 check unboxed /dev/null "$W/want" "and with no freed block ever reused"
-unset TERN_RC_CHECK
+unset CAUDLE_RC_CHECK
 
 # Every value is its own, and changes are made through `var` and `mut`.
 load values
 { cat tests/values.out; echo "exit 0"; } > "$W/want"
-export TERN_RC_CHECK=1
+export CAUDLE_RC_CHECK=1
 check values /dev/null "$W/want" "values are their own, and mut parameters change the caller's"
-unset TERN_RC_CHECK
-left=$(TERN_RC_STATS=1 "$W/values.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
+unset CAUDLE_RC_CHECK
+left=$(CAUDLE_RC_STATS=1 "$W/values.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
 [ "$left" = 0 ]; reg0=$?; [ $reg0 = 0 ] && echo "ok   and every block of it is freed" || { echo "FAIL blocks were never freed (${left:-?})"; fail=1; }
 
 # Equality on values, contexts that code changes, `match` as a value,
 # functions with type parameters, and sixteen parameters.
 load more
 { cat tests/more.out; echo "exit 0"; } > "$W/want"
-export TERN_RC_CHECK=1
+export CAUDLE_RC_CHECK=1
 check more /dev/null "$W/want" "equality, changeable contexts, match values, type parameters"
-unset TERN_RC_CHECK
-left=$(TERN_RC_STATS=1 "$W/more.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
+unset CAUDLE_RC_CHECK
+left=$(CAUDLE_RC_STATS=1 "$W/more.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
 [ "$left" = 0 ] && echo "ok   and every block of that is freed" || { echo "FAIL blocks were never freed (${left:-?})"; fail=1; }
 
 # The standard library and the built-ins that came with it.
-export TERN_STD_TMP="$W"
+export CAUDLE_STD_TMP="$W"
 load std
 { cat tests/std.out; echo "exit 0"; } > "$W/want"
-export TERN_RC_CHECK=1
+export CAUDLE_RC_CHECK=1
 check std /dev/null "$W/want" "the standard library's list, map, text, maths and file functions"
-unset TERN_RC_CHECK
-left=$(TERN_RC_STATS=1 "$W/std.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
+unset CAUDLE_RC_CHECK
+left=$(CAUDLE_RC_STATS=1 "$W/std.db/prog" 2>&1 > /dev/null | sed -n 's/.*made, \([0-9]*\) never freed.*/\1/p')
 [ "$left" = 0 ] && echo "ok   and every block of that is freed" || { echo "FAIL blocks were never freed (${left:-?})"; fail=1; }
 "$T" --db "$W/std.db" show --all | grep -q '^fn std::' && { echo "FAIL show --all lists the standard library"; fail=1; }
 "$T" --db "$W/std.db" index | grep -q '^std::    (.* the standard library' && "$T" --db "$W/std.db" show std::filter | grep -q 'fn std::filter\[T\]' && echo "ok   the library is one line of the index and is shown by name" || { echo "FAIL library listing"; fail=1; }
 
 load order
 { cat tests/order.out; echo "exit 0"; } > "$W/want"
-export TERN_RC_CHECK=1
+export CAUDLE_RC_CHECK=1
 check order /dev/null "$W/want" "an argument keeps its value when a later one changes its variable"
-unset TERN_RC_CHECK
+unset CAUDLE_RC_CHECK
 
 # The library's modules, each with the tests its author wrote for it.
 for m in fmt date random json csv; do
-  out=$("$T" --db "$W/lib_$m.db" put "tests/std/$m.tn" 2>&1)
+  out=$("$T" --db "$W/lib_$m.db" put "tests/std/$m.cdl" 2>&1)
   echo "$out" | grep -q '^tests: .* pass$' && ! echo "$out" | grep -q 'FAIL\|^error' && echo "ok   std::$m passes its tests" || { echo "FAIL std::$m"; echo "$out" | grep 'FAIL\|^error' | head -3; fail=1; }
 done
 
@@ -161,15 +161,15 @@ done
 
 # A fault names the function and shows the source line, interpreted or compiled.
 echo 7 > "$W/in"
-want='  at pick, line 2 of `tern show pick`: return xs[i]'
+want='  at pick, line 2 of `caudle show pick`: return xs[i]'
 for flags in "--interp --no-warm" "--no-warm"; do
   "$T" --db "$W/faults.db" run $flags < "$W/in" 2>&1 | grep -qxF "$want" || { echo "FAIL fault location [$flags]"; fail=1; }
 done
 echo "ok   faults report the function and source line"
 
 # One write reports every independent error in a definition, not just the first.
-printf 'fn bad(n: int) -> int {\n  let a = n + "x"\n  let b = a + 1\n  nope(n)\n  let c: text = 5\n  return c\n}\n' > "$W/bad.tn"
-n=$("$T" --db "$W/faults.db" put "$W/bad.tn" 2>&1 | grep -c '^error in fn')
+printf 'fn bad(n: int) -> int {\n  let a = n + "x"\n  let b = a + 1\n  nope(n)\n  let c: text = 5\n  return c\n}\n' > "$W/bad.cdl"
+n=$("$T" --db "$W/faults.db" put "$W/bad.cdl" 2>&1 | grep -c '^error in fn')
 [ "$n" = 3 ] && echo "ok   a write reports all errors in a definition" || { echo "FAIL expected 3 errors, got $n"; fail=1; }
 
 load orderbook
@@ -179,9 +179,9 @@ for in in tests/orderbook/*.in; do
 done
 
 # The stored form must be accepted back unchanged, and the write rules must hold.
-"$T" --db "$W/semantics.db" show --all > "$W/all.tn"
-"$T" --db "$W/round.db" put "$W/all.tn" > /dev/null
-"$T" --db "$W/round.db" show --all | cmp -s - "$W/all.tn" && echo "ok   stored form round-trips" || { echo "FAIL round-trip"; fail=1; }
+"$T" --db "$W/semantics.db" show --all > "$W/all.cdl"
+"$T" --db "$W/round.db" put "$W/all.cdl" > /dev/null
+"$T" --db "$W/round.db" show --all | cmp -s - "$W/all.cdl" && echo "ok   stored form round-trips" || { echo "FAIL round-trip"; fail=1; }
 "$T" --db "$W/round.db" run --interp --no-warm | cmp -s - tests/semantics.out && echo "ok   round-tripped program runs the same" || { echo "FAIL round-trip run"; fail=1; }
 before=$(cat "$W"/round.db/defs/* | cksum)
 printf 'fn three(a: int, b: int) -> int {\n  return a + b\n}\n' | "$T" --db "$W/round.db" put > /dev/null 2>&1 && { echo "FAIL breaking write was accepted"; fail=1; }
@@ -202,7 +202,7 @@ printf 'fn main() {\n  print(len([1, 2]) + @len([1, 2]) + find(5))\n}\n' | "$T" 
 b=$("$T" --db "$D" run --interp --no-warm)
 [ "$a" = 4 ] && [ "$b" = 107 ] && echo "ok   definitions can share names with built-ins" || { echo "FAIL shadowing: $a $b"; fail=1; }
 
-# ---- Regressions: bugs found by building applications in Tern ----
+# ---- Regressions: bugs found by building applications in Caudle ----
 D="$W/reg.db"; t() { "$T" --db "$D" "$@"; }
 reg() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; fail=1; fi; }
 
@@ -244,7 +244,7 @@ t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 LD="$W/lend.db"; lt() { "$T" --db "$LD" "$@"; }
 printf 'context mut ls: list[list[int]] = []\ncontext fl: float = -2.5\nfn g(mut v: list[int]) {\n  ls = []\n  push(v, 1)\n}\nfn add(mut v: list[int], n: int) {\n  push(v, n)\n}\nfn main() {\n  print(fl)\n  with ls = [[2]] {\n    add(ls[0], 7)\n    print(len(ls[0]))\n    g(ls[0])\n  }\n}\n' | lt put > /dev/null
 lt build -o "$W/lendp" > /dev/null 2>&1
-a=$(lt run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' ' '); b=$(TERN_RC_CHECK=1 "$W/lendp" 2>&1 | tr '\n' ' ')
+a=$(lt run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/lendp" 2>&1 | tr '\n' ' ')
 [ "$a" = "$b" ] && echo "$a" | grep -q '^-2.5 2 fault: a context was used by its name while a call was changing it'; reg $? "a context lent to a mut parameter cannot be used by name meanwhile; a negative float default"
 
 # A context whose default is an empty map or list is read, with no `with`, in every mode.
@@ -270,14 +270,14 @@ a=$(t run --interp --no-warm 2>&1 | grep -c 'while xs\[i\] > 0'); b=$(t run --no
 
 # A definition file changed outside the tool is noticed: no stale compiled code.
 printf 'fn answer() -> int {\n  return 41\n}\nfn main() {\n  print(answer())\n}\n' | t put > /dev/null; t warm > /dev/null
-f=$(grep -l 'return 41' "$D"/defs/*.tn); sleep 1; sed -i.bak 's/return 41/return 42/' "$f"; rm -f "$f.bak"
+f=$(grep -l 'return 41' "$D"/defs/*.cdl); sleep 1; sed -i.bak 's/return 41/return 42/' "$f"; rm -f "$f.bak"
 [ "$(t run --no-warm)" = 42 ] && [ "$(t run --interp --no-warm)" = 42 ]; reg $? "an edit made outside the tool is not hidden by old compiled code"
 
 # Scopes as the tool sees them.
 SD="$W/scopes.db"; st() { "$T" --db "$SD" "$@"; }
 st index | grep -q '^  sort::    (3 definitions)$' && st index geo::sort | grep -q '^  fn biggest(mut shapes: list\[Shape\]) -> Shape$'; reg $? "index shows scopes as a tree, names as written from inside"
 [ "$(st find --reaches area | wc -l | tr -d ' ')" = 5 ] && st find --reaches geo::area | grep -q 'fn main()' && st find --in geo --text 'area(' | grep -q 'return ::area(w, h)'; reg $? "find by what is reached and by text"
-st show geo:: > "$W/geo.tn" && [ "$(grep -c '^fn \|^enum ' "$W/geo.tn")" = 6 ] && st put "$W/geo.tn" | grep -q '6 definition(s) submitted are the same as stored'; reg $? "a scope shown and put back is unchanged"
+st show geo:: > "$W/geo.cdl" && [ "$(grep -c '^fn \|^enum ' "$W/geo.cdl")" = 6 ] && st put "$W/geo.cdl" | grep -q '6 definition(s) submitted are the same as stored'; reg $? "a scope shown and put back is unchanged"
 cp -R "$SD/defs" "$W/defs.before"
 st mv geo::sort:: ranking:: > /dev/null && [ "$(diff -r "$W/defs.before" "$SD/defs" | grep -c '^diff')" = 3 ] && [ "$(st run --interp --no-warm | head -1)" = "lens 4 of 3" ] && st show ranking::biggest | grep -q 'area + len(s)'; reg $? "moving a scope rewrites only the moved definitions"
 st show ranking::before | grep -q 'geo::area(a) > geo::area(b)'; reg $? "after the move, names are written as the new scope needs"
@@ -290,7 +290,7 @@ printf 'scope Geo\nfn f() -> int {\n  return 1\n}\n' | st put 2>&1 | grep -q 'st
 # Changes stated as commands: a new parameter threaded through callers, and
 # the same text edit in many definitions.
 TD="$W/thread.db"; tt() { "$T" --db "$TD" "$@"; }
-tt put tests/thread.tn > /dev/null
+tt put tests/thread.cdl > /dev/null
 tt add-param 'mode: int' percent --from Order.rounding 2>&1 | grep -q 'uses `before` as a value' && tt show percent | grep -q '^fn percent(total: int, p: int) -> int'; reg $? "add-param is refused, whole, when a function gaining it is used as a value"
 tt rm before > /dev/null 2>&1; printf 'fn main() {\n  print(rules::total(Order { qty: 3, price: 250, rounding: 1 }))\n  print(report(99))\n}\n' | tt put > /dev/null && tt rm before > /dev/null
 tt add-param 'mode: int' percent --from Order.rounding 2>&1 | grep -q 'give --default EXPR'; reg $? "add-param says when main has nothing to pass"
@@ -312,7 +312,7 @@ ct find --reaches rounding | grep -q 'fn pricing::fee'; reg $? "find --reaches a
 
 # Tests are definitions; a write reruns only those it could affect.
 XD="$W/tests.db"; xt() { "$T" --db "$XD" "$@"; }
-cat > "$W/tests.tn" <<'XEOF'
+cat > "$W/tests.cdl" <<'XEOF'
 struct Order { qty: int, price: int }
 context rounding: int = 0
 fn percent(total: int, p: int) -> int {
@@ -345,15 +345,15 @@ test off_the_end {
 }
 test wrong { expect label(Order { qty: 200, price: 1 }) == "bulk" }
 XEOF
-xt put "$W/tests.tn" > "$W/o"; grep -q 'tests: 0 unaffected, 5 rerun in .* ms: 3 pass, 2 FAIL' "$W/o" && grep -q 'FAIL off_the_end: list index 5 is out of range' "$W/o" && grep -q 'left:  "bulk 200"' "$W/o"; reg $? "a write runs new tests and reports failures with both sides of the comparison"
+xt put "$W/tests.cdl" > "$W/o"; grep -q 'tests: 0 unaffected, 5 rerun in .* ms: 3 pass, 2 FAIL' "$W/o" && grep -q 'FAIL off_the_end: list index 5 is out of range' "$W/o" && grep -q 'left:  "bulk 200"' "$W/o"; reg $? "a write runs new tests and reports failures with both sides of the comparison"
 printf 'fn total(o: Order) -> int {\n  return o.qty * o.price + 0\n}\n' | xt put | grep -q 'tests: 4 unaffected.*, 1 rerun in .* ms: 1 pass'; reg $? "a change reruns only the test that ran the changed function"
 printf 'fn label(o: Order) -> text {\n  if o.qty > 100 { return "bulk" }\n  return "x" + str(o.qty)\n}\n' | xt put > "$W/o"; grep -q 'tests: 3 unaffected.*, 2 rerun in .* ms: 2 pass' "$W/o" && grep -q 'still failing off_the_end' "$W/o"; reg $? "a fix turns a failing test green and names what still fails"
 printf 'fn main() {\n  print(fee(200))\n}\n' | xt put | grep -q 'tests: 5 unaffected'; reg $? "a change nothing tests reruns nothing"
 printf 'context rounding: int = 1\n' | xt put | grep -q '2 rerun in .* ms: 0 pass, 2 FAIL'; reg $? "changing a context reruns the tests that read it"
 printf 'context rounding: int = 0\n' | xt put > /dev/null; xt mv percent pct | grep -q 'tests: 5 unaffected'; reg $? "a rename reruns nothing"
-xt show total > "$W/total.tn"; printf 'fn total(o: Order) -> int {\n  return o.qty * o.price * 1\n}\n' | xt put | grep -q '1 rerun' && xt put "$W/total.tn" | grep -q 'tests: 5 unaffected'; reg $? "putting a change back finds the earlier results and runs nothing"
-xt test > "$W/o" 2>&1; [ $? = 1 ] && grep -q 'tests are failing' "$W/o"; reg $? "tern test exits non-zero while a test fails"
-xt test --all 2>&1 | grep -q '0 unaffected, 5 rerun'; reg $? "tern test --all reruns everything"
+xt show total > "$W/total.cdl"; printf 'fn total(o: Order) -> int {\n  return o.qty * o.price * 1\n}\n' | xt put | grep -q '1 rerun' && xt put "$W/total.cdl" | grep -q 'tests: 5 unaffected'; reg $? "putting a change back finds the earlier results and runs nothing"
+xt test > "$W/o" 2>&1; [ $? = 1 ] && grep -q 'tests are failing' "$W/o"; reg $? "caudle test exits non-zero while a test fails"
+xt test --all 2>&1 | grep -q '0 unaffected, 5 rerun'; reg $? "caudle test --all reruns everything"
 printf 'fn f() -> int {\n  expect 1 == 1\n  return 1\n}\n' | xt put 2>&1 | grep -q 'belongs in a test'; reg $? "expect outside a test is refused"
 [ "$(xt run --no-warm)" = 11 ] && xt build -o "$W/tprog" > /dev/null && [ "$("$W/tprog")" = 11 ]; reg $? "tests are no part of the program that runs or is built"
 xt show --all | xt put | grep -q 'submitted are the same as stored'; reg $? "tests read back from their shown form"
@@ -361,10 +361,10 @@ xt show --all | xt put | grep -q 'submitted are the same as stored'; reg $? "tes
 # Runs and background compiles overlapping writes: a program is either the
 # old one or the new one, never a mixture, and compiled code is never stale.
 RD="$W/overlap.db"; rr() { "$T" --db "$RD" "$@"; }
-printf 'fn part(a: int) -> int {\n  return a + 1\n}\nfn main() {\n  print(part(1))\n}\n' > "$W/v1.tn"
-printf 'fn part(a: int, b: int) -> int {\n  return a + b + 10\n}\nfn main() {\n  print(part(1, 2))\n}\n' > "$W/v2.tn"
-rr put "$W/v1.tn" > /dev/null
-( i=0; while [ $i -lt 30 ]; do rr put "$W/v2.tn" > /dev/null 2>&1; rr put "$W/v1.tn" > /dev/null 2>&1; i=$((i + 1)); done ) &
+printf 'fn part(a: int) -> int {\n  return a + 1\n}\nfn main() {\n  print(part(1))\n}\n' > "$W/v1.cdl"
+printf 'fn part(a: int, b: int) -> int {\n  return a + b + 10\n}\nfn main() {\n  print(part(1, 2))\n}\n' > "$W/v2.cdl"
+rr put "$W/v1.cdl" > /dev/null
+( i=0; while [ $i -lt 30 ]; do rr put "$W/v2.cdl" > /dev/null 2>&1; rr put "$W/v1.cdl" > /dev/null 2>&1; i=$((i + 1)); done ) &
 writer=$!
 bad=0; i=0
 while [ $i -lt 60 ]; do
@@ -409,11 +409,11 @@ hb test --help | grep -q 'every test: pass, FAIL or pending'; reg $? "a command 
 
 # From the second round.
 VD="$W/round2.db"; r2() { "$T" --db "$VD" "$@"; }
-printf 'fn f(xs: list[int]) -> int {\n  if len(xs) == 0 { return 0 }\n  return xs[5]\n}\n\ntest t {\n  expect f([1]) == 1\n}\n' | r2 put | grep -q 'line 5 of `tern show f`: return xs\[5\]'; reg $? "a test that faults during a write is reported at the right line"
+printf 'fn f(xs: list[int]) -> int {\n  if len(xs) == 0 { return 0 }\n  return xs[5]\n}\n\ntest t {\n  expect f([1]) == 1\n}\n' | r2 put | grep -q 'line 5 of `caudle show f`: return xs\[5\]'; reg $? "a test that faults during a write is reported at the right line"
 printf 'context a: int = 0\ncontext b: int = 0\nfn g() -> int {\n  with a = 3, b = bit_xor(6, 3) {\n    return a * 10 + b + shift_left(1, 4) + bit_and(12, 10) + shift_right(-8, 1) + bit_or(1, 2)\n  }\n}\nfn main() {\n  print(g())\n  print(a + b)\n}\n' | r2 put > /dev/null
 [ "$(r2 run --interp --no-warm | tr '\n' ' ')" = "58 0 " ] && r2 warm > /dev/null && [ "$(r2 run --no-warm | head -1)" = 58 ] && r2 show g | r2 put | grep -q 'same as stored'; reg $? "several contexts in one with; bit operations"
 printf 'test many {\n  expect q(1) == 1\n  expect q(2) == 1\n  expect q(3) == 1\n  expect q(4) == 1\n  expect q(5) == 1\n  expect q(6) == 1\n  expect q(7) == 1\n  expect q(8) == 1\n}\n' | r2 put > "$W/o" 2>&1; grep -q 'and 2 more error(s)' "$W/o" && grep -q 'put a stub of the function in the same write' "$W/o"; reg $? "errors left out are counted, and a test written first is told how"
-printf 'fn one() -> int {\n  return 1\n}\n' > "$W/fa.tn"; printf 'fn two() -> int {\n  return nope\n}\n' > "$W/fb.tn"; r2 put "$W/fa.tn" "$W/fb.tn" 2>&1 | grep -q 'fb.tn line 2: unknown variable'; reg $? "with several files an error names the file and its line"
+printf 'fn one() -> int {\n  return 1\n}\n' > "$W/fa.cdl"; printf 'fn two() -> int {\n  return nope\n}\n' > "$W/fb.cdl"; r2 put "$W/fa.cdl" "$W/fb.cdl" 2>&1 | grep -q 'fb.cdl line 2: unknown variable'; reg $? "with several files an error names the file and its line"
 
 # Found by a tester trying to break the structural commands and tests.
 AD="$W/adv"; mkdir "$AD"; av() { db=$1; shift; "$T" --db "$AD/$db.db" "$@"; }
@@ -466,7 +466,7 @@ printf 'fn cfg::size(m: map[text, int]) -> int {\n  return get(m, "a", 0)\n}\n' 
 ux add-field Doc 'pages: int' 2>&1 | grep -q 'give --default EXPR' && ux add-field Doc 'pages: int' --default 1 | grep -q '1 place(s) that make one' && ux show main | grep -q 'pages: 1' && [ "$(ux run --interp --no-warm)" = 8 ]; reg $? "add-field updates the struct and every place one is made"
 
 # Recursion that is too deep is a fault, with earlier output kept, and a
-# release build has the same room as `tern run`.
+# release build has the same room as `caudle run`.
 printf 'fn deep(n: int) -> int {\n  if n == 0 { return 0 }\n  let below = deep(n - 1)\n  return below + 1\n}\nfn main() {\n  print("before")\n  print(deep(parse_int(input()[0])))\n}\n' | t put > /dev/null
 echo 50000000 | t run --interp --no-warm > "$W/o" 2>&1; grep -q '^before$' "$W/o" && grep -q 'fault: recursion is too deep' "$W/o"; reg $? "interpreted recursion that is too deep faults and keeps its output"
 t warm > /dev/null; echo 50000000 | t run --no-warm > "$W/o" 2>&1; grep -q '^before$' "$W/o" && grep -q 'fault: recursion is too deep' "$W/o"; reg $? "compiled recursion that is too deep faults and keeps its output"
@@ -475,9 +475,9 @@ t run --mix 2 > "$W/o" 2>&1; grep -q 'does not take' "$W/o"; reg $? "an unknown 
 
 # Definitions refer to each other by id, so a rename changes one file: the one
 # holding the name. Its users' files stay byte for byte the same.
-D="$W/ids.db"; t put tests/orderbook.tn > /dev/null
-order=$(grep -l '^struct Order' "$D"/defs/*.tn); before=$(cat $(ls "$D"/defs/*.tn | grep -v "$order") | cksum)
-t mv Order RestingOrder > "$W/o"; after=$(cat $(ls "$D"/defs/*.tn | grep -v "$order") | cksum)
+D="$W/ids.db"; t put tests/orderbook.cdl > /dev/null
+order=$(grep -l '^struct Order' "$D"/defs/*.cdl); before=$(cat $(ls "$D"/defs/*.cdl | grep -v "$order") | cksum)
+t mv Order RestingOrder > "$W/o"; after=$(cat $(ls "$D"/defs/*.cdl | grep -v "$order") | cksum)
 [ "$before" = "$after" ] && grep -q 'one file was rewritten' "$W/o" && t show place | grep -q 'RestingOrder' && t check > /dev/null
 reg $? "a rename rewrites only the renamed definition"
 rm "$D/index"; t check > /dev/null 2>&1 && t run --interp --no-warm < tests/orderbook/t3_small.in | cmp -s - tests/orderbook/t3_small.out
@@ -489,18 +489,18 @@ echo "ok   every test program reads back from its shown form"
 # Crash safety. A write killed before its journal is in place changes nothing;
 # one killed after that point is finished by the next command, whatever it is.
 D="$W/crash.db"
-"$T" --db "$D" put tests/semantics.tn > /dev/null
+"$T" --db "$D" put tests/semantics.cdl > /dev/null
 before=$(cat "$D"/defs/* "$D/index" | cksum)
-"$T" --db "$D" show --all | sed 's/a \* 100 + b \* 10 + c/a * 1000 + b * 10 + c/; s/push(log, v)/push(log, v + 0)/' > "$W/edit.tn"
-TERN_CRASH=before_journal "$T" --db "$D" put "$W/edit.tn" > /dev/null 2>&1
+"$T" --db "$D" show --all | sed 's/a \* 100 + b \* 10 + c/a * 1000 + b * 10 + c/; s/push(log, v)/push(log, v + 0)/' > "$W/edit.cdl"
+CAUDLE_CRASH=before_journal "$T" --db "$D" put "$W/edit.cdl" > /dev/null 2>&1
 [ "$before" = "$(cat "$D"/defs/* "$D/index" | cksum)" ] && "$T" --db "$D" check > /dev/null \
   && echo "ok   crash before the journal changes nothing" || { echo "FAIL crash before journal"; fail=1; }
-"$T" --db "$W/whole.db" put tests/semantics.tn > /dev/null
-"$T" --db "$W/whole.db" put "$W/edit.tn" > /dev/null
+"$T" --db "$W/whole.db" put tests/semantics.cdl > /dev/null
+"$T" --db "$W/whole.db" put "$W/edit.cdl" > /dev/null
 want=$(cat "$W"/whole.db/defs/* "$W/whole.db/index" | cksum)
 for point in after_journal mid_apply; do
-  rm -rf "$D"; "$T" --db "$D" put tests/semantics.tn > /dev/null
-  TERN_CRASH=$point "$T" --db "$D" put "$W/edit.tn" > /dev/null 2>&1
+  rm -rf "$D"; "$T" --db "$D" put tests/semantics.cdl > /dev/null
+  CAUDLE_CRASH=$point "$T" --db "$D" put "$W/edit.cdl" > /dev/null 2>&1
   [ -f "$D/journal" ] || { echo "FAIL no journal left after crash at $point"; fail=1; }
   "$T" --db "$D" ls > /dev/null
   [ ! -f "$D/journal" ] && [ "$want" = "$(cat "$D"/defs/* "$D/index" | cksum)" ] && "$T" --db "$D" check > /dev/null \
@@ -510,7 +510,7 @@ done
 rm "$D/index"; "$T" --db "$D" ls > /dev/null
 [ "$want" = "$(cat "$D"/defs/* "$D/index" | cksum)" ] && echo "ok   index is rebuilt from defs/" || { echo "FAIL index rebuild"; fail=1; }
 # Twenty writers at once: every write lands and the database still checks.
-D="$W/race.db"; "$T" --db "$D" put tests/semantics.tn > /dev/null
+D="$W/race.db"; "$T" --db "$D" put tests/semantics.cdl > /dev/null
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   printf 'fn extra%s(n: int) -> int {\n  return three(n, %s, n)\n}\n' $i $i | "$T" --db "$D" put > /dev/null &
 done

@@ -1,6 +1,6 @@
 # FEEDBACK
 
-Program: arbitrary-precision ADD/SUB/MUL/CMP/FACT/POW/DIGITS, written in pure Tern (no Rust crates), 14 definitions,
+Program: arbitrary-precision ADD/SUB/MUL/CMP/FACT/POW/DIGITS, written in pure Caudle (no Rust crates), 14 definitions,
 base-10000 little-endian limbs in `list[int]`. The first `put` was accepted, the example matched on the first run, and
 5 random 400-line tests checked against Python bignums (including leading zeros, extra spaces, blank lines, wrong field
 counts, 301-digit fields, tabs, `+`/`-` signs, n with up to 300 leading zeros, POW with 21-digit `a`, CRLF input, a missing final newline)
@@ -19,14 +19,14 @@ all matched. Worst case (100 x FACT 400 + POW 20-digit^200 + MUL 300x300 digits)
 ## Missing features
 - Text padding / repeating a text (`"0" * n` or `pad_left(s, w, c)`): wrote a 3-line loop that builds the zero padding in `to_dec`.
 - No arbitrary-precision integer type in the library. I wrote about 120 lines for it (norm, from_dec, to_dec, cmp, add, sub, mul,
-  power). A Rust crate (num-bigint) could have done it, but I stayed in Tern to exercise the language.
+  power). A Rust crate (num-bigint) could have done it, but I stayed in Caudle to exercise the language.
 - No `if` expression / ternary: comparison-to-text mapping (LT/EQ/GT) and `cmp` took more early-return blocks than needed (~15 lines).
 - `parse_int` faults rather than reporting failure, so to check "n <= 400" on a field of up to 300 digits I strip leading zeros
   and check length by hand before parsing (~8 lines). A `try_parse_int` returning a sentinel, or a `parse_int` that reports overflow, would help.
 
 ## Tool problems
 - None hit. Every `put` succeeded and the `ok ... (added)` lines with signatures are a nice confirmation.
-- Minor surprise: `tern run` gave no timing or exit hints, but exit code 0 / 2 is documented.
+- Minor surprise: `caudle run` gave no timing or exit hints, but exit code 0 / 2 is documented.
 
 ## Mistakes
 - None rejected, and no wrong results. The only design risk I spotted myself was printing at the end (see above), which is not a correctness issue for valid runs.

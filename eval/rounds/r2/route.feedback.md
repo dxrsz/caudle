@@ -1,4 +1,4 @@
-# Feedback on Tern (route task)
+# Feedback on Caudle (route task)
 
 The program went in with one `put` and gave the right output on the TASK.md example the first time. I then checked it against a Python Dijkstra I wrote myself. The two matched on the example, a hand-written edge-case file and six random grids up to 50x50, each with about 300 messy queries (leading zeros, 5-digit numbers, extra spaces, rows and columns outside the grid). On a 50x50 grid with 3000 queries it runs in about 10 ms.
 
@@ -32,7 +32,7 @@ None of these were painful. They are small, and the language makes them easy to 
 ## Mistakes
 
 - **None rejected and no wrong results.** The first `put` was accepted, and every comparison with the reference matched.
-- **One leftover definition.** I declared an unused `struct Query` while planning and removed it with `tern rm`. That was my own untidiness, not a problem with the tool.
+- **One leftover definition.** I declared an unused `struct Query` while planning and removed it with `caudle rm`. That was my own untidiness, not a problem with the tool.
 
 ## What worked well
 

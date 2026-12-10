@@ -6,7 +6,7 @@
 //!
 //! On disk:
 //!
-//! * `defs/<id>.tn`  the stored text of one definition, after an `@deps` line;
+//! * `defs/<id>.cdl`  the stored text of one definition, after an `@deps` line;
 //!   this folder is the source of truth and is plain text for git
 //! * `index`         one line per definition (id, hash, dependencies,
 //!   signature), so a command reads bodies only when it needs them; it can
@@ -87,15 +87,15 @@ pub fn compile_lock(dir: &Path, wait: bool) -> R<Option<File>> {
     Ok(Some(f))
 }
 
-/// Test hook: `TERN_CRASH=<point>` kills the process at that point of a write.
+/// Test hook: `CAUDLE_CRASH=<point>` kills the process at that point of a write.
 fn crash_point(name: &str) {
-    if std::env::var("TERN_CRASH").as_deref() == Ok(name) {
+    if std::env::var("CAUDLE_CRASH").as_deref() == Ok(name) {
         std::process::exit(9);
     }
 }
 
 pub fn def_path(dir: &Path, id: usize) -> PathBuf {
-    dir.join("defs").join(format!("{id}.tn"))
+    dir.join("defs").join(format!("{id}.cdl"))
 }
 
 /// Applies a journal: `put <id> <bytes>` + content, `del <id>`, `index <bytes>`
@@ -193,7 +193,7 @@ impl Db {
     /// Reads every definition afresh from what is stored the next time it is
     /// needed. After a write, what is in memory is the text as submitted,
     /// whose line numbers are the submission's; a fault is reported against
-    /// the stored form, as `tern show` prints it.
+    /// the stored form, as `caudle show` prints it.
     pub fn forget(&mut self) {
         for d in self.defs.values_mut() {
             d.loaded = false;
@@ -255,7 +255,7 @@ impl Db {
             };
             let (item, deps) = self.read_def(id)?;
             if let Some(other) = self.names.insert(item.name.clone(), id) {
-                return Err(format!("`{}` is stored twice (defs/{other}.tn and defs/{id}.tn)", item.name));
+                return Err(format!("`{}` is stored twice (defs/{other}.cdl and defs/{id}.cdl)", item.name));
             }
             self.defs.insert(id, Def { id, item, deps, own: String::new(), loaded: true, resolved: false });
         }
@@ -499,7 +499,7 @@ impl Db {
         let mut errors = Vec::new();
         for id in &todo {
             let d = self.defs.get_mut(id).unwrap();
-            // For a stored definition, how `tern show` prints it, taken before
+            // For a stored definition, how `caudle show` prints it, taken before
             // checking: a check that fails can leave it half rewritten.
             let shown = if rechecked.contains(id) { crate::print::short().item(&relative(&all, &d.item)) } else { String::new() };
             match check_item(&mut d.item, &env) {
@@ -509,7 +509,7 @@ impl Db {
                 }
                 Err(e) => {
                     let why = if rechecked.contains(id) {
-                        " (stored; it uses an interface this write changes, so resubmit it in the same write; line numbers are those of `tern show`)"
+                        " (stored; it uses an interface this write changes, so resubmit it in the same write; line numbers are those of `caudle show`)"
                     } else {
                         ""
                     };
@@ -531,7 +531,7 @@ impl Db {
         // What is about to be stored must read back as exactly itself. If it
         // does not, the checker has accepted something the printer and parser
         // do not agree on, and storing it would leave a database that cannot
-        // be opened. That is a bug in tern, so refuse here, where it costs
+        // be opened. That is a bug in caudle, so refuse here, where it costs
         // nothing, and say so.
         for id in &todo {
             let d = &self.defs[id];
@@ -542,7 +542,7 @@ impl Db {
             });
             if again.as_deref() != Some(text.as_str()) {
                 return Err(format!(
-                    "{} `{}` was accepted but its stored form does not read back; this is a bug in tern, please report it with the definition\n  stored form:\n{}\nnothing was changed",
+                    "{} `{}` was accepted but its stored form does not read back; this is a bug in caudle, please report it with the definition\n  stored form:\n{}\nnothing was changed",
                     d.item.kind_word(),
                     d.item.name,
                     text.lines().map(|l| format!("    {l}\n")).collect::<String>()

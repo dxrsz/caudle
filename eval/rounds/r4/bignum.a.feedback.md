@@ -9,7 +9,7 @@ Result: the program went into work.db on the first `put` with no errors. It matc
 - In `for i in 2..n + 1`, the note that the whole expression is the bound was useful and correct.
 
 ## Missing features
-- No big integers. I wrote base-10000 limb arithmetic (parse, print, compare, add, sub, mul, trim): about 110 lines. The spec suggests a Rust crate (num-bigint) instead. I chose pure Tern so I would not depend on a crate download or build, and the task is small enough for it.
+- No big integers. I wrote base-10000 limb arithmetic (parse, print, compare, add, sub, mul, trim): about 110 lines. The spec suggests a Rust crate (num-bigint) instead. I chose pure Caudle so I would not depend on a crate download or build, and the task is small enough for it.
 - No `Option` or result type for "error or value". I used an empty text `""` as the error sentinel from `run_line` (0 extra lines, but slightly hacky). A built-in `Result`-like enum would be cleaner. I could have declared one myself, which would take about 5 lines.
 - No `?:` ternary, but the `if` expression covered it.
 

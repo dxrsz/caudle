@@ -1,5 +1,5 @@
 [package]
-name = "tern_wasm_test"
+name = "caudle_wasm_test"
 version = "0.0.0"
 edition = "2021"
 
@@ -7,10 +7,10 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [features]
-# Interpret the Tern functions (and allow replacing them) instead of linking them compiled.
-hot = ["dep:tern"]
+# Interpret the Caudle functions (and allow replacing them) instead of linking them compiled.
+hot = ["dep:caudle"]
 
 [dependencies]
-tern = { path = "../..", optional = true }
+caudle = { path = "../..", optional = true }
 
 [workspace]

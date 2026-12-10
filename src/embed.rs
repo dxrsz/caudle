@@ -1,11 +1,11 @@
 //! The interpreter embedded in a WebAssembly page.
 //!
 //! A page built this way carries the parser, checker and interpreter, and is
-//! given its Tern definitions as text at run time (`load`). Loading again
+//! given its Caudle definitions as text at run time (`load`). Loading again
 //! replaces them, so a change to the definitions reaches a page that is
 //! already open, without rebuilding or reloading it.
 //!
-//! The runtime (`rt.c`) is linked in as `tern_rt.o`, which `tern build --wasm`
+//! The runtime (`rt.c`) is linked in as `caudle_rt.o`, which `caudle build --wasm`
 //! writes. The functions below named `tr_host_*` are what the runtime's C
 //! library shim asks of its host.
 //!
@@ -49,7 +49,7 @@ thread_local! {
     static FAULT: RefCell<fn(&str)> = const { RefCell::new(|_| {}) };
 }
 
-/// What to do with a Tern fault, given its message, instead of a Rust panic.
+/// What to do with a Caudle fault, given its message, instead of a Rust panic.
 /// The function should not return: in a page, throw a JavaScript exception
 /// (with wasm-bindgen, `|m| wasm_bindgen::throw_str(m)`), which leaves Rust in
 /// a better state than a panic does. If it does return, the fault panics.
@@ -57,12 +57,12 @@ pub fn set_fault(f: fn(&str)) {
     FAULT.with(|p| *p.borrow_mut() = f);
 }
 
-/// Where Tern's `print` goes, one line at a time. Nowhere by default.
+/// Where Caudle's `print` goes, one line at a time. Nowhere by default.
 pub fn set_print(f: fn(&str)) {
     PRINT.with(|p| *p.borrow_mut() = f);
 }
 
-/// Replaces the running definitions with those in `bundle` (the text `tern
+/// Replaces the running definitions with those in `bundle` (the text `caudle
 /// bundle` writes). `expect` lists the functions the page calls with the
 /// signatures its bindings were generated for. If one is missing or has
 /// changed shape, nothing is replaced and the reason is returned: the page's
@@ -153,13 +153,13 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
 /// Calls a loaded function with its arguments as runtime words.
 pub fn call(name: &str, args: &[i64]) -> i64 {
     let Some(program) = PROGRAM.with(|p| p.get()) else {
-        panic!("Tern function `{name}` was called before any definitions were loaded");
+        panic!("Caudle function `{name}` was called before any definitions were loaded");
     };
     // A call that faulted never counted its way back up.
     program.machine.depth.set(0);
     match program.names.get(name) {
         Some(id) => program.machine.call(*id, args),
-        None => panic!("no Tern function `{name}` is loaded"),
+        None => panic!("no Caudle function `{name}` is loaded"),
     }
 }
 
@@ -205,7 +205,7 @@ unsafe extern "C" fn tr_host_malloc(n: usize) -> *mut u8 {
     let size = n + HEAD;
     let p = alloc(Layout::from_size_align_unchecked(size, 16));
     if p.is_null() {
-        panic!("Tern ran out of memory");
+        panic!("Caudle ran out of memory");
     }
     *(p as *mut usize) = n;
     if !KEEP.with(|k| k.get()) {
@@ -241,7 +241,7 @@ unsafe extern "C" fn tr_host_write(fd: i32, p: *const u8, n: i32) {
     });
 }
 
-/// A Tern fault: becomes a Rust panic carrying the fault message.
+/// A Caudle fault: becomes a Rust panic carrying the fault message.
 #[no_mangle]
 extern "C" fn tr_host_exit(_code: i32) {
     let message = ERR.with(|e| String::from_utf8_lossy(&std::mem::take(&mut *e.borrow_mut())).trim().to_string());

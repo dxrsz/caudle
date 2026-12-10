@@ -1,6 +1,6 @@
 # Task: arithmetic on large numbers
 
-Write a Tern program that reads commands from standard input, one per line,
+Write a Caudle program that reads commands from standard input, one per line,
 and prints one result line per command, exactly as described here.
 
 Numbers are non-negative integers written in decimal with 1 to 300 digits.

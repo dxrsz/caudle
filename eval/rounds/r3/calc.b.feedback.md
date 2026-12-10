@@ -26,7 +26,7 @@ The program went in with one `put` (14 definitions, about 190 lines) and passed 
 ## Mistakes
 
 - No rejected `put` and no wrong output from the program.
-- My only slips were in shell test scripts and not in Tern: a `printf` with a literal `%` in the format string (my own error, unrelated to Tern).
+- My only slips were in shell test scripts and not in Caudle: a `printf` with a literal `%` in the format string (my own error, unrelated to Caudle).
 
 ## Decisions on ambiguous points in TASK.md (not spec issues, but worth knowing)
 

@@ -234,7 +234,7 @@ pub enum ItemKind {
     /// A function whose body is Rust source. `path` means the body was
     /// written as `= some::rust::function` and is called with the parameters.
     RustFn { params: Vec<Param>, ret: Ty, body: String, path: bool },
-    /// A Rust type used from Tern as an opaque handle.
+    /// A Rust type used from Caudle as an opaque handle.
     RustType(String),
     /// A crates.io dependency: the right-hand side of its Cargo.toml line.
     Crate(String),

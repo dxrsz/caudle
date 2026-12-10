@@ -1,4 +1,4 @@
-# Feedback on Tern (amend task)
+# Feedback on Caudle (amend task)
 
 ## Spec problems
 
@@ -15,7 +15,7 @@
 
 ## Tool problems
 
-- The error messages on an interface change were good. Example: `error in fn `place` (stored; it uses an interface this write changes, so resubmit it in the same write; line numbers are those of `tern show`): line 33: field `owner` of `Order` is missing`. It names the stored user, says why it was rechecked, and says which line numbering is used. The only gap is that I had to run `tern show place` to see line 33; quoting the source line, as fault messages do, would save a round trip.
+- The error messages on an interface change were good. Example: `error in fn `place` (stored; it uses an interface this write changes, so resubmit it in the same write; line numbers are those of `caudle show`): line 33: field `owner` of `Order` is missing`. It names the stored user, says why it was rechecked, and says which line numbering is used. The only gap is that I had to run `caudle show place` to see line 33; quoting the source line, as fault messages do, would save a round trip.
 - When I changed only the struct, `put` reported just the first broken user it found (`place`). I did not check whether it lists every broken user at once. If it does not, a struct change with many literal sites would take several tries.
 - `put` printed "(replaced, interface unchanged)" for `main` and `handle`, which was useful confirmation.
 - `users Order` listed `Book`, `amend`, `cancel`, `find`, `place`, `print_levels`, `print_top`, `remove_at` and `best_match`. The output does not say whether that list is direct users only or includes indirect ones. Only `place` builds an `Order` literal, so most of those did not need resubmitting. A marker for "builds a literal" versus "uses a field" versus "only passes it along" would help in planning which definitions to resubmit after a struct change.

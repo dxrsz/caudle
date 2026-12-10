@@ -1,4 +1,4 @@
-# Feedback: order book in Tern
+# Feedback: order book in Caudle
 
 The whole program (2 structs, 7 functions, ~130 lines) was accepted by the first
 `put`. It produced the exact output on the first run of the TASK.md example, and it
@@ -51,9 +51,9 @@ was right on every edge case I tried. A worst-case input (1500 resting levels, t
   confirmation.
 - `show` adding inferred types to `let`/`var` (`var other: list[Order] = asks`) is a
   helpful way to check what the checker inferred.
-- A minor surprise: since there are no source files, I kept my own `prog.tern` as the
+- A minor surprise: since there are no source files, I kept my own `prog.caudle` as the
   source of truth and re-`put` the whole thing. Nothing tells you whether the database
-  has drifted from your scratch file. A `tern diff FILE` command would help.
+  has drifted from your scratch file. A `caudle diff FILE` command would help.
 
 ## Mistakes
 

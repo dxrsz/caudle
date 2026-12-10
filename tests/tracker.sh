@@ -1,16 +1,16 @@
 #!/bin/sh
-# End-to-end test of examples/tracker.tn: starts the server, talks to it with
+# End-to-end test of examples/tracker.cdl: starts the server, talks to it with
 # curl, restarts it to check the log replays, and does all of that with the
 # program interpreted, compiled, and as a release executable.
 # Needs cargo (and the network once, for tiny_http) and curl.
 set -u
 cd "$(dirname "$0")/.."
 cargo build --release --quiet || exit 1
-T="$PWD/target/release/tern"
+T="$PWD/target/release/caudle"
 W=$(mktemp -d); D="$W/t.db"; fail=0
 PORT=${TRACKER_PORT:-18087}
 export TRACKER_ADDR="127.0.0.1:$PORT"
-"$T" --db "$D" put examples/tracker.tn > "$W/put" 2>&1 || { cat "$W/put"; echo "FAIL put"; exit 1; }
+"$T" --db "$D" put examples/tracker.cdl > "$W/put" 2>&1 || { cat "$W/put"; echo "FAIL put"; exit 1; }
 "$T" --db "$D" build -o "$W/tracker" > /dev/null || { echo "FAIL build"; exit 1; }
 
 # req METHOD PATH [BODY] -> "status body"

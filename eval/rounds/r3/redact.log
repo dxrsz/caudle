@@ -1,10 +1,10 @@
-1796776375	put prog.tern	work.db/cache/rust/target/release/libtern_glue.a: No such file or directory (os error 2)
-1796776383	put prog.tern	ok
+1796776375	put prog.caudle	work.db/cache/rust/target/release/libcaudle_glue.a: No such file or directory (os error 2)
+1796776383	put prog.caudle	ok
 1796776384	run	ok
 1796776389	run	ok
 1796776389	run	ok
 1796776389	run	ok
-1796776403	put prog.tern	ok
+1796776403	put prog.caudle	ok
 1796776403	run	ok
 1796776403	run	ok
 1796776409	run	ok

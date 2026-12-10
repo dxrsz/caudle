@@ -1,4 +1,4 @@
-// Using Rust from Tern: a crates.io dependency, a Rust type held as a
+// Using Rust from Caudle: a crates.io dependency, a Rust type held as a
 // handle, and functions whose bodies are Rust.
 
 crate regex = "1"

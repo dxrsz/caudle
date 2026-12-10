@@ -1,6 +1,6 @@
 import collections,re
 names={}
-for l in open('tern.db/index'):
+for l in open('caudle.db/index'):
     p=l.rstrip('\n').split('\t')
     if len(p)>=4: names[p[0]]=p[3][:80]
 c=collections.Counter(); b=collections.Counter()

@@ -1,10 +1,10 @@
-/* The few C library functions the Tern runtime uses, for WebAssembly, where
+/* The few C library functions the Caudle runtime uses, for WebAssembly, where
  * there is no C library. This text is placed ahead of rt.c in the one C file
- * a `tern build --wasm` compiles.
+ * a `caudle build --wasm` compiles.
  *
  * Memory, output, float formatting and a little maths are provided by the
- * host: Rust functions in the generated tern_app.rs. Memory comes from an
- * arena there that is emptied after each call into Tern, so `free` does
+ * host: Rust functions in the generated caudle_app.rs. Memory comes from an
+ * arena there that is emptied after each call into Caudle, so `free` does
  * nothing.
  */
 #include <stdarg.h>

@@ -1,6 +1,6 @@
 # Feedback: calculator task
 
-The program (12 definitions, written in one put from `prog.tern`) was accepted on the first `put` and gave the expected output for the TASK.md example and about 40 edge cases I added: repeated unary minus, `print(5)`, 10-digit literals, leading zeros, `let`/`print` used as variable names, tab-only lines, unbalanced parentheses, `3x`, a failed `let` that leaves the old value in place, the order of errors when both sides fail, negative `%`, and nesting 3000 deep.
+The program (12 definitions, written in one put from `prog.caudle`) was accepted on the first `put` and gave the expected output for the TASK.md example and about 40 edge cases I added: repeated unary minus, `print(5)`, 10-digit literals, leading zeros, `let`/`print` used as variable names, tab-only lines, unbalanced parentheses, `3x`, a failed `let` that leaves the old value in place, the order of errors when both sides fail, negative `%`, and nesting 3000 deep.
 
 ## Spec problems
 
@@ -31,4 +31,4 @@ The program (12 definitions, written in one put from `prog.tern`) was accepted o
 - The spec's statements about integer semantics (truncation, the sign of `%`) exactly matched what the task needed, so no workaround was required.
 - `input()`'s handling of `\r` and the final line break was documented precisely.
 - Deep recursion (3000 levels) just worked.
-- `put` is atomic and checks every definition, which made a single-file workflow (edit `prog.tern`, put it all again) painless.
+- `put` is atomic and checks every definition, which made a single-file workflow (edit `prog.caudle`, put it all again) painless.

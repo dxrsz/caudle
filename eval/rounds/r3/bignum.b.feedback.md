@@ -21,7 +21,7 @@ fields, `n` over its limit, over-long `POW` bases), and handles CRLF input and e
 
 ## Missing features
 - No big-integer type or library: wrote add/sub/mul/compare/parse/format on limbs (~130 lines).
-  A `rust fn` with `num-bigint` would have been an option, but I kept it pure Tern.
+  A `rust fn` with `num-bigint` would have been an option, but I kept it pure Caudle.
 - No left-pad / zero-pad formatting for ints (`str` with width): wrote a 3-line pad loop.
 - No `if` expression or ternary: several small `if/return` ladders (e.g. CMP result, cmp_big) of
   ~6 lines each instead of one line.

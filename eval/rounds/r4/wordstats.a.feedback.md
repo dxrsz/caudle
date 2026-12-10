@@ -17,7 +17,7 @@ Result: the program (3 definitions: `struct Entry`, `fn by_count_then_word`, `fn
 ## Tool problems
 
 - None hit. `put` printed a clear per-definition `ok ... (added)` summary.
-- `time ./tern run` reported 0.007s total even with 6,000 words. That seems to be the wall time of a wrapper, or the run is very fast. Either way, I had no performance concern.
+- `time ./caudle run` reported 0.007s total even with 6,000 words. That seems to be the wall time of a wrapper, or the run is very fast. Either way, I had no performance concern.
 
 ## Mistakes
 

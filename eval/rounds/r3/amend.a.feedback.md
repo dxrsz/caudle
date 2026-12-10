@@ -24,7 +24,7 @@
 
 ## What worked well
 
-- `tern show --all` gave the whole program at once, ready to edit and `put` back. Amending meant copying the affected definitions into one file and editing them.
+- `caudle show --all` gave the whole program at once, ready to edit and `put` back. Amending meant copying the affected definitions into one file and editing them.
 - The interface-change check meant I could not forget a caller or a struct literal. The `put` lists exactly which dependents were rechecked.
 - Struct and list reference semantics (`side[at].qty = qty` changes the book) made the AMEND change a few lines.
 - `get(m, k, 0)` made the position tracking and the "never traded prints 0 0" case free.

@@ -2,7 +2,7 @@
 # usage: grade.sh TASK DB   -> runs the hidden tests against the database in
 # three ways (interpreted, compiled, release build) and prints a score line.
 D=$(cd "$(dirname "$0")" && pwd)
-T="$D/../target/release/tern"
+T="$D/../target/release/caudle"
 task=$1; db=$2
 W=$(mktemp -d)
 "$T" --db "$db" check > "$W/check" 2>&1 || { echo "$task: database does not check: $(head -1 "$W/check")"; exit 1; }

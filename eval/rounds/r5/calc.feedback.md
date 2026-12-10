@@ -25,7 +25,7 @@ The whole program (14 definitions, about 170 lines) went in with the first `put`
 
 ## Mistakes
 
-- None in Tern itself. My only mistake was a zsh `printf` problem (a literal `%` in my test input), which had nothing to do with Tern.
+- None in Caudle itself. My only mistake was a zsh `printf` problem (a literal `%` in my test input), which had nothing to do with Caudle.
 
 ## What worked well
 

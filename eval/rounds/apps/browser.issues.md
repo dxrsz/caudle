@@ -1,4 +1,4 @@
-# Tern issues found building a Markdown renderer for the browser
+# Caudle issues found building a Markdown renderer for the browser
 
 Paths are relative to this folder. All repros run from their own folder.
 
@@ -13,7 +13,7 @@ Paths are relative to this folder. All repros run from their own folder.
   drives both from Node.
 - What happened:
   - Each faulting call leaks everything that call allocated. The generated
-    wrapper's `tern_host::reset(mark)` never runs because the fault becomes
+    wrapper's `caudle_host::reset(mark)` never runs because the fault becomes
     a trap. Measured: 20 faulting calls of about 1 MB each took memory from
     3 MB to 44 MB, in both flavours. With the Markdown renderer, a 2 KB
     document that faults late leaks about 640 KB per fault.
@@ -24,7 +24,7 @@ Paths are relative to this folder. All repros run from their own folder.
     wasm stack pointer is not restored after a trap, so each fault leaks
     stack space too.
 - Expected: SPEC.md and the example present a fault as stopping *that call*
-  ("A Tern fault becomes a Rust panic, which stops the WebAssembly call").
+  ("A Caudle fault becomes a Rust panic, which stops the WebAssembly call").
   A page that shows user-supplied Markdown will fault now and then, and it
   should not need a reload after that.
 
@@ -39,11 +39,11 @@ Paths are relative to this folder. All repros run from their own folder.
 |---|---|---|---|---|
 | 1,000 | ok | ok | ok | `RuntimeError: memory access out of bounds` |
 | 100,000 | ok | ok | ok | same error |
-| 1,000,000 | ok | Rust abort: `thread 'main' has overflowed its stack` (exit 134, not a Tern fault) | not tried | not tried |
+| 1,000,000 | ok | Rust abort: `thread 'main' has overflowed its stack` (exit 134, not a Caudle fault) | not tried | not tried |
 
   After the out-of-bounds error, the interpreted instance fails every later
   call, even `depth(10)`.
-- With the real renderer: 600 nested block quotes (`>>>>…`), about 1800 Tern
+- With the real renderer: 600 nested block quotes (`>>>>…`), about 1800 Caudle
   frames, give `RangeError: Maximum call stack size exceeded` in interpreted
   wasm. Compiled wasm gets the same error at 5000. That instance did
   recover, but it leaked memory. Native handles all of these.
@@ -56,12 +56,12 @@ Paths are relative to this folder. All repros run from their own folder.
 
 - Severity: data-independent memory blow-up. I am not sure this is a bug; it
   may be the design, but SPEC.md says nothing about it.
-- Repro: `repro/garbage.tn`. The loop builds and drops one million
+- Repro: `repro/garbage.cdl`. The loop builds and drops one million
   1000-byte texts. RSS reaches 1.0 GB in both release and `--interp`.
 - Effect on the app: rendering an 8 MB document uses 2.6 GB RSS natively
   and in wasm. Inside one wasm call the same happens: a 1 MB document peaks
   at about 300 MB of linear memory. A 16 MB document runs out of wasm32
-  memory, a plain trap with no Tern message. Between wasm calls, memory is
+  memory, a plain trap with no Caudle message. Between wasm calls, memory is
   given back correctly: 20,000 renders did not grow it.
 - Expected: either reclamation, or a sentence in SPEC.md ("Costs" section)
   saying memory is only freed when the program, or the wasm call, ends.
@@ -107,10 +107,10 @@ Paths are relative to this folder. All repros run from their own folder.
   and `var` carries its type." A second difference: `x += 1` comes back as
   `x = x + 1`, and some definitions lose their doc comment in the order
   shown. Harmless, but it surprised me when diffing.
-- `tern help build` / `help bundle` print the general help. Fine, but the
-  spec says "see `tern help`" for these commands and the help is short on
-  `--wasm` details, for example that `tern_hot.rs` re-exports
-  `tern::embed` as `tern_host`.
+- `caudle help build` / `help bundle` print the general help. Fine, but the
+  spec says "see `caudle help`" for these commands and the help is short on
+  `--wasm` details, for example that `caudle_hot.rs` re-exports
+  `caudle::embed` as `caudle_host`.
 - Hot-load error for a truncated bundle that lacks an exported function
   says "`outline` is not in the definitions; rebuild the page". Rebuilding
   the page is the wrong advice when the bundle itself is cut short.
@@ -118,12 +118,12 @@ Paths are relative to this folder. All repros run from their own folder.
 ## Friction
 
 - Building the wasm crate the first time and reading the generated `.rs`
-  to learn the binding types (`impl IntoTern<Text>` accepts `&[u8]`,
+  to learn the binding types (`impl IntoCaudle<Text>` accepts `&[u8]`,
   results are `String`, `Vec<(i64, String,)>`) cost about 10 minutes. A
   line in SPEC.md would save that.
 - The generated files produce `dead_code` warnings (`HOT` unused) in every
   cargo build.
-- My own mistakes, with good messages from Tern: `let` reassignment, and
+- My own mistakes, with good messages from Caudle: `let` reassignment, and
   a `sed` edit that broke a struct literal. Error messages for interface
   changes (for example "this `match` does not cover Image, Break … resubmit
   it in the same write") were excellent.

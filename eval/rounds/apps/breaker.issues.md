@@ -1,7 +1,7 @@
-# Breaker: issues found in Tern
+# Breaker: issues found in Caudle
 
-All repros are under `./repro/`. Run the `.sh` ones from this folder (`T=./tern` default);
-the `.tn` ones with `./h.sh FILE` (puts into a fresh db and runs interp, `--mix 0`, `--mix 1`,
+All repros are under `./repro/`. Run the `.sh` ones from this folder (`T=./caudle` default);
+the `.cdl` ones with `./h.sh FILE` (puts into a fresh db and runs interp, `--mix 0`, `--mix 1`,
 compiled, compiled `--mix 0`, and the `build` executable, then diffs them).
 
 ## Bugs (worst first)
@@ -18,7 +18,7 @@ fn main() {
   let f = cube
   print(f(2))          // 8
 }
-tern mv cube g          -> "renamed `cube` to `g`; rewrote 2 stored definition(s)"
+caudle mv cube g          -> "renamed `cube` to `g`; rewrote 2 stored definition(s)"
 ```
 `main` now reads `let f: fn(int) -> int = g`, which binds to the local `g` (= `sq`). `check`
 passes and `run` prints 4. `mv` checks only that no *definition* is named `g`; it does not
@@ -50,19 +50,19 @@ checker and parser disagree. Expected: refuse `(x,)` at `put` (spec: "A tuple of
 
 ### 4. Deep recursion: interpreter aborts the process; compiled code succeeds
 Severity: **crash**, and the modes disagree.
-Repro: `repro/01_deep_recursion_interp_abort.tn`, `repro/01b_deep_recursion_all_modes.tn`
+Repro: `repro/01_deep_recursion_interp_abort.cdl`, `repro/01b_deep_recursion_all_modes.cdl`
 
 `depth(1000000)` (plain non-tail recursion `return depth(n - 1) + 1`): compiled `run` and the
 `build` executable print 1000000; `run --interp`, `--mix 0`, `--mix 1` and compiled `--mix 0`
 die with Rust's `thread 'main' has overflowed its stack / fatal runtime error: stack overflow,
-aborting`, exit 134 (SIGABRT), not a Tern fault (exit 2, `fault: ...`, location). Depth 300000
+aborting`, exit 134 (SIGABRT), not a Caudle fault (exit 2, `fault: ...`, location). Depth 300000
 works everywhere. Compiled also aborts the same way at 1e7 (release survives 1e8, apparently
 because the C compiler turned the recursion into a loop). Spec only promises "thousands", so
 the limit is fine; the abort instead of a fault, and the disagreement, are the bugs.
 
 ### 5. A fault in a `while` condition is reported at the last line of the loop body
 Severity: **confusing but correct** (wrong location, all modes agree).
-Repro: `repro/05_while_cond_fault_wrong_line.tn`
+Repro: `repro/05_while_cond_fault_wrong_line.cdl`
 
 ```
 fn main() {
@@ -74,16 +74,16 @@ fn main() {
   }
 }
 fault: list index 1 is out of range (length 1)
-  at main, line 6 of `tern show main`: print(i)
+  at main, line 6 of `caudle show main`: print(i)
 ```
 Expected line 4. If the condition faults on its first evaluation the line is right; `if` and
 `else if` conditions are right.
 
-### 6. After `defs/` changes outside tern, compiled `run` keeps running the old code
+### 6. After `defs/` changes outside caudle, compiled `run` keeps running the old code
 Severity: **wrong result** (but only until you run `reindex`, which the help mentions).
 Repro: `repro/03_stale_compiled_after_defs_edit.sh`
 
-After `warm`, edit a `defs/*.tn` file (as a `git checkout` would). Then `show`, `check` and
+After `warm`, edit a `defs/*.cdl` file (as a `git checkout` would). Then `show`, `check` and
 `run --interp` use the new text, but `run` prints the old result, and `status` says all
 functions have current compiled code. `check` ("recheck everything from scratch") does not
 notice either. Expected: compiled code keyed on the text actually stored, or at least
@@ -91,7 +91,7 @@ notice either. Expected: compiled code keyed on the text actually stored, or at 
 
 ### 7. `m[k] = f()?` is refused although `xs[0] = f()?` and `p.x = f()?` are accepted
 Severity: **confusing** (checker refuses a program the spec allows).
-Repro: `repro/07_map_assign_question_refused.tn`
+Repro: `repro/07_map_assign_question_refused.cdl`
 
 Error: `` `?` applies to a whole right-hand side: write `let v = f()?` ``. The spec allows `?`
 at the end of "an assignment". Probably because map assignment is stored as `@map_set(m, k, v)`.
@@ -122,7 +122,7 @@ definition by a blank line are still attached; field comments are silently dropp
   maximum of 2048`, `translation unit is too large`). A 20000-deep list literal takes ~7 s to
   `put` and ~6 s to interpret (quadratic type text). Pathological; listed for completeness.
 - `run --mix 2`, `run --mix` (no value) and `run --bogus` are silently accepted; `--mix 2`
-  just runs everything compiled. `tern rm` with no names prints `removed ` and exits 0.
+  just runs everything compiled. `caudle rm` with no names prints `removed ` and exits 0.
 - `reindex` refuses to run when the index is damaged ("delete .../index to rebuild it"), though
   rebuilding a damaged index is what it is for.
 - `run` exits 0 quietly when stdout is closed (`| head -1`); the `build` executable dies
@@ -143,7 +143,7 @@ definition by a blank line are still attached; field comments are silently dropp
   literals have no escape for `\r` or arbitrary bytes (only `\n \t \" \\`, though char literals
   take `'\0'`). Not stated; "Text is bytes" made me expect more.
 - `-9223372036854775808` cannot be written as a literal; the printer writes `-9223372036854775807 - 1`.
-- `int(...)`/`round(...)` fault messages print the float C-style (`9.22337e+18`), not in Tern's format.
+- `int(...)`/`round(...)` fault messages print the float C-style (`9.22337e+18`), not in Caudle's format.
 - `err` type inference is order dependent: `if c { ok(1) } else { err("x") }` and
   `[ok(1), err("x")]` are accepted, the same with the branches/items swapped are refused.
 - `let _ = 5; print(_)` is accepted (`_` is an ordinary variable), and `mv f _` creates a function
@@ -158,7 +158,7 @@ definition by a blank line are still attached; field comments are silently dropp
 
 - No `timeout` on macOS; wrote harnesses with `perl -e 'alarm N; exec ...'` (5 min).
 - My own harness bug cost ~10 min: bash `$(...)` drops NUL bytes, so a show|put round trip
-  through a shell variable silently changed a text literal; looked like a Tern bug at first.
+  through a shell variable silently changed a text literal; looked like a Caudle bug at first.
 - One false alarm cost ~10 min (compound map assignment order looked wrong; it was my test).
 
 ## What I did
@@ -184,10 +184,10 @@ Verified with no disagreement found:
   db: `check` always passed and the result was always the old or the new version.
 - Struct field reorder/type change, enum variant reorder, body edits, background warm racing
   with put: no stale compiled code (except bug 6).
-- C keywords and libc names as Tern names; user definitions shadowing built-ins plus `mv` to
+- C keywords and libc names as Caudle names; user definitions shadowing built-ins plus `mv` to
   and from built-in names: all correct.
 
 Housekeeping note: I created scratch databases one directory above `apps/` (in the scratchpad
-root) instead of in my folder, and cleaned them up with globs there (`*.db *.tn *.log *.txt
+root) instead of in my folder, and cleaned them up with globs there (`*.db *.cdl *.log *.txt
 *.got *.exe`, plus my own `hdb.*`/`try.*`). If another engineer had files matching those globs
 in the scratchpad root, they were deleted too.

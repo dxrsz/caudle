@@ -802,7 +802,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 let Some(changed) = changes.get(slot) else { continue };
                 let unused = uses.get(slot).map_or(true, |u| u <= changed);
                 // (When porting, every changed copy is worth a look.)
-                if unused || std::env::var_os("TERN_NOTE_CALLS").is_some() {
+                if unused || std::env::var_os("CAUDLE_NOTE_CALLS").is_some() {
                     let after = if unused { format!(", and `{name}` is not used after them") } else { String::new() };
                     let fix = if *named {
                         format!("To change the original, change it by its own name, or write the copy back afterwards: `{from} = {name}`")
@@ -867,7 +867,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 let Some(changed) = changes.get(slot) else { continue };
                 let unused = uses.get(slot).map_or(true, |u| u <= changed);
                 // (When porting, every changed copy is worth a look.)
-                if unused || std::env::var_os("TERN_NOTE_CALLS").is_some() {
+                if unused || std::env::var_os("CAUDLE_NOTE_CALLS").is_some() {
                     let after = if unused { format!(", and `{name}` is not used after them") } else { String::new() };
                     let fix = if *named {
                         format!("To change the original, change it by its own name, or write the copy back afterwards: `{from} = {name}`")
@@ -1215,8 +1215,8 @@ impl<'a> Ck<'a> {
                 // Something that already existed, not a value made here.
                 // (What a function returned is its caller's own. Code written
                 // when values were shared may think otherwise, and setting
-                // TERN_NOTE_CALLS has those reported too, for porting it.)
-                let calls = std::env::var_os("TERN_NOTE_CALLS").is_some();
+                // CAUDLE_NOTE_CALLS has those reported too, for porting it.)
+                let calls = std::env::var_os("CAUDLE_NOTE_CALLS").is_some();
                 let made = match &init.kind {
                     EK::Local(..) | EK::Field(..) | EK::Index(..) => false,
                     EK::Try(_) | EK::Call(_, _, Callee::Fn(_) | Callee::Local(_)) => !calls,
@@ -1225,7 +1225,7 @@ impl<'a> Ck<'a> {
                 };
                 // A copy of something that itself cannot change was not made
                 // in order to change that thing.
-                if *mutable && !made && (self.can_change(init) || std::env::var_os("TERN_NOTE_CALLS").is_some()) {
+                if *mutable && !made && (self.can_change(init) || std::env::var_os("CAUDLE_NOTE_CALLS").is_some()) {
                     let named = matches!(init.kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) || matches!(&init.kind, EK::Call(n, _, Callee::Rt(_)) if n == "@map_get" || n == "@list_get");
                     self.taken.push((*slot, name.clone(), line, crate::print::short().expr(init, 0), named));
                 }
@@ -1457,7 +1457,7 @@ impl<'a> Ck<'a> {
             self.hold_earlier(x);
         }
         // (Only when porting: otherwise any later read is a use.)
-        if let (Some((slot, Some(was))), true) = (before, std::env::var_os("TERN_NOTE_CALLS").is_some()) {
+        if let (Some((slot, Some(was))), true) = (before, std::env::var_os("CAUDLE_NOTE_CALLS").is_some()) {
             self.last_use.borrow_mut().insert(slot, was);
         }
         r

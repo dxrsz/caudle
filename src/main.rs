@@ -1,4 +1,4 @@
-use tern::{cgen, check, db, interp, native, print, refactor, rust, syntax, tests, wasm};
+use caudle::{cgen, check, db, interp, native, print, refactor, rust, syntax, tests, wasm};
 
 use db::Db;
 use std::collections::HashMap;
@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use syntax::*;
 
-const USAGE: &str = "tern: a definition database with an interpreter and a compiler
+const USAGE: &str = "caudle: a definition database with an interpreter and a compiler
 
-usage: tern [--db DIR] COMMAND        (DIR defaults to $TERN_DB, then ./tern.db)
+usage: caudle [--db DIR] COMMAND        (DIR defaults to $CAUDLE_DB, then ./caudle.db)
 
 write
   put [FILE...]       add or replace definitions (reads stdin without FILE);
@@ -208,7 +208,7 @@ unsafe extern "C" fn where_hook(at: i64) {
     let (dir, names) = &*PLACE;
     let (id, rel) = ((at >> 24) as usize, (at & 0xff_ffff) as usize);
     let Some(name) = names.get(id).filter(|n| !n.is_empty()) else { return };
-    // Show the line as `tern show` prints it, not as it is stored.
+    // Show the line as `caudle show` prints it, not as it is stored.
     let text = std::fs::read_to_string(db::def_path(dir, id)).unwrap_or_default();
     let body = text.split_once('\n').map_or("", |p| p.1);
     let Some(mut item) = parse_items(body).ok().and_then(|mut v| v.pop()) else { return };
@@ -218,7 +218,7 @@ unsafe extern "C" fn where_hook(at: i64) {
     let shown = print::short().item(&item);
     let line = item.doc.len() + rel;
     match shown.lines().nth(line) {
-        Some(src) => eprintln!("  at {name}, line {} of `tern show {name}`: {}", line + 1, src.trim()),
+        Some(src) => eprintln!("  at {name}, line {} of `caudle show {name}`: {}", line + 1, src.trim()),
         None => eprintln!("  at {name}"),
     }
 }
@@ -309,7 +309,7 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
         let names: Vec<&str> = interpreted.iter().map(|id| db.defs[id].item.name.as_str()).collect();
         let shown = if names.is_empty() || names.len() > 8 { String::new() } else { format!(" ({})", names.join(", ")) };
         eprintln!(
-            "[tern] {n_native} compiled, {} interpreted{shown}; ready in {:.1} ms, ran in {:.1} ms",
+            "[caudle] {n_native} compiled, {} interpreted{shown}; ready in {:.1} ms, ran in {:.1} ms",
             interpreted.len(),
             ready.as_secs_f64() * 1e3,
             (start.elapsed() - ready).as_secs_f64() * 1e3
@@ -450,7 +450,7 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
                 close(text[1]);
                 close(0);
                 // During a write, a test gets what is left of the few seconds
-                // the write allows; `tern test` gives each its full time.
+                // the write allows; `caudle test` gives each its full time.
                 // During a write no single test may take more than a second:
                 // one that loops must not use up the time the rest need.
                 let left = if budget.is_some() { 1 } else { TEST_SECONDS };
@@ -535,7 +535,7 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
     recs.retain(|id, _| db.defs.get(id).is_some_and(|d| matches!(d.item.kind, ItemKind::Test(_))));
     let mut stale = Vec::new();
     // Tests that ran out of time during an earlier write and have not been
-    // changed since: left for `tern test`, not tried again on every write.
+    // changed since: left for `caudle test`, not tried again on every write.
     let mut slow = Vec::new();
     // Tests whose result changed without running: the code went back to
     // something they had already been run against.
@@ -590,7 +590,7 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
         }
     }
     if pending > 0 {
-        line.push_str(&format!(", {pending} pending (run `tern test` to finish them)"));
+        line.push_str(&format!(", {pending} pending (run `caudle test` to finish them)"));
     }
     println!("{line}");
     for (id, pass) in &restored {
@@ -644,7 +644,7 @@ fn select<'a>(db: &'a mut Db, args: &[String]) -> R<Vec<&'a db::Def>> {
     }
     // `--all` is the program: the standard library is shown by naming it (`std::`).
     let mut ids: Vec<usize> = if args[0] == "--all" {
-        db.defs.iter().filter(|(_, d)| !tern::stdlib::is_std(&d.item.name)).map(|(id, _)| *id).collect()
+        db.defs.iter().filter(|(_, d)| !caudle::stdlib::is_std(&d.item.name)).map(|(id, _)| *id).collect()
     } else {
         let mut ids = Vec::new();
         for n in expand(db, args)? {
@@ -689,11 +689,11 @@ fn expand(db: &Db, args: &[String]) -> R<Vec<String>> {
     Ok(out)
 }
 
-/// `tern index`: the scopes as a tree, each definition as its signature.
+/// `caudle index`: the scopes as a tree, each definition as its signature.
 fn index(db: &mut Db, rest: &[String]) -> R<()> {
     let all = rest.iter().any(|a| a == "--all");
     let depth: Option<usize> = match rest.iter().position(|a| a == "--depth") {
-        Some(i) => Some(rest.get(i + 1).and_then(|v| v.parse().ok()).ok_or("usage: tern index [SCOPE] [--depth N] [--all]")?),
+        Some(i) => Some(rest.get(i + 1).and_then(|v| v.parse().ok()).ok_or("usage: caudle index [SCOPE] [--depth N] [--all]")?),
         None => None,
     };
     let mut skip = false;
@@ -748,7 +748,7 @@ fn index_one(db: &mut Db, scope: &str, all: bool, depth: Option<usize>, only_tes
     index_scope(db, &scope, base, depth, outline, only_tests, &mut out);
     print!("{out}");
     if outline {
-        println!("\n{} definitions: showing scopes only. `tern index SCOPE` lists one; `tern index --all` lists everything.", names.len());
+        println!("\n{} definitions: showing scopes only. `caudle index SCOPE` lists one; `caudle index --all` lists everything.", names.len());
     }
     Ok(())
 }
@@ -821,8 +821,8 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
     for child in scopes {
         let n = db.in_scope(&child).len();
         // The standard library is one line in an index of the program.
-        if child == tern::stdlib::SCOPE && scope.is_empty() {
-            out.push_str(&format!("{pad}std::    ({n} definitions: the standard library; `tern index std::` lists it)\n"));
+        if child == caudle::stdlib::SCOPE && scope.is_empty() {
+            out.push_str(&format!("{pad}std::    ({n} definitions: the standard library; `caudle index std::` lists it)\n"));
             continue;
         }
         out.push_str(&format!("{pad}{}::    ({n} definition{})\n", syntax::leaf(&child), if n == 1 { "" } else { "s" }));
@@ -833,9 +833,9 @@ fn index_scope(db: &Db, scope: &str, base: usize, depth: Option<usize>, outline:
     }
 }
 
-/// `tern add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]`
+/// `caudle add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]`
 fn add_param(db: &mut Db, rest: &[String]) -> R<()> {
-    const USAGE: &str = "usage: tern add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]";
+    const USAGE: &str = "usage: caudle add-param 'NAME: TYPE' FN... [--from TYPE.field] [--default EXPR] [--dry-run]";
     let (mut from, mut default, mut dry) = (None, None, false);
     let mut plain = Vec::new();
     let mut i = 0;
@@ -894,10 +894,10 @@ fn add_param(db: &mut Db, rest: &[String]) -> R<()> {
     Ok(())
 }
 
-/// `tern replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]`: the same
+/// `caudle replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]`: the same
 /// edit to the text of many definitions, as one checked write.
 fn replace(db: &mut Db, rest: &[String]) -> R<()> {
-    const USAGE: &str = "usage: tern replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]";
+    const USAGE: &str = "usage: caudle replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]";
     let (mut scope, mut name, mut dry) = (String::new(), None, false);
     let mut plain = Vec::new();
     let mut i = 0;
@@ -978,7 +978,7 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         let same = parse_items(&after).ok().is_some_and(|v| v.len() == 1 && v[0].name == item.name && v[0].kind_word() == item.kind_word());
         if !same {
             return Err(format!(
-                "in `{}` this replacement would change which definition the text defines, or make more than one; `replace` edits definitions in place (to rename, use `tern mv`)\nnothing was changed",
+                "in `{}` this replacement would change which definition the text defines, or make more than one; `replace` edits definitions in place (to rename, use `caudle mv`)\nnothing was changed",
                 item.name
             ));
         }
@@ -1025,9 +1025,9 @@ fn clip_from(line: &str, from: usize) -> String {
     format!("{}{}{} ({n} characters)", if from > 0 { "... " } else { "" }, part.trim(), if from + 150 < n { " ..." } else { "" })
 }
 
-/// `tern find`: definitions by name, signature, body text or what they use.
+/// `caudle find`: definitions by name, signature, body text or what they use.
 fn find(db: &mut Db, rest: &[String]) -> R<()> {
-    const USAGE: &str = "usage: tern find [--in SCOPE] [--name PATTERN] [--sig TEXT] [--text TEXT] [--uses NAME] [--reaches NAME] [--makes STRUCT]";
+    const USAGE: &str = "usage: caudle find [--in SCOPE] [--name PATTERN] [--sig TEXT] [--text TEXT] [--uses NAME] [--reaches NAME] [--makes STRUCT]";
     let mut scope = String::new();
     let (mut name, mut sig, mut text, mut uses, mut reaches) = (None, None, None, None, None);
     let mut makes: Option<String> = None;
@@ -1148,7 +1148,7 @@ fn glob(pattern: &str, name: &str) -> bool {
 
 fn real_main() -> R<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut dir = PathBuf::from(std::env::var("TERN_DB").unwrap_or_else(|_| "tern.db".into()));
+    let mut dir = PathBuf::from(std::env::var("CAUDLE_DB").unwrap_or_else(|_| "caudle.db".into()));
     if args.first().map(|s| s.as_str()) == Some("--db") {
         if args.len() < 2 {
             return Err("--db needs a directory".into());
@@ -1167,9 +1167,9 @@ fn real_main() -> R<()> {
     ];
     // Checked before the database is opened, which would create it.
     if !COMMANDS.contains(&cmd.as_str()) {
-        return Err(format!("unknown command `{cmd}`; run `tern help`"));
+        return Err(format!("unknown command `{cmd}`; run `caudle help`"));
     }
-    // `tern CMD --help`: that command's part of `tern help`.
+    // `caudle CMD --help`: that command's part of `caudle help`.
     if cmd != "help" && rest.iter().any(|a| a == "--help" || a == "-h") {
         let mut on = false;
         let mut found = false;
@@ -1190,7 +1190,7 @@ fn real_main() -> R<()> {
         }
         return Ok(());
     }
-    // `tern help rust`, `tern help browser`: the parts of the reference
+    // `caudle help rust`, `caudle help browser`: the parts of the reference
     // that most programs do not need.
     if cmd == "help" && args.len() > 1 {
         match args[1].as_str() {
@@ -1218,7 +1218,7 @@ fn real_main() -> R<()> {
     }
     let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "rm-param" | "replace" | "add-field");
     // What `put` is given is read before the database is locked. In
-    // `tern show x | sed ... | tern put`, the `show` needs the database too,
+    // `caudle show x | sed ... | caudle put`, the `show` needs the database too,
     // and would wait for ever for a `put` that was waiting for it.
     if cmd == "put" {
         let _ = PUT_TEXT.set(read_inputs(rest)?);
@@ -1265,7 +1265,7 @@ fn refresh_bundles(db: &mut Db, announce: bool) -> R<()> {
                 }
             }
             Err(e) => println!(
-                "bundle {} NOT updated, so pages keep their old definitions: {e}\n  fix the definitions, or register it again with: tern bundle -o {} NAME...",
+                "bundle {} NOT updated, so pages keep their old definitions: {e}\n  fix the definitions, or register it again with: caudle bundle -o {} NAME...",
                 file.display(),
                 file.display()
             ),
@@ -1282,7 +1282,7 @@ fn bundle_command(db: &mut Db, rest: &[String]) -> R<()> {
                 println!("{}: {}", file.display(), names.join(" "));
             }
             if all.is_empty() {
-                println!("no bundles; make one with: tern bundle -o FILE NAME...");
+                println!("no bundles; make one with: caudle bundle -o FILE NAME...");
             }
             return Ok(());
         }
@@ -1299,7 +1299,7 @@ fn bundle_command(db: &mut Db, rest: &[String]) -> R<()> {
                 all.push((file, names));
             }
         }
-        _ => return Err("usage: tern bundle -o FILE NAME...   |   tern bundle --remove FILE   |   tern bundle".into()),
+        _ => return Err("usage: caudle bundle -o FILE NAME...   |   caudle bundle --remove FILE   |   caudle bundle".into()),
     }
     let text: String = all.iter().map(|(f, n)| format!("{}\t{}\n", f.display(), n.join(" "))).collect();
     std::fs::write(db.dir.join("bundles"), text).map_err(|e| e.to_string())?;
@@ -1339,7 +1339,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 }
                 out + rest
             };
-            tern::stdlib::ensure(db)?;
+            caudle::stdlib::ensure(db)?;
             let outcome = db.put(&text).map_err(&located);
             for line in outcome? {
                 // A note's line number counts across the files too.
@@ -1386,17 +1386,17 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let mut names: Vec<&str> = db
                 .defs
                 .values()
-                .filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && !called.contains(&d.id) && syntax::within(&d.item.name, &scope) && d.item.name != "main" && (!scope.is_empty() || !tern::stdlib::is_std(&d.item.name)))
+                .filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && !called.contains(&d.id) && syntax::within(&d.item.name, &scope) && d.item.name != "main" && (!scope.is_empty() || !caudle::stdlib::is_std(&d.item.name)))
                 .map(|d| d.item.name.as_str())
                 .collect();
             names.sort();
-            let total = db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && syntax::within(&d.item.name, &scope) && d.item.name != "main" && (!scope.is_empty() || !tern::stdlib::is_std(&d.item.name))).count();
+            let total = db.defs.values().filter(|d| matches!(d.item.kind, ItemKind::Fn(_)) && syntax::within(&d.item.name, &scope) && d.item.name != "main" && (!scope.is_empty() || !caudle::stdlib::is_std(&d.item.name))).count();
             for n in &names {
                 println!("{}", print::stored().sig(&db.defs[&db.names[*n]].item));
             }
             println!("{} of {total} function(s) are not called by any passing test", names.len());
             if stale > 0 {
-                println!("({stale} test(s) have no current result and were not counted; run `tern test`)");
+                println!("({stale} test(s) have no current result and were not counted; run `caudle test`)");
             }
         }
         "test" if has("--list") => {
@@ -1435,7 +1435,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         "replace" => replace(db, rest)?,
         "rm-param" => {
             let plain: Vec<&String> = rest.iter().filter(|a| !a.starts_with("--")).collect();
-            let [target, name] = plain.as_slice() else { return Err("usage: tern rm-param FN NAME [--dry-run]".into()) };
+            let [target, name] = plain.as_slice() else { return Err("usage: caudle rm-param FN NAME [--dry-run]".into()) };
             let (text, calls) = refactor::rm_param(db, target, name)?;
             println!("`{target}` loses `{name}`; {calls} call(s) no longer pass it");
             if has("--dry-run") {
@@ -1446,7 +1446,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "add-field" => {
-            const USAGE: &str = "usage: tern add-field STRUCT 'NAME: TYPE' [--default EXPR] [--dry-run]";
+            const USAGE: &str = "usage: caudle add-field STRUCT 'NAME: TYPE' [--default EXPR] [--dry-run]";
             let default = rest.iter().position(|a| a == "--default").and_then(|i| rest.get(i + 1)).cloned();
             let plain: Vec<&String> = rest.iter().enumerate().filter(|(i, a)| !a.starts_with("--") && !(*i > 0 && rest[i - 1] == "--default")).map(|(_, a)| a).collect();
             let [target, field] = plain.as_slice() else { return Err(USAGE.into()) };
@@ -1461,18 +1461,18 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
         }
         "find" => find(db, rest)?,
-        // `tern mv a::b:: c::` moves a scope: every definition in it.
+        // `caudle mv a::b:: c::` moves a scope: every definition in it.
         "mv" if rest.len() == 2 && rest[0].ends_with("::") => {
             let (from, to) = (rest[0].trim_end_matches("::"), rest[1].trim_end_matches("::"));
             if !rest[1].ends_with("::") {
-                return Err("to move a scope, end both names with `::`: tern mv OLD:: NEW::  (`tern mv OLD:: ::` moves it to the top level)".into());
+                return Err("to move a scope, end both names with `::`: caudle mv OLD:: NEW::  (`caudle mv OLD:: ::` moves it to the top level)".into());
             }
             if !to.is_empty() {
                 syntax::check_path(to, false)?;
             }
             let inside = db.in_scope(from);
             if from.is_empty() {
-                return Err("the top level cannot be moved as a whole; name the definitions: tern mv NAME... SCOPE::".into());
+                return Err("the top level cannot be moved as a whole; name the definitions: caudle mv NAME... SCOPE::".into());
             }
             if inside.is_empty() {
                 return Err(format!("no scope named `{from}`"));
@@ -1502,7 +1502,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             }
             println!("moved scope `{from}` to `{}`: {n} definitions renamed, recompiled none", if to.is_empty() { "the top level" } else { to });
         }
-        // `tern mv a b c dest::` moves definitions into a scope, names kept.
+        // `caudle mv a b c dest::` moves definitions into a scope, names kept.
         "mv" if rest.len() >= 2 && rest[rest.len() - 1].ends_with("::") && !rest[0].ends_with("::") => {
             let to = rest[rest.len() - 1].trim_end_matches("::");
             if !to.is_empty() {
@@ -1517,7 +1517,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         }
         "mv" if has("--dry-run") => {
             let plain: Vec<&String> = rest.iter().filter(|a| *a != "--dry-run").collect();
-            let [old, new] = plain.as_slice() else { return Err("usage: tern mv OLD NEW --dry-run  (one definition)".into()) };
+            let [old, new] = plain.as_slice() else { return Err("usage: caudle mv OLD NEW --dry-run  (one definition)".into()) };
             let d = db.get(old)?;
             if db.names.contains_key(new.as_str()) {
                 return Err(format!("the name `{new}` is taken"));
@@ -1534,7 +1534,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         }
         "mv" if rest.len() == 2 && rest[0] == rest[1] => return Err(format!("`{}` is already called that", rest[0])),
         "mv" => {
-            let [old, new] = rest else { return Err("usage: tern mv OLD NEW   |   tern mv OLDSCOPE:: NEWSCOPE::".into()) };
+            let [old, new] = rest else { return Err("usage: caudle mv OLD NEW   |   caudle mv OLDSCOPE:: NEWSCOPE::".into()) };
             let n = db.mv(old, new)?;
             // A bundle that names the old function now means the new one.
             let all = bundles(db);
@@ -1562,7 +1562,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 .values()
                 .filter(|d| match rest.first() {
                     Some(t) => d.item.name.contains(t.trim_end_matches("::")),
-                    None => !tern::stdlib::is_std(&d.item.name),
+                    None => !caudle::stdlib::is_std(&d.item.name),
                 })
                 .map(|d| {
                     let note = if check::is_builtin(&d.item.name) && matches!(d.item.kind, ItemKind::Fn(_) | ItemKind::RustFn { .. }) {
@@ -1599,7 +1599,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             print!("{}", texts.join("\n"));
         }
         "deps" | "users" => {
-            let [name] = rest else { return Err(format!("usage: tern {cmd} NAME")) };
+            let [name] = rest else { return Err(format!("usage: caudle {cmd} NAME")) };
             db.get(name)?;
             let mut ids: Vec<usize> = if cmd == "users" {
                 db.dependents(name)
@@ -1634,17 +1634,17 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
         }
         "bundle" => bundle_command(db, rest)?,
         "build" if rest.first().map(|s| s.as_str()) == Some("--wasm") => {
-            let Some(dir) = rest.get(1) else { return Err("usage: tern build --wasm DIR NAME...".into()) };
+            let Some(dir) = rest.get(1) else { return Err("usage: caudle build --wasm DIR NAME...".into()) };
             println!("{}", wasm::build(db, Path::new(dir), &rest[2..])?);
         }
         "build" => {
-            let [flag, out] = rest else { return Err("usage: tern build -o FILE".into()) };
+            let [flag, out] = rest else { return Err("usage: caudle build -o FILE".into()) };
             if flag != "-o" {
-                return Err("usage: tern build -o FILE".into());
+                return Err("usage: caudle build -o FILE".into());
             }
             build(db, Path::new(out))?;
         }
-        other => return Err(format!("unknown command `{other}`; run `tern help`")),
+        other => return Err(format!("unknown command `{other}`; run `caudle help`")),
     }
     Ok(())
 }
@@ -1668,7 +1668,7 @@ extern "C" {
 }
 
 fn main() {
-    // Writing to a pipe whose reader has gone (`tern ls | head`) ends the
+    // Writing to a pipe whose reader has gone (`caudle ls | head`) ends the
     // process quietly, as it does for any command-line tool.
     #[cfg(unix)]
     unsafe {

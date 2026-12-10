@@ -1,4 +1,4 @@
 target/
 dist/
-tern/
+caudle/
 Cargo.lock

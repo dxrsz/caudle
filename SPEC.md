@@ -1,34 +1,34 @@
-# Tern: language and tool reference
+# Caudle: language and tool reference
 
-This is everything a model needs to write Tern. There are no source files. A
+This is everything a model needs to write Caudle. There are no source files. A
 program is a set of definitions held in a database, and you change it by
-submitting definitions to `tern put`.
+submitting definitions to `caudle put`.
 
 ## Working with the database
 
-Every command takes `--db DIR` first: `tern --db work.db ls`. The database is a
+Every command takes `--db DIR` first: `caudle --db work.db ls`. The database is a
 **directory** (created if missing; delete it with `rm -r`). Without `--db` the
-directory is `$TERN_DB`, or `./tern.db`.
+directory is `$CAUDLE_DB`, or `./caudle.db`.
 
 | Command | Effect |
 |---|---|
-| `tern index [SCOPE]` | The scopes as a tree, each definition as its one-line signature. The way to see what a program contains. A database of more than 300 definitions shows its scopes with counts; `tern index SCOPE` lists one, `--depth N` limits nesting, `--all` lists everything. |
-| `tern find ...` | Definitions by `--name PATTERN` (`*` matches anything), `--sig TEXT` (text in the signature, such as a type's name), `--text TEXT` (text in the body, with the lines), `--uses NAME` (direct users) or `--reaches NAME` (uses it through any chain of calls). `--makes STRUCT` lists where a struct is constructed. `--in SCOPE` limits the search. Options combine. `--text` searches bodies, not the comment above a definition or its first line. |
-| `tern ls [TEXT]` | One-line signatures of all definitions (or those whose name contains TEXT). |
-| `tern show NAME...` | The text of definitions, ready to edit and `put` back. A scope's name (`money` or `money::`) shows everything in it; `--all` shows everything. |
-| `tern put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). |
-| `tern rm NAME...` | Remove definitions (`SCOPE::` for a whole scope). Refused while anything else uses them. |
-| `tern mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `tern mv NAME... SCOPE::` moves several into a scope, keeping their names; `tern mv OLD:: NEW::` moves a whole scope. |
-| `tern add-param 'NAME: TYPE' FN...` | Give functions a new last parameter and make every caller supply it, through as many levels of callers as it takes. See "Changing many definitions at once". |
-| `tern add-field STRUCT 'NAME: TYPE' --default EXPR` | Give a struct a new last field and set it to the default everywhere one is made (`Struct { ... }`), as one checked write. `--dry-run` to look first. |
-| `tern rm-param FN NAME` | Take a parameter away from a function and its argument away from every call. Refused while the function still uses it. `--dry-run` to look first. |
-| `tern replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. |
-| `tern test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test; `--list` says where each stands; `--uncovered [SCOPE]` lists the functions no passing test called when it last ran. |
-| `tern deps NAME` / `tern users NAME` | What NAME relies on / what relies on NAME. |
-| `tern run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
+| `caudle index [SCOPE]` | The scopes as a tree, each definition as its one-line signature. The way to see what a program contains. A database of more than 300 definitions shows its scopes with counts; `caudle index SCOPE` lists one, `--depth N` limits nesting, `--all` lists everything. |
+| `caudle find ...` | Definitions by `--name PATTERN` (`*` matches anything), `--sig TEXT` (text in the signature, such as a type's name), `--text TEXT` (text in the body, with the lines), `--uses NAME` (direct users) or `--reaches NAME` (uses it through any chain of calls). `--makes STRUCT` lists where a struct is constructed. `--in SCOPE` limits the search. Options combine. `--text` searches bodies, not the comment above a definition or its first line. |
+| `caudle ls [TEXT]` | One-line signatures of all definitions (or those whose name contains TEXT). |
+| `caudle show NAME...` | The text of definitions, ready to edit and `put` back. A scope's name (`money` or `money::`) shows everything in it; `--all` shows everything. |
+| `caudle put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). |
+| `caudle rm NAME...` | Remove definitions (`SCOPE::` for a whole scope). Refused while anything else uses them. |
+| `caudle mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `caudle mv NAME... SCOPE::` moves several into a scope, keeping their names; `caudle mv OLD:: NEW::` moves a whole scope. |
+| `caudle add-param 'NAME: TYPE' FN...` | Give functions a new last parameter and make every caller supply it, through as many levels of callers as it takes. See "Changing many definitions at once". |
+| `caudle add-field STRUCT 'NAME: TYPE' --default EXPR` | Give a struct a new last field and set it to the default everywhere one is made (`Struct { ... }`), as one checked write. `--dry-run` to look first. |
+| `caudle rm-param FN NAME` | Take a parameter away from a function and its argument away from every call. Refused while the function still uses it. `--dry-run` to look first. |
+| `caudle replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. |
+| `caudle test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test; `--list` says where each stands; `--uncovered [SCOPE]` lists the functions no passing test called when it last ran. |
+| `caudle deps NAME` / `caudle users NAME` | What NAME relies on / what relies on NAME. |
+| `caudle run` | Run `fn main()`. Standard input and output are the program's. Code runs compiled where it can; anything just edited is interpreted for that run. |
 
-`tern COMMAND --help` prints that command's options. Other commands exist (`view`, `check`, `status`, `warm`, `build -o FILE`,
-`reindex`; see `tern help`) but are not needed to write programs.
+`caudle COMMAND --help` prints that command's options. Other commands exist (`view`, `check`, `status`, `warm`, `build -o FILE`,
+`reindex`; see `caudle help`) but are not needed to write programs.
 
 Rules for `put`:
 
@@ -80,7 +80,7 @@ fn main() {
   use a context (see "Contexts").
 - A definition may have the same name as a built-in function and then takes
   its place in calls. Write `@name(...)` to call the built-in regardless. This
-  includes the stored names listed at the end, such as `sort_ints`; `tern ls`
+  includes the stored names listed at the end, such as `sort_ints`; `caudle ls`
   marks every definition that does this.
 - Comments are kept: the block above a definition, and comments inside a
   body. A comment at the end of a line of code is moved to the line above
@@ -122,18 +122,18 @@ test money::percent_rounds_down {
   calls must exist: to write a test first, put a stub of the function in
   the same write and watch the test fail.
 - Tests that do not finish within a few seconds of a write are `pending`;
-  `tern test` finishes them, giving each up to 20 seconds before it is
+  `caudle test` finishes them, giving each up to 20 seconds before it is
   stopped and counted as failing. A test left pending is not tried again by
-  later writes until it, or something it depends on, changes. `tern test` exits with an error while any test
+  later writes until it, or something it depends on, changes. `caudle test` exits with an error while any test
   fails.
 - Write small tests of single functions. A test that drives the whole
   program is rerun by almost every change; a test of one function is rerun
   only when that function, or something it calls, changes.
 - A test should depend only on what it is given: it cannot read input, and
   one that calls a `rust fn` which looks at the outside world may be skipped
-  when it should not be (`tern test --all` reruns everything).
+  when it should not be (`caudle test --all` reruns everything).
 - Nothing can call a test, and tests are not part of the program that
-  `tern run` runs or `tern build` builds. `tern find --reaches NAME` lists
+  `caudle run` runs or `caudle build` builds. `caudle find --reaches NAME` lists
   the tests that cover a definition.
 - `expect` is only for tests. In a function, use `if` and `fault`.
 - In a test, `?` on a result that is an error fails the test with that
@@ -204,9 +204,9 @@ fn handle(req: Request) {
   needed far down: a time zone, a locale, a verbosity. When a deeply
   called helper needs a new input, a context changes two or three
   definitions: the helper reads it, and whoever has the value sets it.
-  Passing a parameter instead changes every function in between (`tern
+  Passing a parameter instead changes every function in between (`caudle
   add-param` does that for you). A parameter is visible in each signature; a
-  context is not, though `tern find --reaches NAME` lists everything that
+  context is not, though `caudle find --reaches NAME` lists everything that
   depends on it. Prefer a parameter when few functions are in between.
 
 ### Changing many definitions at once
@@ -217,7 +217,7 @@ callers one by one or rewrite a dump of the program with a script. Say what
 you want:
 
 ```
-tern add-param 'zone: text' format_time --from Request.zone
+caudle add-param 'zone: text' format_time --from Request.zone
 ```
 
 This gives `format_time` a new last parameter `zone: text`, then visits every
@@ -233,7 +233,7 @@ So the parameter is threaded up every chain of calls until it reaches a
 function that has the value. It is one write: checked whole, applied whole,
 or refused with nothing changed and the reasons listed.
 
-- Several functions can be named at once: `tern add-param 'zone: text' format_time
+- Several functions can be named at once: `caudle add-param 'zone: text' format_time
   log::stamp --from Request.zone`.
 - `--from TYPE.field` is optional. Without it the parameter goes all the way
   up. `main` cannot take parameters, so if a chain reaches it, give
@@ -249,15 +249,15 @@ or refused with nothing changed and the reasons listed.
   change, or if the name is already a variable in a function on the way.
 
 A struct that gains a field needs every `Struct { ... }` that makes one to
-set it. `tern add-field Basket 'note: text' --default '""'` adds the field and
+set it. `caudle add-field Basket 'note: text' --default '""'` adds the field and
 does that in one write; then change the places that should set something
 else.
 
-For the same small edit in many places, `tern replace OLD NEW` changes the
-text in every definition that has it, as `tern show` prints them:
+For the same small edit in many places, `caudle replace OLD NEW` changes the
+text in every definition that has it, as `caudle show` prints them:
 
 ```
-tern replace 'to_text(t, "UTC")' 'to_text(t, zone)' --in report --dry-run
+caudle replace 'to_text(t, "UTC")' 'to_text(t, zone)' --in report --dry-run
 ```
 
 It prints the lines it changes. The result is checked like any `put`, so an
@@ -291,7 +291,7 @@ fn main() {
 ```
 
 - Write a definition's scope either with a `scope NAME` line before it or in
-  its own name: `fn money::convert::to_cents(...)`. `tern show` uses the
+  its own name: `fn money::convert::to_cents(...)`. `caudle show` uses the
   second form, so every definition it prints can be put back on its own.
 - **A name means the nearest definition of that name**: one in the same
   scope, else in the scope around it, and so on out to the top level. So
@@ -311,7 +311,7 @@ fn main() {
   its own scope and the scopes inside it, not elsewhere.
 - What a name means is settled when the definition is written. Adding a
   nearer definition of the same name later does not change stored code;
-  `tern show` then prints the longer name that still means the same.
+  `caudle show` then prints the longer name that still means the same.
 - `fn main()` is at the top level.
 - Source text is UTF-8. A program has no access to its command line or
   environment except through a `rust fn`.
@@ -341,7 +341,7 @@ For a set, use `map[K, bool]` with `has`.
 
 **Memory is freed for you**, as soon as nothing uses a value any more; there
 is nothing to call and nothing to declare. (Two exceptions: a `rust type`
-value is never freed, and neither is a Tern struct, enum or map that has been
+value is never freed, and neither is a Caudle struct, enum or map that has been
 passed to a `rust fn` as an opaque value.)
 
 ## Values, and changing them
@@ -395,7 +395,7 @@ rename(mine.songs[0], "Prelude")     // fn rename(mut s: Song, title: text)
 
 - A `mut` parameter can be of any type, an `int` included, and can be given a
   whole new value: `fn next_id(mut counter: int) -> int { counter += 1; return counter }`.
-- Nothing marks the call. Read the signature (`tern ls NAME` or `tern show
+- Nothing marks the call. Read the signature (`caudle ls NAME` or `caudle show
   NAME`): a parameter without `mut` is never changed by the call.
 - One variable cannot be given to two `mut` parameters of the same call.
 - Every argument is evaluated, in order, before anything is changed. So
@@ -506,7 +506,7 @@ match distance("0,0", "3,4") {
   `return ok(num(a)? + num(b)?)`, `g(f(x)?)`, `if f(x)? > 3 { ... }`. When it
   meets an error, nothing more of that expression is evaluated.
 - `match` on a result has the arms `ok(value)` and `err(message)` (also
-  accepted capitalised, which is how `tern show` prints them).
+  accepted capitalised, which is how `caudle show` prints them).
   `is_ok(r)` tests without unpacking. An arm binds each field to one name; if
   the value is a tuple, take it apart inside the arm: `Ok(p) { let (a, b) = p }`.
 
@@ -666,7 +666,7 @@ continue
   interpreter, compiled code and a release build, so do not rely on a program
   reaching a particular depth. Interpreted in a browser the limit is 1,000
   calls.
-- `x += e` is stored, and shown by `tern show`, as `x = x + e`. Because that
+- `x += e` is stored, and shown by `caudle show`, as `x = x + e`. Because that
   reads the left side twice, the left side may not contain a call: write
   `let i = next(c)` and then `xs[i] += 5`.
 - `let _ = f()` discards a value. `_` may be used any number of times and
@@ -799,10 +799,10 @@ printed before a fault is still written.
 
 ## The standard library
 
-More functions come with every database, written in Tern, in the scope
+More functions come with every database, written in Caudle, in the scope
 `std`. Call them by their plain names: a name that is not one of your
-definitions is looked for there. `tern index std::` lists them with their
-signatures, `tern show std::NAME` prints one, and `tern find --in std --sig
+definitions is looked for there. `caudle index std::` lists them with their
+signatures, `caudle show std::NAME` prints one, and `caudle find --in std --sig
 TEXT` searches them. A definition of your own with the same name takes its
 place.
 
@@ -830,7 +830,7 @@ place.
 **Numbers and text.** `clamp(x, lo, hi)`, `gcd(a, b)`, `pow_int(base, n)`,
 and `lines(t)` (a text's lines, without their ends).
 
-**Built into the language** (these work on several types, which a Tern
+**Built into the language** (these work on several types, which a Caudle
 function cannot):
 
 | Call | Gives |
@@ -846,7 +846,7 @@ function cannot):
 | `sin cos tan exp ln log10 ceil` (one float), `atan2(y, x)` | As named. |
 
 **Modules.** Larger parts of the library are scopes inside `std`, called with
-the scope's name: `json::parse(t)`, `date::iso(d)`. `tern index std::json`
+the scope's name: `json::parse(t)`, `date::iso(d)`. `caudle index std::json`
 lists a module with a line about each function.
 
 | Module | What it has |
@@ -861,7 +861,7 @@ lists a module with a line about each function.
 
 | Call | Gives |
 |---|---|
-| `args()` | The program's arguments (`list[text]`); empty under `tern run`. |
+| `args()` | The program's arguments (`list[text]`); empty under `caudle run`. |
 | `env(name)` | An environment variable, or `""`. |
 | `read_file(path)` | `result[text]`: the whole file. |
 | `write_file(path, t)`, `append_file(path, t)` | `result[int]`: the bytes written. |
@@ -879,19 +879,19 @@ Two things are documented separately, since most programs need neither:
 
 - **Rust.** A definition can be a `rust fn` whose body is Rust, crates from
   crates.io can be used (`crate regex = "1"`), Rust types can be held as
-  values, and Rust can call Tern functions back. Read `tern help rust`
+  values, and Rust can call Caudle functions back. Read `caudle help rust`
   before using any of it.
 - **A browser.** Functions can be built into a WebAssembly page, compiled or
-  interpreted with live reload. Read `tern help browser`.
+  interpreted with live reload. Read `caudle help browser`.
 
 ## Faults
 
 A fault prints `fault: message` to standard error and exits with code 2. Under
-`tern run` a second line names the function and shows the source line:
+`caudle run` a second line names the function and shows the source line:
 
 ```
 fault: list index 3 is out of range (length 3)
-  at pick, line 2 of `tern show pick`: return xs[i]
+  at pick, line 2 of `caudle show pick`: return xs[i]
 ```
 
 ## The more explicit stored names

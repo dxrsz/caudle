@@ -41,12 +41,12 @@ fn main() {
   print(len(values({"x": [1], "y": [2, 3]})[1]) + len(sorted(keys({"b": 1, "a": 2}))))
   print(str(sum([1.5, 2.5])) + " " + str(max([1.0, 7.5])) + " " + str(min([1.0, 7.5])) + " " + str(ceil(1.2)) + " " + str(floor(exp(ln(8.0)) + 0.5)) + " " + str(round(sin(0.0) + cos(0.0) + tan(0.0) + atan2(0.0, 1.0) + log10(100.0))))
 
-  let path = env("TERN_STD_TMP") + "/std_test.txt"
+  let path = env("CAUDLE_STD_TMP") + "/std_test.txt"
   match write_file(path, "one\ntwo\n") { ok(n) { print(n) } err(e) { print(e) } }
   match append_file(path, "three\n") { ok(n) { print(n) } err(e) { print(e) } }
   match read_file(path) { ok(t) { print(join(lines(t), "+")) } err(e) { print(e) } }
-  match list_dir(env("TERN_STD_TMP")) { ok(names) { print(contains(names, "std_test.txt")) } err(e) { print(e) } }
+  match list_dir(env("CAUDLE_STD_TMP")) { ok(names) { print(contains(names, "std_test.txt")) } err(e) { print(e) } }
   match remove_file(path) { ok(_) { print(file_exists(path)) } err(e) { print(e) } }
   match read_file(path) { ok(_) { print("?") } err(e) { print(starts_with(e, "no such file: ")) } }
-  print(env("TERN_NO_SUCH_VARIABLE") == "" && now() > 1700000000 && clock() >= 0.0)
+  print(env("CAUDLE_NO_SUCH_VARIABLE") == "" && now() > 1700000000 && clock() >= 0.0)
 }

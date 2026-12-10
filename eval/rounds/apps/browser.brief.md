@@ -1,6 +1,6 @@
-# Brief: Tern logic for the browser
+# Brief: Caudle logic for the browser
 
-Build a library of Tern functions meant to run inside a web page as
+Build a library of Caudle functions meant to run inside a web page as
 WebAssembly: a **Markdown-to-HTML renderer** (headings, paragraphs, emphasis,
 code spans and fenced code blocks, links, ordered and unordered lists with
 nesting, block quotes, HTML escaping) plus a few helpers a page would call
@@ -15,8 +15,8 @@ module is running.
   working Rust crate, Node script and shell script that do exactly this for a
   different set of functions: copy and adapt it. You may read everything in
   that folder.
-- The interpreted flavour needs the `tern` Rust library as a path dependency.
-  It is at `<the tern repository>` (the example's Cargo.toml points at it
+- The interpreted flavour needs the `caudle` Rust library as a path dependency.
+  It is at `<the caudle repository>` (the example's Cargo.toml points at it
   with a relative path; use the absolute one). You may depend on it. Do not
   read its source.
 - The machine already has `clang` with a wasm32 target, the

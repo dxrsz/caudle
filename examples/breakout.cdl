@@ -1,15 +1,15 @@
-// Breakout, written in Tern, drawn through the Rust crate `minifb`.
+// Breakout, written in Caudle, drawn through the Rust crate `minifb`.
 //
 // The Rust below is the whole of the Rust: open a window, fill rectangles,
 // show the frame, read three keys. The game itself (state, physics,
-// collisions, scoring, what to draw) is Tern.
+// collisions, scoring, what to draw) is Caudle.
 //
 // Keys: left and right arrows (or A and D) move, space launches or restarts,
 // escape quits.
 //
-// Environment, for testing: TERN_AUTOPLAY=1 lets the game play itself,
-// TERN_FRAMES=n stops after n frames, TERN_HEADLESS=1 runs with no window,
-// TERN_SHOT=file.bmp saves the last frame.
+// Environment, for testing: CAUDLE_AUTOPLAY=1 lets the game play itself,
+// CAUDLE_FRAMES=n stops after n frames, CAUDLE_HEADLESS=1 runs with no window,
+// CAUDLE_SHOT=file.bmp saves the last frame.
 
 crate minifb = "0.29"
 
@@ -330,9 +330,9 @@ fn finished(g: Game) -> bool {
 }
 
 fn main() {
-  let limit = env_int("TERN_FRAMES", 0)
-  let headless = env_int("TERN_HEADLESS", 0) == 1
-  let auto = headless || env_int("TERN_AUTOPLAY", 0) == 1
+  let limit = env_int("CAUDLE_FRAMES", 0)
+  let headless = env_int("CAUDLE_HEADLESS", 0) == 1
+  let auto = headless || env_int("CAUDLE_AUTOPLAY", 0) == 1
   var g = new_game()
   if headless {
     while !finished(g) && g.frame < if limit > 0 { limit } else { 200000 } {
@@ -341,7 +341,7 @@ fn main() {
     report(g)
     return
   }
-  let s = open_screen("Breakout in Tern", screen_w(), screen_h())
+  let s = open_screen("Breakout in Caudle", screen_w(), screen_h())
   while true {
     var input = Input { left: false, right: false, launch: false }
     if auto {
@@ -355,7 +355,7 @@ fn main() {
     if !present(s) { break }
     if limit > 0 && g.frame >= limit { break }
   }
-  let shot = env_text("TERN_SHOT")
+  let shot = env_text("CAUDLE_SHOT")
   if len(shot) > 0 { save_bmp(s, shot) }
   report(g)
 }

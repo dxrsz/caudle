@@ -1,7 +1,7 @@
 # Task: extend an existing order book
 
 The database `work.db` already holds a working limit order book written in
-Tern. Read it first (`tern ls`, `tern show --all`). Its current behaviour is
+Caudle. Read it first (`caudle ls`, `caudle show --all`). Its current behaviour is
 described in "Current behaviour" below. **Change the existing program** so
 that it also does what "New behaviour" describes. Everything not mentioned
 there must keep working exactly as before.

@@ -17,9 +17,9 @@ new_ok = old_ok = old_all = 0
 k = 1
 while os.path.isdir(os.path.join(root, "snap", lang, "%02d" % k)) and os.path.isdir(os.path.join(hid, "%02d" % k)):
     snap = os.path.join(root, "snap", lang, "%02d" % k)
-    # Snapshots leave out the tool itself; a Tern one needs it to run.
-    if lang == "tern" and not os.path.exists(os.path.join(snap, "tern")):
-        os.symlink(os.path.join(root, "tern", "tern"), os.path.join(snap, "tern"))
+    # Snapshots leave out the tool itself; a Caudle one needs it to run.
+    if lang == "caudle" and not os.path.exists(os.path.join(snap, "caudle")):
+        os.symlink(os.path.join(root, "caudle", "caudle"), os.path.join(snap, "caudle"))
     passed = []
     for j in range(1, k + 1):
         script = open(os.path.join(hid, "%02d.in" % j)).read()

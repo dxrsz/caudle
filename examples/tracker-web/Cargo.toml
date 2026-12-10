@@ -4,12 +4,12 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-# Interpret the Tern functions and pick up changes to them while the page is
+# Interpret the Caudle functions and pick up changes to them while the page is
 # open, instead of compiling them in.
-hot = ["dep:tern", "dep:gloo-timers"]
+hot = ["dep:caudle", "dep:gloo-timers"]
 
 [dependencies]
-tern = { path = "../..", optional = true }
+caudle = { path = "../..", optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 leptos = { version = "0.8", features = ["csr"] }
 gloo-net = { version = "0.6", features = ["http"] }

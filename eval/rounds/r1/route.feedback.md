@@ -1,4 +1,4 @@
-# Feedback: Tern, "cheapest routes on a grid"
+# Feedback: Caudle, "cheapest routes on a grid"
 
 Result: the whole program (11 definitions, ~150 lines) was accepted on the first
 `put` and matched the TASK.md example on the first run. I also diffed it against
@@ -13,7 +13,7 @@ final newline).
   that a trailing `\n` does not create an extra empty last line, that a missing
   final newline is fine, and that empty interior lines are kept as `""`. It is
   also unstated whether `\r` is stripped (I assumed not). One sentence would fix this.
-- **`--db` is not documented.** The command table shows `tern put` and so on,
+- **`--db` is not documented.** The command table shows `caudle put` and so on,
   and TASK told me to use `--db work.db`, but SPEC never mentions the flag, the
   default database location, or that the "database" is a directory (I found out
   when `rm t.db` failed with "is a directory").
@@ -60,13 +60,13 @@ final newline).
   name the function or line. In a larger program that would be hard to find.
 - Interface-change refusal message is long but genuinely useful:
   `error in fn `main` (stored; it uses an interface this write changes, so
-  resubmit it in the same write; line numbers are those of `tern show`): line 2:
+  resubmit it in the same write; line numbers are those of `caudle show`): line 2:
   argument 1 of `k` must be text, found int`. Good.
 - `checked 2 of 3 definitions` after a put was slightly puzzling at first (it
   means only affected definitions were re-checked); not explained in SPEC.
-- `tern show` rewrites code into the expanded form (`var v: int = 0`,
+- `caudle show` rewrites code into the expanded form (`var v: int = 0`,
   `text_len(t)`), and drops comments inside bodies. Expected from SPEC, but it
-  means I keep my own scratch file (prog.tn) as the readable source.
+  means I keep my own scratch file (prog.cdl) as the readable source.
 
 ## Mistakes
 

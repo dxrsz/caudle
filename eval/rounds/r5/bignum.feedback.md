@@ -1,6 +1,6 @@
 # Feedback: bignum task
 
-Result: the program (6 definitions, ~75 lines in `prog.tern`) was accepted on the first
+Result: the program (6 definitions, ~75 lines in `prog.caudle`) was accepted on the first
 `put` and gave the expected output for the TASK example on the first run. I then
 checked it against Python on 3000 random lines (all commands, 1-300 digit operands,
 leading zeros, out-of-range n, over-long POW bases, extra spaces): byte-identical.

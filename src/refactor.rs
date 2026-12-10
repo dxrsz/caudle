@@ -473,7 +473,7 @@ pub fn rm_param(db: &mut Db, target: &str, name: &str) -> R<(String, usize)> {
     db.load(&[id])?;
     db.load(&users)?;
     let mut item = db.defs[&id].item.clone();
-    let ItemKind::Fn(f) = &mut item.kind else { return Err(format!("`{target}` is not a function written in Tern")) };
+    let ItemKind::Fn(f) = &mut item.kind else { return Err(format!("`{target}` is not a function written in Caudle")) };
     let Some(at) = f.params.iter().position(|p| p.name == name) else {
         return Err(format!("`{target}` has no parameter called `{name}`"));
     };

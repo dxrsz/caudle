@@ -14,5 +14,5 @@ A command-line spreadsheet. Input lines are commands:
 
 Cells recompute when what they depend on changes, in dependency order, and
 cycles are detected and reported rather than looping. Decide and document the
-details yourself. Aim for several hundred lines of Tern across many
+details yourself. Aim for several hundred lines of Caudle across many
 definitions. No network. No Rust.

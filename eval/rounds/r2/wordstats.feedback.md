@@ -1,4 +1,4 @@
-# Feedback: building wordstats in Tern
+# Feedback: building wordstats in Caudle
 
 The program (3 definitions: `is_letter`, `scan_line`, `main`) was accepted by the first `put` and gave the right output on the first `run`. I then checked it against a Python reference implementation on 9 inputs: the TASK example, empty input, blank lines only, no final newline, CRLF, non-ASCII bytes with digits and underscores, ties at the top-10 cutoff, 300 random lines with punctuation, and 1000 lines × 6 words. All 9 matched byte for byte. The 1000-line run took about 0.03 s.
 
@@ -26,7 +26,7 @@ The program (3 definitions: `is_letter`, `scan_line`, `main`) was accepted by th
   - ``an empty map needs a type here: write `let m: map[text, int] = {}` `` (excellent: it gives the fix)
   - `` `+` cannot be applied to text and int `` (it could suggest `str(...)`)
   - `` `f` must end with `return` on every path (it returns int) ``. This was only shown once the earlier error in the same function was removed (see Spec problems).
-- The runtime fault output is good: `fault: list index 5 is out of range (length 1)` followed by `at main, line 3 of `tern show main``.
+- The runtime fault output is good: `fault: list index 5 is out of range (length 1)` followed by `at main, line 3 of `caudle show main``.
 - Mildly surprising: `show` reformats the code. It expands `n += 1` to `n = n + 1`, adds types to every `let`/`var`, and splits one-line `if` blocks. That's fine, but the text you get back is not the text you wrote.
 - `put` output (`ok  fn ... (added)`, `checked 3 of 3 definitions`) is clear.
 

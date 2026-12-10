@@ -1,4 +1,4 @@
-# Feedback: order book in Tern
+# Feedback: order book in Caudle
 
 ## Spec problems
 - `fields(t)` vs `fields(t, " ")`: clear, and the two-argument form was exactly what TASK.md needed (spaces only, so a tab makes the line rejected). No complaint, but the spec could say explicitly whether `fields(t)` also splits on `\r`.

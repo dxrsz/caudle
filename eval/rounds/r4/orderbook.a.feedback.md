@@ -1,4 +1,4 @@
-# Feedback: limit order book in Tern
+# Feedback: limit order book in Caudle
 
 Result: the program (13 definitions, ~190 lines) was accepted by the first `put` and
 matched the TASK.md example on the first run. I cross-checked it against an independent
@@ -36,8 +36,8 @@ cancels, BOOK/TOP, blank lines, bad fields, reused ids, leading zeros, notional 
   judge their quality.
 
 ## Mistakes
-- None in Tern. My only error was in a Python one-liner test generator (backslash inside
-  an f-string), which was my own scripting, not Tern.
+- None in Caudle. My only error was in a Python one-liner test generator (backslash inside
+  an f-string), which was my own scripting, not Caudle.
 
 ## What worked well
 - The spec is compact and precise about the things that matter for exact-output tasks:

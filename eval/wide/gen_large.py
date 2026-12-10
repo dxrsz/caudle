@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """The larger version of gen.py: the same kind of pricing system at about ten
-times the size, organised in scopes (Tern) and modules (Rust).
+times the size, organised in scopes (Caudle) and modules (Rust).
 
 usage: gen_large.py OUT [RULES_PER_FAMILY] [SEED]
 
 Twelve families of rules. Each family has three helpers of its own, which
 differ in shape from family to family, and its rules call those as well as
-the shared helpers. In Tern a rule is a scope, `rules::retail::r017`, holding
+the shared helpers. In Caudle a rule is a scope, `rules::retail::r017`, holding
 `base`, `discount`, `charge`, `total`, `valid` and `line`; in Rust it is the
 module `rules::retail::r017` with the same functions.
 
@@ -67,7 +67,7 @@ def rule(k):
 
 fams = [family(f, n) for f, n in enumerate(FAMILIES)]
 N = len(fams) * PER
-TY = {"tern": {"int": "int", "bool": "bool", "Order": "Order"}, "rust": {"int": "i64", "bool": "bool", "Order": "&Order"}}
+TY = {"caudle": {"int": "int", "bool": "bool", "Order": "Order"}, "rust": {"int": "i64", "bool": "bool", "Order": "&Order"}}
 
 
 def fn(lang, name, params, lets, result, ret="int", pyname=None, mangle=lambda s: s):
@@ -76,7 +76,7 @@ def fn(lang, name, params, lets, result, ret="int", pyname=None, mangle=lambda s
         body = "".join(f"    {fix(l)}\n" for l in lets) + f"    return {fix(result)}\n"
         return f"def {pyname or name}({', '.join(n for n, _ in params)}):\n{body}\n"
     ps = ", ".join(f"{n}: {TY[lang][t]}" for n, t in params)
-    if lang == "tern":
+    if lang == "caudle":
         return f"fn {name}({ps}) -> {TY[lang][ret]} {{\n" + "".join(f"  let {l}\n" for l in lets) + f"  return {result}\n}}\n\n"
     return f"pub fn {name}({ps}) -> {TY[lang][ret]} {{\n" + "".join(f"    let {l};\n" for l in lets) + f"    {result}\n}}\n\n"
 
@@ -118,7 +118,7 @@ def rule_fns(lang, F, R, after):
             ["start = base(o.qty, o.price)", f"net = clamp(start - discount(start, o.tier{passes['discount']}), 0, start)"],
             f"round_to(net + charge(net{passes['charge']}), {R['step']})", pyname=P + "total", mangle=mg)
     s += fn(lang, "valid", [("o", "Order")], [], f"clamp(o.qty, 1, {R['maxq']}) == o.qty", ret="bool", pyname=P + "valid", mangle=mg)
-    if lang == "tern":
+    if lang == "caudle":
         s += f'fn line(o: Order) -> text {{\n  return tag("{R["tag"]}", o.code) + " " + money(total(o))\n}}\n\n'
     elif lang == "rust":
         s += f'pub fn line(o: &Order) -> String {{\n    format!("{{}} {{}}", tag("{R["tag"]}", o.code), money(total(o)))\n}}\n\n'
@@ -136,7 +136,7 @@ PD = {"0": "0", "false": "False", '""': '""'}
 def family_dispatch(lang, F):
     s = ""
     for what, ret, default in WHAT:
-        if lang == "tern":
+        if lang == "caudle":
             s += f"fn {what}_for(o: Order) -> {ret} {{\n" + "".join(f"  if o.rule == {R['k']} {{ return {R['p']}::{what}(o) }}\n" for R in F["rules"]) + f"  return {default}\n}}\n\n"
         elif lang == "rust":
             s += f"pub fn {what}_for(o: &Order) -> {RT[ret]} {{\n    match o.rule {{\n" + "".join(f"        {R['k']} => {R['p']}::{what}(o),\n" for R in F["rules"]) + f"        _ => {RD[default]},\n    }}\n}}\n\n"
@@ -148,7 +148,7 @@ def family_dispatch(lang, F):
 def top_dispatch(lang):
     s = ""
     for what, ret, default in WHAT:
-        if lang == "tern":
+        if lang == "caudle":
             s += f"fn {what}_for(o: Order) -> {ret} {{\n  let family = o.rule / {PER}\n" + "".join(f"  if family == {i} {{ return rules::{F['name']}::{what}_for(o) }}\n" for i, F in enumerate(fams)) + f"  return {default}\n}}\n\n"
         elif lang == "rust":
             s += f"pub fn {what}_for(o: &Order) -> {RT[ret]} {{\n    match o.rule / {PER} {{\n" + "".join(f"        {i} => rules::{F['name']}::{what}_for(o),\n" for i, F in enumerate(fams)) + f"        _ => {RD[default]},\n    }}\n}}\n\n"
@@ -182,13 +182,13 @@ def write(path, text):
 
 
 def emit(dir, after):
-    # Tern: one file of definitions, placed in scopes.
-    t = helpers("tern", after) + top_dispatch("tern") + main("tern", after)
+    # Caudle: one file of definitions, placed in scopes.
+    t = helpers("caudle", after) + top_dispatch("caudle") + main("caudle", after)
     for F in fams:
-        t += f"\nscope rules::{F['name']}\n\n" + family_fns("tern", F, after) + family_dispatch("tern", F)
+        t += f"\nscope rules::{F['name']}\n\n" + family_fns("caudle", F, after) + family_dispatch("caudle", F)
         for R in F["rules"]:
-            t += f"scope rules::{F['name']}::{R['p']}\n\n" + rule_fns("tern", F, R, after)
-    write(f"{dir}/system.tn", t)
+            t += f"scope rules::{F['name']}::{R['p']}\n\n" + rule_fns("caudle", F, R, after)
+    write(f"{dir}/system.cdl", t)
     # Python: one flat file.
     p = "import sys\n\n\n" + helpers("py", after)
     for F in fams:

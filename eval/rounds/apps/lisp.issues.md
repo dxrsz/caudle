@@ -1,6 +1,6 @@
-# Tern issues found while building a Lisp interpreter
+# Caudle issues found while building a Lisp interpreter
 
-All measurements are on macOS arm64 with the `tern` in this folder. "interp" =
+All measurements are on macOS arm64 with the `caudle` in this folder. "interp" =
 `run --interp --no-warm`, "compiled" = `warm` then `run --no-warm`, "release" =
 `build -o FILE` then the executable.
 
@@ -14,11 +14,11 @@ it, so memory should stay flat. It does not:
 
 | program | what it does per iteration | leaked per iteration |
 |---|---|---|
-| `map.tn` | make a `map[int,int]`, set one key, drop it | ~450 B interp/compiled, ~128 B release |
-| `big.tn` | `let b = big(i) + big(1)`, drop it | ~96 B, all modes |
-| `box.tn` | call `fn g(i) -> Box { return Box { xs: [i] } }`, drop the result | ~80 B, all modes |
-| `result_list.tn` | call `fn g(i) -> result[list[int]] { return ok([i]) }`, drop it | ~80 B, all modes |
-| `walk.tn` | walk a 2-cell enum chain with `while going { match cur { P(a, d) { cur = d } else { going = false } } }` | ~112 B, all modes |
+| `map.cdl` | make a `map[int,int]`, set one key, drop it | ~450 B interp/compiled, ~128 B release |
+| `big.cdl` | `let b = big(i) + big(1)`, drop it | ~96 B, all modes |
+| `box.cdl` | call `fn g(i) -> Box { return Box { xs: [i] } }`, drop the result | ~80 B, all modes |
+| `result_list.cdl` | call `fn g(i) -> result[list[int]] { return ok([i]) }`, drop it | ~80 B, all modes |
+| `walk.cdl` | walk a 2-cell enum chain with `while going { match cur { P(a, d) { cur = d } else { going = false } } }` | ~112 B, all modes |
 
 What I narrowed down while probing (each a variant run in release):
 - A list or text made inside a callee and returned *inside* a struct, enum,
@@ -39,7 +39,7 @@ evaluator. I did not find a full workaround.
 
 ### 2. The release executable has a far smaller stack than `run`, and dies with a bare SIGSEGV. Severity: crash
 
-Repro: `repro/release_stack/run.sh` with `prog.tn` (non-tail recursion through
+Repro: `repro/release_stack/run.sh` with `prog.cdl` (non-tail recursion through
 `result` and `?` over an enum chain, the shape of a tree-walking evaluator).
 Largest depth that runs:
 
@@ -50,13 +50,13 @@ Largest depth that runs:
 | release | ~260,000 | SIGSEGV, exit 139, **no message at all** |
 
 The same happens in the Lisp. With the Lisp's own depth guard turned off, `(define (sum n) (if (= n 0) 0 (+ n (sum (- n 1)))))` runs to n ≈ 165,000 (interp), ≈ 2,380,000
-(compiled), ≈ 34,700 (release). A program that works under `tern run` can segfault
+(compiled), ≈ 34,700 (release). A program that works under `caudle run` can segfault
 as a built executable, 40-70 times shallower. Expected: release at least as deep
 as compiled, or a readable error.
 
 ### 3. Stack overflow loses output that was already printed, in every mode. Severity: confusing / loses output
 
-Repro: `repro/release_stack/lost_output.tn` prints a line and then recurses 10^8
+Repro: `repro/release_stack/lost_output.cdl` prints a line and then recurses 10^8
 deep. In no mode does the printed line appear: interp and compiled show only the
 Rust abort text, and release shows nothing. A `fault` keeps earlier output (the spec says so, and
 I saw it). Stack overflow is not a fault, so the program's output vanishes. In
@@ -66,7 +66,7 @@ limit, below.)
 
 ### 4. `let _ = expr` is an ordinary name, so it cannot be used twice. Severity: confusing but correct?
 
-Repro: `repro/underscore/prog.tn`. Two `let _ = f(...)` in one function (or one
+Repro: `repro/underscore/prog.cdl`. Two `let _ = f(...)` in one function (or one
 nested inside a loop below another) are refused: "`_` is already defined in this
 scope or an enclosing one". In a tuple pattern `_` really is a discard:
 `let (_, b) = ...` followed by `let (_, c) = ...` is accepted. I expected `_` to
@@ -87,7 +87,7 @@ but the asymmetry cost me a failed `put`.
   Putting `show` output back is not always a no-op. `show` adds `let g: Env = global_env()`,
   and the explicit annotation adds `Env` to the definition's stored `@deps`, so
   `put` reports `main` as "replaced". Putting my original source back flips it
-  again. So a definition's deps (and `tern deps` output) depend on whether a
+  again. So a definition's deps (and `caudle deps` output) depend on whether a
   `let` was annotated. Harmless, but it makes "is my source in sync with the db?" checks noisy.
 - `_`: the spec mentions `_` only for tuple parts ("`_` skips a part") and match
   arms. It does not say whether `let _ = ...` discards (it doesn't, see bug 4).
@@ -121,7 +121,7 @@ but the asymmetry cost me a failed `put`.
 
 ## What I built
 
-A Lisp interpreter: 48 definitions, ~1,100 non-blank lines of Tern (source in
+A Lisp interpreter: 48 definitions, ~1,100 non-blank lines of Caudle (source in
 `src/`, database `app.db`, release build `./lisp`). It reads all of stdin and
 evaluates each form. Errors print `error (form at line N): ...` and evaluation
 continues with the next form.
@@ -172,4 +172,4 @@ Speed (`tests/programs.scm`): interp 11.4 s, compiled 1.5 s, release 1.1 s. Abou
 
 Not done: no memory reclamation fix (bug 1), so long runs use about 1.8 GB per
 million Lisp calls. No floats, characters, vectors, `quasiquote`, macros, or
-`call/cc`. `eq?` on pairs is always false (Tern has no reference identity).
+`call/cc`. `eq?` on pairs is always false (Caudle has no reference identity).

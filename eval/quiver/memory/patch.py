@@ -1,5 +1,5 @@
 import sys,re
-src=open('tern.db/cache/release.c').read()
+src=open('caudle.db/cache/release.c').read()
 def replace_fn(s, head, new):
     i=s.index(head); j=s.index('{',i); d=0; k=j
     while True:
@@ -19,7 +19,7 @@ static void bp_report(void){ fprintf(stderr,"[alloc] %zu blocks, %zu MB\\n",bp_c
   fprintf(stderr,"  words: %zu blocks %zu MB; bytes: %zu blocks %zu MB\\n",bp_kindc[1],bp_kindb[1]>>20,bp_kindc[0],bp_kindb[0]>>20);
   for(int i=0;i<40;i++) if(bp_hist[i]) fprintf(stderr,"  size<=%d: %zu blocks, %zu KB\\n", i<32? i*16 : 1<<(i-22), bp_hist[i], bp_histb[i]>>10);}
 static void *tr_block_new(size_t n, int kind) {
-  if (!tr_gc_ready) { tr_gc_ready = 1; if (getenv("TERN_ALLOC_STATS")) atexit(bp_report); }
+  if (!tr_gc_ready) { tr_gc_ready = 1; if (getenv("CAUDLE_ALLOC_STATS")) atexit(bp_report); }
   size_t need = (TR_HEAD + n + TR_PAD + 15) & ~(size_t)15;
   if ((size_t)(bp_end - bp_at) < need) {
     size_t chunk = need > ((size_t)64<<20) ? need : (size_t)64<<20;
