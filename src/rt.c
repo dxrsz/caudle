@@ -1074,6 +1074,20 @@ API int64_t tr_repeat(int64_t v, int64_t n) {
   return out;
 }
 
+/* Keeps a list's first `n` items, and its room for more. */
+API int64_t tr_truncate(int64_t lw, int64_t n) {
+  tr_list *l = (tr_list *)lw;
+  if (n < 0 || n > l->len) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "truncate: cannot keep %lld items of a list of %lld", (long long)n, (long long)l->len);
+    tr_die(msg);
+  }
+  if (TR_H(lw)->refs)
+    for (int64_t i = n; i < l->len; i++) tr_drop(l->d[i]);
+  l->len = n;
+  return 0;
+}
+
 API int64_t tr_reverse(int64_t lw) {
   tr_list *l = (tr_list *)lw;
   for (int64_t a = 0, b = l->len - 1; a < b; a++, b--) {
@@ -1820,6 +1834,7 @@ API int64_t tr_eprint(int64_t tw) {
 
 API int64_t tr_exit(int64_t code) {
   /* (Like a fault, `exit` frees nothing on its way out.) */
+  if (getenv("CAUDLE_RC_STATS")) fprintf(stderr, "[rc] not counted: the program ended by `exit`, which frees nothing on its way out\n");
   tr_dying_of_fault = 1;
   fflush(stdout);
   exit((int)code);

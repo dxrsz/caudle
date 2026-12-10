@@ -1012,6 +1012,7 @@ Lists:
 | `remove_at(xs, i)` | Removes and returns the item at `i`; later items move down. |
 | `slice(xs, from, to)` | A new list of positions `from` up to but not including `to`. |
 | `reverse(xs)` | Reverses in place. |
+| `truncate(xs, n)` | Keeps the first `n` items in place, and the list's room: filling it again allocates nothing. Faults if `n` is negative or more than `len(xs)`. |
 | `repeat(v, n)` | A new list of `n` copies of `v`. `repeat(repeat(0, cols), rows)` is a grid whose rows are separate. |
 | `sort(xs)` | Sorts a `list[int]`, `list[float]` or `list[text]` in place, ascending (text in byte order; a float that is not a number comes last). |
 | `order(xs)` | For a `list[int]`, `list[float]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
@@ -1080,7 +1081,7 @@ written in place (`|x| ...`).
 | `any(xs, f)`, `all(xs, f)`, `count(xs, f)` | Whether `f` holds for one, for all; for how many. |
 | `position(xs, f)` | The position of the first item `f` holds for, or -1. |
 | `reduce(xs, start, f)` | `f(f(f(start, x0), x1), ...)`. |
-| `clear(xs)` | Empties a list where it is (`xs` is a `var` or other place). |
+| `clear(xs)` | Empties a list where it is (`xs` is a `var` or other place), keeping its room: `truncate(xs, 0)`. |
 | `extend(xs, ys)` | Adds every item of `ys` to the end of `xs`, where it is. |
 | `sum_by(xs, f)`, `min_by(xs, f)`, `max_by(xs, f)` | The sum of `f(x)` (ints); the item with the least or greatest `f(x)`. |
 | `first(xs)`, `last(xs)` | The first or last item (a fault if there is none). |
@@ -1190,6 +1191,12 @@ with `CAUDLE_COPY_STATS=1` to see how much was copied:
 If the number is large, find the second holder (a `let` of the whole
 value, a struct that still has it in a field) and drop it, or read what you
 need from it first.
+
+`CAUDLE_RC_STATS=1` prints, as the program ends, how many blocks of memory
+it made and how many were never freed (none, unless the tool has a bug);
+`CAUDLE_RC_CHECK=1` also faults at any use of a block after it was freed.
+A program ended by `exit` or a fault frees nothing on its way out, so no
+count is given for it.
 
 ## The more explicit stored names
 

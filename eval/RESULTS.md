@@ -1404,3 +1404,38 @@ move the round-twelve scripting VM, which had already taken its ints
 out of its `Value` lists and whose `Value` has variants of two fields.
 Not covered: floats, text and larger numbers in such an enum, enums with
 a variant of two or more fields, and structs in lists, each still a block.
+
+## Round fourteen (builder): a logistics simulator on lists of structs
+
+A road network, Dijkstra, trucks with a state enum, an event queue for a
+simulated week, statistics and CSV: 60 definitions, 26 tests, written
+too in Python and C. Byte-identical to Python on the first attempt;
+every way of running agreed; nothing leaked. As the agent measured
+(best of 5; this ran on the build before small enum values were held
+in their words):
+
+| | small | large | event-heavy |
+|---|---:|---:|---:|
+| C -O2, same algorithm as the final Caudle | 0.06 s, 4.0 MB | 1.72 s, 15.0 MB | 0.18 s, 36 MB |
+| Caudle, as first written | 0.30 s, 5.9 MB | 7.16 s, 25.0 MB | 0.63 s, 71 MB |
+| Caudle, after ten steps of tuning | 0.10 s, 5.9 MB | 2.43 s, 24.5 MB | 0.29 s, 94 MB |
+| Python 3.9 | 1.75 s, 15.5 MB | 39.5 s, 35.2 MB | 6.96 s, 142 MB |
+
+The finding is the one earlier rounds pointed at, now measured: the
+program as anyone would write it, with lists of structs and a heap of
+structs, was 3.2 times C, and 5.4 of its 7.16 seconds was one block per
+struct. Getting to 1.4 times C meant giving the natural data up for
+packed ints and one list per field, and memory stayed 1.6 to 2.6 times
+C. Of what remains against C, bounds checks are about a quarter. A
+scattered read of a struct's field is 4 times C (210 ms against 52 ms
+for 50 million): each struct is its own block.
+
+Bugs, all small: a program ended by `exit` printed no block count (it
+now says why); `clear` threw the list's room away (it and a new
+`truncate` keep it). Not fixed: `rm-param` leaves a caller's variable
+unused without saying so; a `var` only ever assigned is not noted; a
+definition that takes a library function's place gets no note.
+
+Asked for and not there: structs held in a list without a block each;
+generic structs; a heap of anything but ints; `sort_by` with a function
+written in place; `add-param` for a `mut` parameter.

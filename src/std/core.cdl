@@ -78,9 +78,9 @@ fn extend[T](mut xs: list[T], ys: list[T]) {
   for y in ys { push(xs, y) }
 }
 
-// Empties a list where it is.
+// Empties a list where it is, keeping its room for the next items.
 fn clear[T](mut xs: list[T]) {
-  xs = []
+  truncate(xs, 0)
 }
 
 // The item `f` gives the smallest number for (the first such); faults on an empty list.

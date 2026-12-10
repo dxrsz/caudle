@@ -808,4 +808,9 @@ both "29 -1 -1 "; reg $? "? on an option: a variable named none does not stand i
 r4 'struct Box { items: list[int] }\nfn main() {\n  var a = [1, 2, 3, 4, 5]\n  let h = a\n  var bx = Box { items: [7, 4, 9] }\n  let hb = bx\n  for i in 2..0 { bx.items[i] = 1 }\n  var t = 0\n  for i in 0..3 {\n    let f = |q: int| q * 2\n    t += f(a[i])\n  }\n  print(t + hb.items[0] + bx.items[0])\n  for i in 0..4 {\n    if i == 0 { fault("early") }\n    a[i] = 9\n  }\n  print(h[0])\n}\n' > /dev/null
 "$T" --db "$W/r4.db" build -o "$W/lift3" > /dev/null 2>&1; CAUDLE_COPY_STATS=1 "$W/lift3" > "$W/lift3.out" 2>&1; grep -q '^26$' "$W/lift3.out" && grep -q 'fault: early' "$W/lift3.out" && grep -q ' 0 values were copied' "$W/lift3.out"; reg $? "a counted loop: a function written in place builds; no copy for an empty range or before a fault"
 
+r4 'fn main() {\n  var xs = ["a", "b", "c", "d"]\n  let held = xs\n  truncate(xs, 2)\n  push(xs, "z")\n  var ns = [1, 2, 3]\n  clear(ns)\n  push(ns, 9)\n  print(join(xs, "") + join(held, "") + str(len(ns)) + str(ns[0]))\n}\n' > /dev/null
+both "abzabcd19 "; reg $? "truncate and clear keep a list's first items where it is, and leave what else holds it alone"
+r4 'fn main() {\n  print(1)\n  exit(3)\n}\n' > /dev/null
+CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -q 'not counted: the program ended by `exit`'; reg $? "a program ended by exit says its blocks were not counted"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
