@@ -678,8 +678,10 @@ program is `quiver/built-values/quiver.tn`; grades per ticket are in
   throw the copy away on failure, and to keep transactions, checkpoints and
   undo as stored snapshots: simple and safe under value semantics, and it
   costs allocation. Every block is freed.
-- It used the new features: 4 functions with type parameters, 9 contexts
-  that code changes, and `match` as a value in 41 places.
+- It made little use of what the language pass added: one function with a
+  type parameter, 4 contexts that code changes (of 8 contexts), `match` as
+  a value once, and `copy` never. It used `mut` parameters throughout: 142
+  functions have one.
 - What its developer reported as awkward: a crash in the interpreter on
   reading a map-typed context outside any `with` (fixed since, with a
   test); definitions dropped when a source file kept beside the database
