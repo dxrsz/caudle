@@ -50,7 +50,7 @@ an event loop, a parser) drives a Tern program.
 
 ```
 // Rust reads the file; Tern decides what to do with each line.
-rust fn each_line(path: text, state: Totals, visit: fn(Totals, text)) {
+rust fn each_line(path: text, mut state: Totals, visit: fn(mut Totals, text)) {
     if let Ok(contents) = std::fs::read_to_string(path) {
         for line in contents.lines() {
             visit(state, line);
@@ -60,13 +60,13 @@ rust fn each_line(path: text, state: Totals, visit: fn(Totals, text)) {
 
 struct Totals { lines: int, bytes: int }
 
-fn count(t: Totals, line: text) {
+fn count(mut t: Totals, line: text) {
   t.lines += 1
   t.bytes += len(line)
 }
 
 fn main() {
-  let t = Totals { lines: 0, bytes: 0 }
+  var t = Totals { lines: 0, bytes: 0 }
   each_line("notes.txt", t, count)
   print(t.lines)
 }
@@ -77,9 +77,13 @@ fn main() {
   argument is passed as `&str` and a `text` result comes back as `&str`.
 - A value of any other Tern type (a struct, enum, map, `big`, `result`, a
   list of structs) crosses as `tern::Any`: Rust cannot look inside it, but can
-  keep it, copy it, pass it to a callback, and return it. That is how state
-  reaches a callback: `state` above is a `tern::Any` in Rust and a `Totals`
-  again in `count`.
+  keep it, copy it, pass it to a callback, and return it. Like any value, it
+  is its own: a callback that changes one changes its own copy.
+- State that callbacks change is a `mut` parameter, as above. In Rust it is a
+  `tern::Mut`: the caller's value, where it is. Rust can pass it to a
+  callback whose parameter is `mut`, as many times as it likes, and nothing
+  else; it is good until the `rust fn` returns. `t` in `main` has the counts
+  afterwards.
 - While a `rust fn` is running with a `rust type` value, that value is lent
   to it. Using the same value again before it returns (passing it twice, or
   a callback calling a `rust fn` with it) is a fault. Give the callback what

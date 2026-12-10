@@ -74,9 +74,9 @@ fn main() {
 - A function that returns a value must end in `return` on every path (or in a
   call to `fault`).
 - Definitions may refer to each other in any order and may be recursive.
-- There are no global variables. Pass state as arguments; a struct or list
-  passed to a function is shared, not copied, so the function can change it.
-  For a setting that many functions need but few should have to pass along,
+- There are no global variables. Pass state as arguments. A function cannot
+  change what it is given unless the parameter says so: `mut game: Game`
+  (see "Values, and changing them"). For a setting that many functions need but few should have to pass along,
   use a context (see "Contexts").
 - A definition may have the same name as a built-in function and then takes
   its place in calls. Write `@name(...)` to call the built-in regardless. This
@@ -309,19 +309,85 @@ For a set, use `map[K, bool]` with `has`.
 **Ints wrap around silently** when a result does not fit in 64 bits (about
 9.2e18). Nothing faults. If a sum or product can exceed that, use `big`.
 
-**Memory is freed for you.** A value is kept for as long as the program can
-still reach it and is freed some time after that; there is nothing to call
-and nothing to declare. A loop that builds a new list, text or map on every
-pass does not use more memory on every pass. (Two exceptions: a `rust type`
+**Memory is freed for you**, as soon as nothing uses a value any more; there
+is nothing to call and nothing to declare. (Two exceptions: a `rust type`
 value is never freed, and neither is a Tern struct, enum or map that has been
 passed to a `rust fn` as an opaque value.)
 
-Lists, maps, structs, tuples and enum values are **references**: assigning or passing
-one does not copy it, and a change made through one name is visible through
-the others. This is true however you got the name: after `let o = orders[i]`,
-`o.qty = 0` changes the order in the list (`let` only stops `o` itself being
-pointed elsewhere), and a function may assign to the fields of a struct
-parameter (`p.pos += 1`) though not to the parameter itself.
+## Values, and changing them
+
+**Every value is its own.** Giving a list, map, struct or tuple another name,
+passing it to a function, returning it, or storing it in something else gives
+a separate value. A change to one is never seen through another.
+
+```
+var a = [1, 2, 3]
+var b = a
+push(b, 4)               // a is still [1, 2, 3]
+
+var first = songs[0]
+first.title = "Intro"    // songs[0] is unchanged: `first` is a copy
+songs[0].title = "Intro" // this changes the list's own item
+```
+
+This costs nothing until one of them is changed: the two names share the
+same memory, and only a change to a value that is still shared copies it
+(one level: the list, not what its items hold).
+
+**What can be changed.** A change (`x.f = v`, `xs[i] = v`, `m[k] = v`, `push`,
+`pop`, `insert`, `remove_at`, `remove`, `reverse`, `sort`, `sort_by`,
+`heap_push`, `heap_pop`) is made to a `var`, to a `mut` parameter, or to a
+field, item or map entry of one, as deep as you like:
+`album.songs[i].tags["mood"] = 2`. Everything else never changes, and the
+checker says so with the fix:
+
+| This never changes | Because | To change it |
+|---|---|---|
+| a `let` | it is a name for one value | declare it with `var` |
+| a parameter | the function was given a value, not the caller's variable | declare it `mut name: type` |
+| a `for` or `match` variable | it is a copy of the item or field | change the item itself: `xs[i].f = v` |
+| what a call returned | it has no name; the change would be lost | put it in a `var` |
+
+**`mut` parameters.** A function that changes its caller's value says so in
+its signature, and the caller passes something that can be changed:
+
+```
+fn add_song(mut album: Album, title: text) {
+  push(album.songs, Song { title: title, tags: {} })
+  album.count += 1
+}
+
+var mine = new_album("Mine")
+add_song(mine, "Intro")              // `mine` has the song
+add_song(albums[2], "Outro")         // so does the album in the list
+rename(mine.songs[0], "Prelude")     // fn rename(mut s: Song, title: text)
+```
+
+- A `mut` parameter can be of any type, an `int` included, and can be given a
+  whole new value: `fn next_id(mut counter: int) -> int { counter += 1; return counter }`.
+- Nothing marks the call. Read the signature (`tern sig NAME`): a parameter
+  without `mut` is never changed by the call.
+- One variable cannot be given to two `mut` parameters of the same call.
+- Every argument is evaluated, in order, before anything is changed. So
+  `append_all(xs, xs)` (with `mut` on the first) appends the list as it was.
+- To change a copy inside a function, make one: `var mine = given`.
+
+**Write a copy back if the original should have it.** The slip to watch for
+is changing a copy and expecting the original to follow:
+
+```
+var side = book.pages        // a copy
+push(side, page)             // book.pages does not have the page
+book.pages = side            // now it does
+
+push(book.pages, page)       // better: change it where it is
+```
+
+The checker notes a copy that is changed and then never used. It cannot see
+every case, so prefer changing things by their full path.
+
+**A `for` loop runs over the list as it was** when the loop began. Changing
+the list inside the loop does not change what the loop visits.
 
 Text is bytes. Nothing requires it to be UTF-8: `input()`, `len`, `ord`,
 `substr` and the rest work on any bytes, and `is_alpha` and friends are false
@@ -433,7 +499,10 @@ print(g(21))
 
 - Only named functions are values. There are no anonymous functions and
   nothing is captured: to give a function state, pass the state as an
-  argument (`fn(game: Game, key: int)`).
+  argument.
+- A `mut` parameter is part of the type: `fn on_key(mut game: Game, key: int)`
+  is a `fn(mut Game, int)`, and is called with something that can be changed.
+  It is a different type from `fn(Game, int)`.
 - A function value is called through a variable or parameter: `f(x)`. To call
   one held in a struct field or a list, put it in a `let` first.
 - `rust fn`s are values too, and function values cannot be compared.
@@ -475,8 +544,8 @@ One statement per line (or separate with `;`). A line may continue after a
 binary operator, or anywhere inside `( )` or `[ ]`.
 
 ```
-let x = 5                 // cannot be reassigned; the type is inferred
-var total = 0             // can be reassigned
+let x = 5                 // never changes; the type is inferred
+var total = 0             // can be given a new value, and changed in place
 let xs: list[int] = []    // an empty list or map needs its type from the context
 let m: map[text, int] = {}
 total = total + x
@@ -505,14 +574,12 @@ continue
 - In `for i in a..b`, the whole of `a` and `b` are the bounds: `0..n + 1` runs
   to `n`.
 - `for i in a..b` runs zero times when `a >= b`.
-- `for x in xs` looks at positions 0, 1, 2, ... for as long as they exist, so
-  items pushed during the loop are visited too.
+- `for x in xs` visits the items the list had when the loop began; `x` is a
+  copy of each. To change the items, loop over positions:
+  `for i in 0..len(xs) { xs[i].done = true }`.
 - There is no `++` and no `? :`. Write `x += 1`, and for a choice between two
   values `let size = if n > 9 { "big" } else { "small" }` (each branch is one
-  expression; `else if` chains are allowed). Choosing between two lists this
-  way gives another name for the chosen list, not a copy.
-- `var side = book.bids` makes `side` another name for the same list:
-  `side[0].qty = 1` changes the book.
+  expression; `else if` chains are allowed).
 - Recursion hundreds of thousands of calls deep is fine in a native program.
   Deeper than the stack allows is a fault ("recursion is too deep"), with
   whatever was printed before it kept. How deep that is differs between the
@@ -596,7 +663,7 @@ Lists:
 | `remove_at(xs, i)` | Removes and returns the item at `i`; later items move down. |
 | `slice(xs, from, to)` | A new list of positions `from` up to but not including `to`. |
 | `reverse(xs)` | Reverses in place. |
-| `repeat(v, n)` | A new list of `n` copies of `v`. A list or struct `v` is shared by all positions, not copied: build a grid by pushing a fresh `repeat(0, cols)` for each row. |
+| `repeat(v, n)` | A new list of `n` copies of `v`. `repeat(repeat(0, cols), rows)` is a grid whose rows are separate. |
 | `sort(xs)` | Sorts a `list[int]` or `list[text]` in place, ascending (text in byte order). |
 | `order(xs)` | For a `list[int]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
 | `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the **name** of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`. Stable. |
