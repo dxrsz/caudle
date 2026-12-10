@@ -23,7 +23,10 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-58";
+pub const VERSION: &str = "cgen-59";
+
+/// Set for a release unit that `run --lines` will profile.
+pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -807,6 +810,12 @@ impl<'a> Gen<'a> {
         }
         self.out.push_str(s);
         self.out.push('\n');
+    }
+
+    /// Whether this code keeps `tr_at` current: development code, and a
+    /// built program made to be profiled by line.
+    fn marks(&self) -> bool {
+        !self.release || MARKS.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn temp_as(&mut self, r: Repr, value: &str) -> String {
@@ -1758,7 +1767,7 @@ impl<'a> Gen<'a> {
                 for id in &lent {
                     self.line(&format!("tr_ctx_unlend(INT64_C({id}));"));
                 }
-                if !self.release && !matches!(callee, Callee::Rt(_)) {
+                if self.marks() && !matches!(callee, Callee::Rt(_)) {
                     self.line(&format!("tr_at = INT64_C({});", self.at));
                 }
                 // A list or map the runtime made without knowing what it holds.
@@ -2090,9 +2099,34 @@ impl<'a> Gen<'a> {
             found.push((p.clone(), *writes, l.clone()));
         }
         found.sort_by(|a, b| a.0.cmp(&b.0));
-        // (One list for each local: two fields of one struct would each
-        // make the struct this code's own, and move the other.)
-        found.dedup_by(|a, b| a.0 .0 == b.0 .0);
+        // (Two fields of one struct would each make the struct this code's
+        // own, and move the other: so where one of several is written, the
+        // struct is made this code's own first, once, and stays so, the
+        // loop taking it nowhere.)
+        let mut k = 0;
+        while k < found.len() {
+            let n = found[k..].iter().take_while(|f| f.0 .0 == found[k].0 .0).count();
+            if n > 1 {
+                let holder = match &found[k].2.kind {
+                    EK::Field(o, _, _) if matches!(o.kind, EK::Local(..)) && found[k..k + n].iter().all(|f| f.0 .1.len() == 1) && std::env::var("CAUDLE_ONE_LIFT").is_err() => Some((**o).clone()),
+                    _ => None,
+                };
+                match holder {
+                    Some(o) => {
+                        if found[k..k + n].iter().any(|f| f.1 > 0) {
+                            let at = self.place(&o, &mut Vec::new().into_iter());
+                            self.line(&format!("tr_own((int64_t){at});"));
+                        }
+                    }
+                    None => {
+                        found.drain(k + 1..k + n);
+                        k += 1;
+                        continue;
+                    }
+                }
+            }
+            k += n;
+        }
         for (path, _, l) in found {
             let now = self.word(&l);
             if now.owned || now.r != Repr::W {
@@ -2233,7 +2267,7 @@ impl<'a> Gen<'a> {
         }
         self.scopes.push(Vec::new());
         self.ind += 1;
-        if !self.release {
+        if self.marks() {
             self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
         }
         self.line(&format!("v{slot} = {lo};"));
@@ -2329,7 +2363,7 @@ impl<'a> Gen<'a> {
     }
 
     fn stmt_inner(&mut self, s: &Stmt) {
-        if !self.release {
+        if self.marks() {
             self.at = self.tag + s.line as i64;
             self.line(&format!("tr_at = INT64_C({});", self.at));
         }
@@ -2485,7 +2519,7 @@ impl<'a> Gen<'a> {
                 self.line("for (;;) {");
                 self.ind += 1;
                 // The condition is on the `while` line, each time round.
-                if !self.release {
+                if self.marks() {
                     self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
                 }
                 let c = self.expr(c);
@@ -2557,7 +2591,7 @@ impl<'a> Gen<'a> {
                 self.line(&format!("for (; {i} < tr_list_len({h}); {i}++) {{"));
                 self.scopes.push(Vec::new());
                 self.ind += 1;
-                if !self.release {
+                if self.marks() {
                     self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
                 }
                 let Ty::List(of) = &list.ty else { unreachable!() };
@@ -2823,7 +2857,8 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
 }
 
 fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize], only: Option<&BTreeSet<usize>>, visible: bool) -> String {
-    let mut c = format!("#define TR_STATIC\n{}{runtime}\n", if rust.is_empty() && !visible { "" } else { "#define TR_EXTERN\n" });
+    let profile = if MARKS.load(std::sync::atomic::Ordering::Relaxed) { "#define TR_PROFILE\n" } else { "" };
+    let mut c = format!("#define TR_STATIC\n{profile}{}{runtime}\n", if rust.is_empty() && !visible { "" } else { "#define TR_EXTERN\n" });
     // A struct of N numbers held as the numbers, and one taken out of a
     // block this code owned.
     for k in 1..=16 {
@@ -2880,7 +2915,7 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
     INSTS.with(|i| *i.borrow_mut() = unbox.then(Insts::default));
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
-        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: String::new(), own: None, fixed: Vec::new() };
+        let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: ((*id as i64) << 24) - db.defs[id].item.line as i64, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: String::new(), own: None, fixed: Vec::new() };
         g.function(f);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {}\n{}{}", db.defs[id].item.name, g.lambdas, g.out));
@@ -2903,7 +2938,7 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
         let label: String = db.defs[&id].item.name.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
         let named = if visible { String::new() } else { format!(" __asm__(\"caudle_{label}_{id}_for{k}\")") };
         heads.push_str(&format!("static {head}{named};\n"));
-        let mut g = Gen { db, release: true, unbox, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: 0, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: format!("i{k}"), own: Some(head), fixed };
+        let mut g = Gen { db, release: true, unbox, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: ((id as i64) << 24) - db.defs[&id].item.line as i64, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: format!("i{k}"), own: Some(head), fixed };
         g.function(&def);
         c.push_str(&g.statics);
         bodies.push_str(&format!("// {} for types\n{}{}", db.defs[&id].item.name, g.lambdas, g.out));

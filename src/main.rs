@@ -289,7 +289,7 @@ fn report_lines(dir: &std::path::Path, names: &[String]) {
             }
         }
     };
-    eprintln!("[lines] where the program was, {ticks} times looked at 1 ms apart (a line is charged for the built-ins it calls):");
+    eprintln!("[lines] where the program was, {ticks} times looked at 1 ms apart (a line is charged for the built-ins it calls and for what it frees):");
     show("  time:".into(), &|c| c.2, ticks);
     show(format!("  blocks made ({blocks} in all):"), &|c| c.1, blocks);
 }
@@ -709,9 +709,49 @@ fn test_report(db: &mut Db, only: &[String], all: bool, budget: Option<std::time
     Ok(!failing.is_empty())
 }
 
+/// `caudle run --lines`: the program built as `caudle build` builds it, but
+/// keeping its position, and run; then where it was and what it made.
+fn run_lines(db: &mut Db, given: &[String]) -> R<()> {
+    let main = main_id(db)?;
+    let cache = db.dir.join("cache");
+    let (prog, counts) = (cache.join("lines-prog"), cache.join("lines.out"));
+    cgen::MARKS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let made = build_at(db, &prog, main);
+    cgen::MARKS.store(false, std::sync::atomic::Ordering::Relaxed);
+    made?;
+    let size = db.names.values().copied().max().map_or(0, |m| m + 1);
+    let mut names = vec![String::new(); size];
+    for (n, id) in &db.names {
+        names[*id] = n.clone();
+    }
+    let dir = db.dir.clone();
+    db.unlock();
+    let _ = std::fs::remove_file(&counts);
+    let status = std::process::Command::new(&prog).args(given).env("CAUDLE_LINES_OUT", &counts).status().map_err(|e| format!("{}: {e}", prog.display()))?;
+    let text = std::fs::read_to_string(&counts).unwrap_or_default();
+    for l in text.lines() {
+        let v: Vec<i64> = l.split(' ').filter_map(|x| x.parse().ok()).collect();
+        if let [at, blocks, ticks] = v[..] {
+            unsafe { (*(&raw mut LINES)).push((at, blocks, ticks)) };
+        }
+    }
+    report_lines(&dir, &names);
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(c) => std::process::exit(c),
+        None => Err("the program was stopped by a signal".into()),
+    }
+}
+
 fn build(db: &mut Db, out: &Path) -> R<()> {
     let start = Instant::now();
     let main = main_id(db)?;
+    let built = build_at(db, out, main)?;
+    println!("built {} from {built} definitions in {} ms", out.display(), start.elapsed().as_millis());
+    Ok(())
+}
+
+fn build_at(db: &mut Db, out: &Path, main: usize) -> R<usize> {
     // Only what `main` can reach is built.
     let reached = tests::closure(db, main);
     let ids: Vec<usize> = reached.iter().copied().filter(|id| db.defs.contains_key(id)).collect();
@@ -727,9 +767,7 @@ fn build(db: &mut Db, out: &Path) -> R<()> {
     let unit = cgen::release_unit(db, Some(main), native::RUNTIME, &rust_fns, Some(&reached), false);
     std::fs::write(&src, unit).map_err(|e| format!("{}: {e}", src.display()))?;
     native::executable(&src, out, &extra)?;
-    let built = ids.iter().filter(|id| !matches!(db.defs[id].item.kind, ItemKind::Test(_))).count();
-    println!("built {} from {built} definitions in {} ms", out.display(), start.elapsed().as_millis());
-    Ok(())
+    Ok(ids.iter().filter(|id| !matches!(db.defs[id].item.kind, ItemKind::Test(_))).count())
 }
 
 fn select<'a>(db: &'a mut Db, args: &[String]) -> R<Vec<&'a db::Def>> {
@@ -1827,6 +1865,11 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 std::env::set_var("CAUDLE_RUN_ARGS", given.iter().map(|a| format!("{a}\x1f")).collect::<String>());
             }
             let mix = rest.iter().position(|a| a == "--mix").and_then(|i| rest.get(i + 1)).and_then(|v| v.parse().ok());
+            // (By line: the built program is what is measured, unless
+            // the interpreter is asked for.)
+            if has("--lines") && !has("--interp") && mix.is_none() {
+                return run_lines(db, given);
+            }
             run(db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix, has("--lines"))?
         }
         "bundle" => bundle_command(db, rest)?,

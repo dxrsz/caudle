@@ -1740,3 +1740,35 @@ The order book against C, looked at again (0.25 s against 0.14 s): C
 compiler flags change nothing; putting the generator's nested one-number
 struct into its parent by hand gains 4%; the time is in `fill` and `rest`,
 which reach a price level through two lists and three structs on each line.
+
+Round twenty-one (builder: a regular expression engine, Pike-style, with a
+grep/extract/log-statistics tool over it; 106 definitions, 99 regex cases).
+All ways of running agreed, nothing leaked, no compiler bug; two modules
+"went in with no errors" and the refactoring commands all worked. Speed, on
+its bench: C 0.45 s, first-written 1.25 s (2.8x), tuned 0.36 s. But the
+tuned figure includes two changes to the algorithm; C given the same two
+runs in 0.18 s, so like for like the tuned program is 2x C, and getting
+there "meant turning clear code with thread structs into manual index
+arithmetic ... and a hand-inlined copy of a function". The builder's
+judgement: in Rust or Go the first version would probably have been within
+1.5x of C without that. Its first wish is the one every builder has had: to
+work on a list held in a struct field without paying for the way there on
+each write.
+
+Acted on:
+- `run --lines` measured development code, some thirty times slower than a
+  built program on tight loops and not evenly: it gave two `swap` lines 3%
+  each where taking them out of the built program saved 19%. It now builds
+  the program as `build` does, keeping its position, and measures that.
+  On the first-written regex tool it now puts 21% on `clist = nlist` (the
+  freeing of the old list of threads), which the old report did not show.
+- `exit` ends a function that returns a value, as `fault` does.
+- A loop that indexes several lists held in one struct has them all read
+  into C locals (it was one list for each struct): 5% on the tuned tool.
+
+Tried and not kept: giving a list's length a C type of its own, so that the
+C compiler need not read it again after each write of an item. No
+measurable change on the regex tool, the order book, the simulator or the
+spreadsheet. With allocation counts, compiler flags and nested structs
+already ruled out, the remaining factor of two is the way to the data:
+several loads and a check for each `a.b[i].c`, where C keeps a pointer.

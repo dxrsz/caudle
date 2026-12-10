@@ -630,7 +630,7 @@ pub fn free_names(e: &Expr, out: &mut Vec<String>) {
 pub fn diverges(x: &Expr) -> bool {
     match &x.kind {
         EK::Leave(_) => true,
-        EK::Call(n, _, Callee::Rt(_)) => n.trim_start_matches('@') == "fault",
+        EK::Call(n, _, Callee::Rt(_)) => matches!(n.trim_start_matches('@'), "fault" | "exit"),
         _ => false,
     }
 }
@@ -3258,7 +3258,7 @@ impl<'a> Ck<'a> {
                     if t == Ty::Unit {
                         return e(line, "the branches of an `if` used as a value must produce a value (or leave: `return ...`, `fault(...)`)".into());
                     }
-                    if matches!(b.kind, EK::Leave(_)) || matches!(&b.kind, EK::Call(n, _, _) if n.trim_start_matches('@') == "fault") {
+                    if matches!(b.kind, EK::Leave(_)) || matches!(&b.kind, EK::Call(n, _, _) if matches!(n.trim_start_matches('@'), "fault" | "exit")) {
                         self.expr(b, None)?;
                     } else {
                         self.want(b, &t, "the `else` branch")?;

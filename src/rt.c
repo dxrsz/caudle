@@ -49,6 +49,13 @@ API int64_t tr_at;
 API void (*tr_where)(int64_t at);
 /* Called before the program ends by `exit` or a fault. */
 API void (*tr_ending)(void);
+#endif
+#ifdef TR_PROFILE
+/* A built program made by `caudle run --lines`: it keeps the position as
+ * development code does, and writes its counts out as it ends. */
+static volatile int64_t tr_at;
+#endif
+#if !defined(TR_STATIC) || defined(TR_PROFILE)
 /* `caudle run --lines`: for each line, how many blocks were made on it and
  * how often a timer found the program there. */
 #define TR_LINES 1
@@ -131,6 +138,18 @@ API void tr_lines_dump(void (*f)(int64_t at, int64_t blocks, int64_t ticks)) {
     if (tr_line_ticks[j].at && tr_line_ticks[j].n) f(tr_line_ticks[j].at, 0, (int64_t)tr_line_ticks[j].n);
   }
 }
+#ifdef TR_PROFILE
+static FILE *tr_profile_file;
+static void tr_profile_line(int64_t at, int64_t blocks, int64_t ticks) {
+  fprintf(tr_profile_file, "%lld %lld %lld\n", (long long)at, (long long)blocks, (long long)ticks);
+}
+static void tr_profile_out(void) {
+  const char *to = getenv("CAUDLE_LINES_OUT");
+  if (!to || !(tr_profile_file = fopen(to, "w"))) return;
+  tr_lines_dump(tr_profile_line);
+  fclose(tr_profile_file);
+}
+#endif
 #endif
 static void tr_crashed(int sig) {
   static const char msg[] = "fault: recursion is too deep: the stack is full (or the program crashed)\n";
@@ -1782,6 +1801,10 @@ API void tr_set_args(int argc, char **argv) {
   tr_argv = argv;
   /* (So that a program that makes no block still reports that it made none.) */
   if (!tr_mem_ready) tr_mem_init();
+#ifdef TR_PROFILE
+  atexit(tr_profile_out);
+  tr_lines_start();
+#endif
 }
 
 /* The program's arguments, without its own name. */

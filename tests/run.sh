@@ -867,8 +867,8 @@ r4 'fn main() {\n  let t = """\n    one\n  two\n    """\n}\n' | grep -q 'line 4:
 r4 'fn inc(x: int) -> int { return x + 1 }\nfn dbl(x: int) -> int { return x * 2 }\nfn none0() -> int { return 7 }\nfn callit(mut f: fn(int) -> int, mut g: fn() -> int) {\n  print(f(5) + g())\n  f = dbl\n  print(f(5))\n}\nfn main() {\n  var fi = inc\n  var z = none0\n  callit(fi, z)\n  print(fi(1))\n}\n' > /dev/null
 "$T" --db "$W/r4.db" warm > /dev/null 2>&1; [ "$("$T" --db "$W/r4.db" run 2>&1 | tr '\n' ' ')" = "13 10 2 " ] && "$T" --db "$W/r4.db" build -o "$W/mutf" > /dev/null 2>&1 && [ "$("$W/mutf" | tr '\n' ' ')" = "13 10 2 " ] && both "13 10 2 "; reg $? "a function held in a mut parameter is called, and changed for the caller, in compiled code"
 
-r4 'struct B { at: int, size: int }\nfn s::fill(n: int) -> list[B] {\n  var out: list[B] = []\n  for i in 0..n {\n    push(out, B { at: i, size: 2 })\n  }\n  return out\n}\nfn main() { print(len(s::fill(50000))) }\n' > /dev/null
-"$T" --db "$W/r4.db" run --no-warm --lines > "$W/lines.out" 2> "$W/lines.err"; grep -q '^50000$' "$W/lines.out" && grep -q 'blocks made (500[0-9][0-9] in all)' "$W/lines.err" && grep -q ' 500[0-9][0-9]  s::fill, line 4: push(out, B { at: i, size: 2 })' "$W/lines.err" && grep -q '^  time:' "$W/lines.err"; reg $? "run --lines: the line that makes the blocks, named as show prints it"
+r4 'struct B { at: int, size: text }\nfn s::fill(n: int) -> list[B] {\n  var out: list[B] = []\n  for i in 0..n {\n    push(out, B { at: i, size: "2" })\n  }\n  return out\n}\nfn main() { print(len(s::fill(50000))) }\n' > /dev/null
+"$T" --db "$W/r4.db" run --no-warm --lines > "$W/lines.out" 2> "$W/lines.err"; grep -q '^50000$' "$W/lines.out" && grep -q 'blocks made (500[0-9][0-9] in all)' "$W/lines.err" && grep -q ' 500[0-9][0-9]  s::fill, line 4: push(out, B { at: i, size: "2" })' "$W/lines.err" && grep -q '^  time:' "$W/lines.err"; reg $? "run --lines: the line that makes the blocks, named as show prints it"
 r4 'fn s::h(x: int) -> int { return x }\nfn s::g(xs: list[int]) -> int { return h(xs[3]) }\nfn main() { print(s::g([1])) }\n' > /dev/null
 "$T" --db "$W/r4.db" run --no-warm 2>&1 | grep -q 'at s::g, line 2 of `caudle show s::g`: return h(xs\[3\])'; reg $? "a fault's line is printed with the names show uses"
 
@@ -924,5 +924,8 @@ both "0 "; reg $? "types that hold themselves through an option, a list or anoth
 
 r4 'fn half(n: int) -> option[int] { return if n % 2 == 0 { some(n / 2) } else { none } }\ntest evens {\n  let x = half(4)?\n  expect x == 2\n  expect half(8)? == 4\n}\ntest odd {\n  let x = half(3)?\n  expect x == 2\n}\n' > /dev/null
 "$T" --db "$W/r4.db" test 2>&1 | tr '\n' ' ' | grep -q '1 of them failing.*still failing odd: `?` on an option that is `none`' && "$T" --db "$W/r4.db" show odd | grep -q 'let x: int = half(3)?'; reg $? "in a test, ? on an option that is none fails the test, and is shown as ? again"
+
+r4 'fn pick(n: int) -> int {\n  if n > 0 {\n    return n * 2\n  }\n  print("bad")\n  exit(3)\n}\nfn name(n: int) -> text {\n  let t: text = if n == 1 { "one" } else { exit(4) }\n  return match n { 1 { t } else { exit(5) } }\n}\nfn main() {\n  print(name(1) + str(pick(2)))\n  print(pick(0))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" run --interp --no-warm > "$W/o" 2>&1; a=$?; "$T" --db "$W/r4.db" build -o "$W/exi" > /dev/null 2>&1; "$W/exi" > "$W/o2" 2>&1; [ "$a $?" = "3 3" ] && [ "$(tr '\n' ' ' < "$W/o")" = "one4 bad " ] && cmp -s "$W/o" "$W/o2"; reg $? "exit ends a function that returns a value, and stands where a value is wanted"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

@@ -1252,7 +1252,7 @@ lists a module with a line about each function.
 | `write_file(path, t)`, `append_file(path, t)` | `result[int]`: the bytes written. |
 | `file_exists(path)`, `list_dir(path)`, `remove_file(path)` | A bool; `result[list[text]]`, sorted; `result[int]`. |
 | `now()`, `clock()` | Seconds since 1970 (int); seconds on a clock that only goes forward (float), for timing. |
-| `eprint(t)`, `exit(code)` | A line on standard error; end the program now (the system keeps the low 8 bits of `code`, so use 0 to 255). |
+| `eprint(t)`, `exit(code)` | A line on standard error; end the program now, with what was printed written out first (the system keeps the low 8 bits of `code`, so use 0 to 255). Like `fault`, it can end a function that returns a value, or stand where a value is wanted. |
 
 A test that reads a file or the clock depends on more than the code, so its
 kept result can go stale: keep such calls out of what tests run, or pass
@@ -1301,17 +1301,18 @@ lines that made the most blocks of memory, each as `show` prints it:
      62.5%      300000  layout::place, line 12: push(out, Box { at: x, size: w })
 ```
 
-It runs the code as `run` does, compiled for development and slower than
-a built program, so read the shares, not the times. A line is charged for
-the built-ins it calls, and a function's own lines for the time in it,
-not the line that called it. A block
-is made for each struct, enum value with fields, tuple, list, map and text
-built, and a line that makes one per item of a long loop is where to look
-first. (A built program makes fewer: none for a struct, a tuple or an
-enum value that holds only numbers, while it is in a variable, a
-parameter or a result, or, for a struct or an enum, in a list of them; a
-block again when it is put in a field, a map or an option, and for each
-tuple in a list.)
+It builds the program as `caudle build` does (which takes a second or so
+first) and measures that, so the shares are those of the program you
+would ship; a development run is some thirty times slower on tight loops,
+and not evenly. A line is charged for the built-ins it calls, for freeing
+what it lets go of (`xs = []` pays for the old list), and a function's own
+lines for the time in it, not the line that called it. A block
+is made for each list, map and text built, and for each struct, enum
+value with fields and tuple that is not all numbers; one that is all
+numbers makes a block only when it is put in a field, a map or an option
+(or, for a tuple, a list). A line that makes one per item of a long loop
+is where to look first. `run --interp --lines` measures the interpreter
+instead, where every such value is a block.
 
 A value held in two places is copied when one of them is changed. That is
 what makes `let before = table` safe, and it is also the usual cause of a
