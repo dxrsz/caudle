@@ -1819,9 +1819,17 @@ pub fn has_call(e: &Expr) -> bool {
     }
 }
 
+thread_local! {
+    /// For the text last given to `parse_items`: the comments that a blank
+    /// line set apart from any definition (the first line of each run, and
+    /// how many lines). They belong to nothing, and are not kept.
+    pub static APART: std::cell::RefCell<Vec<(u32, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Parses any number of definitions. Comment lines directly above a
 /// definition are kept as its documentation.
 pub fn parse_items(src: &str) -> R<Vec<Item>> {
+    APART.with(|a| a.borrow_mut().clear());
     let mut p = Parser { toks: lex(src)?, p: 0, scope: String::new(), tparams: Vec::new() };
     // `n // 2` is integer division in Python and a comment here, which
     // would quietly store `n`. A comment after code that is just a number is
@@ -1844,18 +1852,34 @@ pub fn parse_items(src: &str) -> R<Vec<Item>> {
     let mut ended = 0;
     loop {
         let mut doc = Vec::new();
+        let mut lines: Vec<u32> = Vec::new();
         loop {
             match p.peek().clone() {
                 Tok::Nl => p.p += 1,
                 Tok::Sym(";") => p.p += 1,
                 Tok::Comment(c) => {
                     if p.line() != ended {
+                        // (A comment of several lines is one token.)
+                        lines.push(p.line() + c.matches('\n').count() as u32);
                         doc.push(c);
                     }
                     p.p += 1;
                 }
                 _ => break,
             }
+        }
+        // Documentation is the comment directly above: one that a blank
+        // line sets apart (a heading for a group, say) is nobody's.
+        let mut next = if matches!(p.peek(), Tok::Eof) { u32::MAX } else { p.line() };
+        let mut keep = doc.len();
+        while keep > 0 && lines[keep - 1] + 1 == next {
+            keep -= 1;
+            next = lines[keep] - doc[keep].matches('\n').count() as u32;
+        }
+        if keep > 0 {
+            let first = lines[0] - doc[0].matches('\n').count() as u32;
+            APART.with(|a| a.borrow_mut().push((first, keep)));
+            doc.drain(..keep);
         }
         if matches!(p.peek(), Tok::Eof) {
             return Ok(items);

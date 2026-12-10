@@ -89,8 +89,10 @@ fn main() {
 - The scope `std` belongs to the library: `put`, `mv`, `rm` and the other
   commands refuse to change it. To replace a library function, define one
   of the same name in your own scope.
-- Comments are kept: the block above a definition, and comments inside a
-  body. A comment at the end of a line of code is moved to the line above
+- Comments are kept: the block directly above a definition, and comments
+  inside a body. A comment that a blank line sets apart from the definition
+  below it (a heading for a group of definitions, say) belongs to none and
+  is not kept; `put` says so. A comment at the end of a line of code is moved to the line above
   it. (Comments inside a struct, an enum, a `match` between its arms, or a
   list written over several lines are not kept.)
 - A write notes any variable that is set but never used.

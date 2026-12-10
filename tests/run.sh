@@ -771,4 +771,7 @@ CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 "$T" --db "$W/r4.db" run --mix 1 2>&1 | grep
 printf 'fn main() { push(primes, 1) }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'is a constant, which nothing changes'; reg $? "changing a constant list is refused, saying how to copy it"
 printf 'const bad: list[int] = [1, 2 + 3]\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q "or a list of those"; reg $? "a constant list holds literals only"
 
+r4 '// ---- helpers ----\n\n// Doubles.\n// Really.\nfn dbl(x: int) -> int { return x * 2 }\n\nfn main() { print(dbl(2)) }\n' > "$W/apart.txt"
+grep -q 'the comment on line 1 is set apart' "$W/apart.txt" && [ "$("$T" --db "$W/r4.db" show dbl | head -3 | tr '\n' ' ')" = "// Doubles. // Really. fn dbl(x: int) -> int { " ] && both "4 "; reg $? "a comment set apart by a blank line is no definition's documentation"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

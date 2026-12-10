@@ -439,6 +439,7 @@ impl Db {
     /// Adds or replaces definitions. All or nothing.
     pub fn put(&mut self, text: &str) -> R<Vec<String>> {
         let mut items = parse_items(text).map_err(|e| format!("syntax error, {e}\nnothing was changed"))?;
+        let apart: Vec<(u32, usize)> = APART.with(|a| a.borrow().clone());
         if items.is_empty() {
             return Err("no definitions found in the input".into());
         }
@@ -624,6 +625,10 @@ impl Db {
             .filter(|(id, _)| write.contains(id))
             .map(|(id, note)| format!("ok  {} ({note})", stored().sig(&self.defs[id].item)))
             .collect();
+        for (line, n) in apart {
+            let which = if n == 1 { format!("the comment on line {line} is") } else { format!("the {n} comments from line {line} are") };
+            report.push(format!("note: {which} set apart from any definition by a blank line, so not kept: a definition's documentation is the comment directly above it"));
+        }
         // Remarks from checking what was submitted (not what was merely
         // rechecked, which the submitter did not write).
         let notes: Vec<(String, String)> = std::mem::take(&mut *crate::check::NOTES.lock().unwrap());
