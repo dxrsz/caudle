@@ -1522,7 +1522,10 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     // What a page calls is called with words, so a browser build keeps them.
     let unbox = !visible;
     for id in &ids {
-        c.push_str(&format!("static {};\n", head(db, unbox, *id)));
+        // (Under its own name in the program's symbols, for a profiler.)
+        let label: String = db.defs[id].item.name.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
+        let named = if visible { String::new() } else { format!(" __asm__(\"caudle_{label}_{id}\")") };
+        c.push_str(&format!("static {}{named};\n", head(db, unbox, *id)));
     }
     // A function that takes or gives a value held out of the heap, as it is
     // called through a function value or by the runtime: with words. It is

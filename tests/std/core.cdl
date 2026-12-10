@@ -17,3 +17,12 @@ test float_sorting {
   expect str(xs[0]) + " " + str(xs[3]) == "-1.0 3.5"
   expect len(sorted([2.0, 1.0])) == 2
 }
+test round_three_helpers {
+  expect int_entries({3: "c", 1: "a"}) == [(3, "c"), (1, "a")]
+  expect ok_or(try_int("12"), 0) == 12
+  expect ok_or(try_int("x"), 7) == 7
+  expect round_to(3.14159, 2) == 3.14
+  expect round_to(-2.5, 0) == -3.0
+  expect round_to(1e30, 2) == 1e30
+  expect sum_by_float([1, 2, 3], |n| float(n) / 2.0) == 3.0
+}

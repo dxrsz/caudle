@@ -366,3 +366,33 @@ fn lookup[V](m: map[text, V], key: text) -> option[V] {
   if has(m, key) { return some(m[key]) }
   return none
 }
+
+// The keys and values of a map with int keys as pairs, in the order the keys were added.
+fn int_entries[V](m: map[int, V]) -> list[(int, V)] {
+  var out: list[(int, V)] = []
+  for k in keys(m) { push(out, (k, m[k])) }
+  return out
+}
+
+// The result's value, or `default` if it is an error.
+fn ok_or[T](r: result[T], default: T) -> T {
+  match r {
+    ok(v) { return v }
+    err(_) { return default }
+  }
+}
+
+// `x` rounded to `places` decimals (half away from zero); `x` itself when it is too large to have any.
+fn round_to(x: float, places: int) -> float {
+  let scale = pow(10.0, float(places))
+  let y = x * scale
+  if abs(y) > 4000000000000000.0 { return x }
+  return float(round(y)) / scale
+}
+
+// The sum of what `f` gives for each item, as a float.
+fn sum_by_float[T](xs: list[T], f: fn(T) -> float) -> float {
+  var total = 0.0
+  for x in xs { total += f(x) }
+  return total
+}

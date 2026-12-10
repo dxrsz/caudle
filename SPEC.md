@@ -1017,6 +1017,10 @@ function cannot):
 | `sum(xs)`, `min(xs)`, `max(xs)` | Over a `list[int]` or `list[float]` (min and max fault on an empty list). |
 | `sorted(xs)` | A sorted copy of a `list[int]`, `list[float]` or `list[text]`. |
 | `split_once(t, sep)` | The parts of `t` before and after the first `sep`, as a pair; `(t, "")` if there is none. |
+| `ok_or(r, default)` | A result's value, or `default` if it is an error. |
+| `round_to(x, places)` | A float rounded to `places` decimals. |
+| `int_entries(m)` | Like `entries`, for a map with int keys. |
+| `sum_by_float(xs, f)` | Like `sum_by`, where `f` gives a float. |
 | `mean(xs)`, `median(xs)`, `percentile(xs, p)` | Of a `list[float]`; `p` from 0 to 100. Fault on an empty list. |
 | `values(m)` | A map's values, in the order its keys were added. |
 | `sin cos tan exp ln log10 ceil` (one float), `atan2(y, x)` | As named. |
@@ -1069,6 +1073,14 @@ A fault prints `fault: message` to standard error and exits with code 2. Under
 fault: list index 3 is out of range (length 3)
   at pick, line 2 of `caudle show pick`: return xs[i]
 ```
+
+## Finding where time goes
+
+In a program made by `caudle build`, each function keeps its name: a
+profiler (`sample` on macOS, `perf` on Linux) shows `caudle_NAME_ID`, with
+`::` written `__`. A function written in place is counted under the
+function that holds it or as `tn_l...`; the runtime's own work (maps,
+lists, text, reference counts) shows as `tr_...`.
 
 ## The more explicit stored names
 
