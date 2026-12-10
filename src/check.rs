@@ -266,6 +266,94 @@ thread_local! {
     static FLOORS: std::cell::RefCell<HashMap<usize, u32>> = std::cell::RefCell::new(HashMap::new());
 }
 
+/// The locals a body reads: named anywhere but as what an assignment or a
+/// changing built-in on a line of its own changes, or in the value given to
+/// themselves (`n = n + 1` alone reads nothing of `n`).
+fn reads(body: &[Stmt], out: &mut std::collections::HashSet<usize>) {
+    fn root(e: &Expr) -> Option<usize> {
+        match &e.kind {
+            EK::Local(_, slot) => Some(*slot),
+            EK::Field(o, _, _) | EK::Index(o, _) => root(o),
+            _ => None,
+        }
+    }
+    // (The indexes on the way to a place are read.)
+    fn place(e: &Expr, out: &mut std::collections::HashSet<usize>) {
+        match &e.kind {
+            EK::Field(o, _, _) => place(o, out),
+            EK::Index(o, i) => {
+                place(o, out);
+                expr(i, out);
+            }
+            EK::Local(..) => {}
+            _ => expr(e, out),
+        }
+    }
+    fn expr(e: &Expr, out: &mut std::collections::HashSet<usize>) {
+        match &e.kind {
+            EK::Local(_, slot) => {
+                out.insert(*slot);
+            }
+            EK::Match(s) => reads(std::slice::from_ref(&**s), out),
+            // (Calling a function held in a variable reads the variable.)
+            EK::Call(_, _, Callee::Local(slot)) => {
+                out.insert(*slot);
+                kids(e).into_iter().for_each(|k| expr(k, out));
+            }
+            _ => kids(e).into_iter().for_each(|k| expr(k, out)),
+        }
+    }
+    for s in body {
+        match &s.kind {
+            SK::Assign(target, value) => {
+                place(target, out);
+                let mut inner = std::collections::HashSet::new();
+                expr(value, &mut inner);
+                if let Some(r) = root(target) {
+                    inner.remove(&r);
+                }
+                out.extend(inner);
+            }
+            SK::Expr(Expr { kind: EK::Call(_, args, Callee::Rt(i)), .. }) if MUTATORS.contains(&RT[*i].0) && !matches!(RT[*i].0, "pop" | "heap_pop") && args.first().and_then(root).is_some() => {
+                place(&args[0], out);
+                let mut inner = std::collections::HashSet::new();
+                args[1..].iter().for_each(|a| expr(a, &mut inner));
+                inner.remove(&root(&args[0]).unwrap());
+                out.extend(inner);
+            }
+            SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => expr(e, out),
+            SK::If(c, a, b) => {
+                expr(c, out);
+                reads(a, out);
+                reads(b, out);
+            }
+            SK::While(c, b) => {
+                expr(c, out);
+                reads(b, out);
+            }
+            SK::For { lo, hi, body, .. } => {
+                expr(lo, out);
+                expr(hi, out);
+                reads(body, out);
+            }
+            SK::ForEach { list, body, .. } => {
+                expr(list, out);
+                reads(body, out);
+            }
+            SK::Match { subject, arms, els, .. } => {
+                expr(subject, out);
+                arms.iter().for_each(|a| reads(&a.body, out));
+                els.iter().for_each(|b| reads(b, out));
+            }
+            SK::With { value, body, .. } => {
+                expr(value, out);
+                reads(body, out);
+            }
+            SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
+        }
+    }
+}
+
 /// The last line any statement of a block is on.
 fn last_line(body: &[Stmt]) -> u32 {
     body.iter().map(|s| match &s.kind {
@@ -1335,9 +1423,13 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             // Not an error, but nearly always a mistake or a leftover.
             let used = ck.used.borrow();
             let mut notes = NOTES.lock().unwrap();
+            let mut read = std::collections::HashSet::new();
+            reads(&f.body, &mut read);
             for (slot, name, at) in &ck.lets {
                 if !used.contains(slot) {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
+                } else if !read.contains(slot) {
+                    notes.push((item.name.clone(), format!("line {at}: `{name}` is changed but never read: nothing uses what is put in it")));
                 }
             }
             for r in &ck.remarks {
@@ -1404,9 +1496,13 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             // Not an error, but nearly always a mistake or a leftover.
             let used = ck.used.borrow();
             let mut notes = NOTES.lock().unwrap();
+            let mut read = std::collections::HashSet::new();
+            reads(&f.body, &mut read);
             for (slot, name, at) in &ck.lets {
                 if !used.contains(slot) {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
+                } else if !read.contains(slot) {
+                    notes.push((item.name.clone(), format!("line {at}: `{name}` is changed but never read: nothing uses what is put in it")));
                 }
             }
             for r in &ck.remarks {

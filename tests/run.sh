@@ -841,4 +841,7 @@ r4 'struct Bad[T] { n: int }\nfn main() { print(1) }\n' | grep -q 'no field of `
 r4 'struct P {\n  // across\n  x: int,\n}\nfn add(a: int, b: int) -> int { return a + b }\nfn main() {\n  let x = add(\n    1, // the first\n    2\n  )\n  let y = 1 +\n    // why two\n    2\n  if x > y {\n    print(1)\n  }\n  // before else\n  else {\n    print(2)\n  }\n  match x {\n    // about three\n    3 { print(3) }\n    else {}\n  }\n}\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" show --all | grep -c -e '// across' -e '// the first' -e '// why two' -e '// before else' -e '// about three')" = 5 ] && both "2 3 "; reg $? "comments in the middle of a statement or definition are kept, above it"
 
+r4 'fn main() {\n  var xs: list[int] = []\n  push(xs, 1)\n  var n = 1\n  n += 2\n  var ok = 0\n  ok += 1\n  let f = || ok\n  print(f())\n}\n' > "$W/ro.out"
+[ "$(grep -c 'is changed but never read' "$W/ro.out")" = 2 ] && grep -q '`xs` is changed but never read' "$W/ro.out" && grep -q '`n` is changed but never read' "$W/ro.out"; reg $? "a variable that is only ever changed is noted; one a function written in place reads is not"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

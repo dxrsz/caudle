@@ -98,7 +98,8 @@ fn main() {
   `else`, between a `match`'s arms) is moved above the statement, and one
   among a struct's fields, an enum's variants or a function's parameters
   joins the comment above the definition.
-- A write notes any variable that is set but never used.
+- A write notes any variable that is set but never used, and any that is
+  only ever changed (`push(xs, 1)`, `n += 2`) with nothing reading it.
 
 ### Tests
 
