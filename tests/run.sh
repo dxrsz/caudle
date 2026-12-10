@@ -762,4 +762,7 @@ r4 'struct P { a: int, o: option[int], h: fn(int) -> int }\nfn g(x: int) -> int 
 r4 'struct A { x: int }\nstruct B { x: A }\nfn pr(b: B) {\n  print(b.x.x)\n  print(str(b.x.x) + "!")\n}\nfn main() { pr(B { x: A { x: 1 } }) }\n' > /dev/null
 printf 'struct A { x: bool }\nfn main() { pr(B { x: A { x: true } }) }\n' | "$T" --db "$W/r4.db" put > /dev/null 2>&1 && both "true true! "; reg $? "a field's type changes under a stored print and str"
 
+r4 'fn main() {\n  let a = 0b1100\n  let b = 0b1010\n  var m = 5\n  m |= 8\n  m &= 12\n  m ^= 1\n  let f = |x: int| x | 1\n  print(str(a & b) + " " + str(a | b << 2 & 0xff) + " " + str(1 << 4 + 1) + " " + str(-16 >> 2) + " " + str(a & b == 8) + " " + str(a - (b - 1) & 3) + " " + str(a ^ (b | 1) ^ 2) + " " + str(m) + " " + str(f(4)) + " " + str(bit_and(a, 6) + 1))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show main | grep -q 'str(a | b << 2 & 0xff)' && "$T" --db "$W/r4.db" show main | grep -q 'str((a & 6) + 1)' && both "8 44 32 -4 true 3 5 13 5 5 "; reg $? "bit operators: precedence as Rust and Python, shown as operators, read back"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

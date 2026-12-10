@@ -934,7 +934,13 @@ continue
 - `+` on two texts joins them. Convert other values first: `"n = " + str(n)`.
   Each `+` copies both sides; to build a long text from many pieces, push them
   to a `list[text]` and `join` once.
-- Precedence, loosest first: `||`, `&&`, comparisons, `+ -`, `* / %`, unary `- !`.
+- Bits of ints: `a & b`, `a | b`, `a ^ b`, `a << n`, `a >> n` (`>>` keeps the
+  sign; `ushift_right(a, n)` does not), and `|=`, `&=`, `^=`. Each is the
+  built-in `bit_and`, `bit_or`, `bit_xor`, `shift_left`, `shift_right`, and
+  `show` prints the operator whichever was written.
+- Precedence, loosest first: `||`, `&&`, comparisons, `|`, `^`, `&`, `<< >>`,
+  `+ -`, `* / %`, unary `- !`. As in Rust and Python: `a & mask == 0` is
+  `(a & mask) == 0`, and `1 << n + 1` is `1 << (n + 1)`.
 - Operands and arguments are evaluated left to right.
 - `xs[i]` (zero-based; fault if out of range), `m[key]` (fault if the key is
   absent), `value.field`, `Name { field: value, ... }` (every field, any
@@ -965,7 +971,7 @@ Text (positions count bytes, from 0):
 | `fields(t)` | The pieces of `t` separated by runs of spaces, tabs and line ends (`\r`, `\n`), with no empty pieces. `fields("  a  b ")` is `["a", "b"]`. |
 | `fields(t, seps)` | The same, but separated by runs of any of the bytes in `seps`. `fields(line, " ")` splits on spaces only; `fields("a, b;c", ",; ")` is `["a", "b", "c"]`. A text of only separators gives an empty list. |
 | `words(t)` | The longest runs of ASCII letters: `words("Don't stop9now")` is `["Don", "t", "stop", "now"]`. |
-| `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)`, `shift_left(a, n)`, `shift_right(a, n)` | Bit operations on ints (there are no `&`, `^`, `<<` operators). `shift_right` keeps the sign. |
+| `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)`, `shift_left(a, n)`, `shift_right(a, n)` | Bit operations on ints; the same as the operators `&`, `|`, `^`, `<<`, `>>`. `shift_right` keeps the sign. |
 | `ushift_right(a, n)`, `rotate_left(a, n)` | A shift right that brings in zeros, and a turn of all 64 bits: what hashes and random generators are written with. |
 | `trim_left(t)`, `trim_right(t)` | `t` without blanks at the start, or at the end. |
 | `pad_right(t, width, fill)` | The same, with the fill added on the right. |

@@ -29,8 +29,8 @@ fn prec(op: Op) -> u8 {
         Op::Or => 1,
         Op::And => 2,
         Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => 3,
-        Op::Add | Op::Sub => 4,
-        Op::Mul | Op::Div | Op::Mod => 5,
+        Op::Add | Op::Sub => 8,
+        Op::Mul | Op::Div | Op::Mod => 9,
     }
 }
 
@@ -254,16 +254,30 @@ impl<'a> Pr<'a> {
                         return Self::wrap(s, prec(op), min);
                     }
                     if (bare == "float_neg" || bare == "big_neg") && args.len() == 1 {
-                        return Self::wrap(format!("-{}", self.expr(&args[0], 6)), 6, min);
+                        return Self::wrap(format!("-{}", self.expr(&args[0], 10)), 10, min);
+                    }
+                }
+                // The bit operators are the built-ins of these names.
+                if self.sugar && args.len() == 2 {
+                    let bit = match n.as_str() {
+                        "@bit_or" => Some(("|", 4)),
+                        "@bit_xor" => Some(("^", 5)),
+                        "@bit_and" => Some(("&", 6)),
+                        "@shift_left" => Some(("<<", 7)),
+                        "@shift_right" => Some((">>", 7)),
+                        _ => None,
+                    };
+                    if let Some((sym, p)) = bit {
+                        return Self::wrap(format!("{} {sym} {}", self.expr(&args[0], p), self.expr(&args[1], p + 1)), p, min);
                     }
                 }
                 if self.sugar && args.len() == 2 && n == "@map_get" {
-                    return format!("{}[{}]", self.expr(&args[0], 7), self.expr(&args[1], 1));
+                    return format!("{}[{}]", self.expr(&args[0], 11), self.expr(&args[1], 1));
                 }
                 // Calling what an expression gives.
                 if n.starts_with("@apply") {
                     let rest: Vec<String> = args[1..].iter().map(|a| self.expr(a, 1)).collect();
-                    return format!("{}({})", self.expr(&args[0], 7), rest.join(", "));
+                    return format!("{}({})", self.expr(&args[0], 11), rest.join(", "));
                 }
                 let name = match n.strip_prefix('@') {
                     // Called through a local variable: not a definition's name.
@@ -281,9 +295,9 @@ impl<'a> Pr<'a> {
             EK::Field(o, f, _) => match crate::check::part_name(f) {
                 // A name a `match mut` arm gave to this field.
                 Some(name) => name.to_string(),
-                None => format!("{}.{f}", self.expr(o, 7)),
+                None => format!("{}.{f}", self.expr(o, 11)),
             },
-            EK::Index(l, i) => format!("{}[{}]", self.expr(l, 7), self.expr(i, 1)),
+            EK::Index(l, i) => format!("{}[{}]", self.expr(l, 11), self.expr(i, 1)),
             EK::Bin(op, l, r) => {
                 // `text_cmp(a, b) < 0` is how `a < b` on text is stored.
                 if let (true, EK::Call(n, args, _), EK::Int(0)) = (self.sugar, &l.kind, &r.kind) {
@@ -293,7 +307,7 @@ impl<'a> Pr<'a> {
                 }
                 self.infix(*op, l, r, min)
             }
-            EK::Neg(v) => Self::wrap(format!("-{}", self.expr(v, 6)), 6, min),
+            EK::Neg(v) => Self::wrap(format!("-{}", self.expr(v, 10)), 10, min),
             EK::Not(v) => {
                 if let EK::Call(n, args, _) = &v.kind {
                     let shown: Vec<&Expr> = args.iter().filter(|a| !matches!(a.kind, EK::Flag(_))).collect();
@@ -302,9 +316,9 @@ impl<'a> Pr<'a> {
                     }
                 }
                 if self.py {
-                    Self::wrap(format!("not {}", self.expr(v, 6)), 2, min)
+                    Self::wrap(format!("not {}", self.expr(v, 10)), 2, min)
                 } else {
-                    Self::wrap(format!("!{}", self.expr(v, 6)), 6, min)
+                    Self::wrap(format!("!{}", self.expr(v, 10)), 10, min)
                 }
             }
             EK::StructLit(n, fields) => {
@@ -330,7 +344,7 @@ impl<'a> Pr<'a> {
                 let a: Vec<String> = parts.iter().map(|a| self.expr(a, 1)).collect();
                 format!("({})", a.join(", "))
             }
-            EK::Try(v) => format!("{}?", self.expr(v, 7)),
+            EK::Try(v) => format!("{}?", self.expr(v, 11)),
             EK::Leave(Some(v)) => format!("return {}", self.expr(v, 1)),
             EK::Leave(None) => "return".to_string(),
             EK::Lambda(l) => {
@@ -588,7 +602,7 @@ impl<'a> Pr<'a> {
                 // assignment is what must be read back.
                 if let EK::Call(n, a, _) = &x.kind {
                     if n == "@map_set" && a.len() == 3 && (self.sugar || matches!(a[2].kind, EK::Try(_))) {
-                        out.push_str(&format!("{pad}{}[{}] = {}\n", self.expr(&a[0], 7), self.expr(&a[1], 1), self.expr(&a[2], 1)));
+                        out.push_str(&format!("{pad}{}[{}] = {}\n", self.expr(&a[0], 11), self.expr(&a[1], 1), self.expr(&a[2], 1)));
                         return;
                     }
                 }

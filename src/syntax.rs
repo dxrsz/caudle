@@ -360,9 +360,9 @@ fn show(t: &Tok) -> String {
     }
 }
 
-const SYMS2: &[&str] = &["->", "..", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%="];
+const SYMS2: &[&str] = &["->", "..", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "<<", ">>", "|=", "&=", "^="];
 const SYMS1: &[&str] = &[
-    "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!", "?", "|",
+    "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!", "?", "|", "&", "^",
 ];
 
 thread_local! {
@@ -566,7 +566,7 @@ fn lex(src: &str) -> R<Vec<(Tok, u32)>> {
             } else {
                 let ch = src[i..].chars().next().unwrap();
                 let hint = match ch {
-                    '^' | '~' => "; there are no bit operators: use bit_xor(a, b), bit_and, bit_or, shift_left(a, n), shift_right",
+                    '~' => "; for every bit flipped, write `bit_not(x)`",
                     '\'' => "; text is written in double quotes",
                     _ => "",
                 };
@@ -1304,11 +1304,14 @@ impl Parser {
                 let start = self.p;
                 let e = self.expr()?;
                 let compound = match self.peek() {
-                    Tok::Sym("+=") => Some(Op::Add),
-                    Tok::Sym("-=") => Some(Op::Sub),
-                    Tok::Sym("*=") => Some(Op::Mul),
-                    Tok::Sym("/=") => Some(Op::Div),
-                    Tok::Sym("%=") => Some(Op::Mod),
+                    Tok::Sym("+=") => Some(Ok(Op::Add)),
+                    Tok::Sym("-=") => Some(Ok(Op::Sub)),
+                    Tok::Sym("*=") => Some(Ok(Op::Mul)),
+                    Tok::Sym("/=") => Some(Ok(Op::Div)),
+                    Tok::Sym("%=") => Some(Ok(Op::Mod)),
+                    Tok::Sym("|=") => Some(Err("@bit_or")),
+                    Tok::Sym("&=") => Some(Err("@bit_and")),
+                    Tok::Sym("^=") => Some(Err("@bit_xor")),
                     _ => None,
                 };
                 if let Some(op) = compound {
@@ -1327,7 +1330,10 @@ impl Parser {
                     let again = self.expr()?;
                     self.p = after;
                     let rhs = self.expr()?;
-                    SK::Assign(e, ex(EK::Bin(op, Box::new(again), Box::new(rhs)), line))
+                    match op {
+                        Ok(op) => SK::Assign(e, ex(EK::Bin(op, Box::new(again), Box::new(rhs)), line)),
+                        Err(name) => SK::Assign(e, ex(EK::Call(name.into(), vec![again, rhs], Callee::Unresolved), line)),
+                    }
                 } else if self.eat("=") {
                     if !matches!(e.kind, EK::Local(..) | EK::Index(..) | EK::Field(..)) {
                         return Err(format!("line {line}: only a variable, `list[i]` or `value.field` can be assigned to"));
@@ -1369,21 +1375,29 @@ impl Parser {
     fn bin(&mut self, min: u8) -> R<Expr> {
         let mut l = self.unary()?;
         loop {
+            // (Bit operators bind as in Rust and Python: tighter than a
+            // comparison, looser than `+`; `<<` tightest, then `&`, `^`, `|`.
+            // Each is the built-in of that name.)
             let (op, prec) = match self.peek() {
                 Tok::Sym(s) => match *s {
-                    "||" => (Op::Or, 1),
-                    "&&" => (Op::And, 2),
-                    "==" => (Op::Eq, 3),
-                    "!=" => (Op::Ne, 3),
-                    "<" => (Op::Lt, 3),
-                    "<=" => (Op::Le, 3),
-                    ">" => (Op::Gt, 3),
-                    ">=" => (Op::Ge, 3),
-                    "+" => (Op::Add, 4),
-                    "-" => (Op::Sub, 4),
-                    "*" => (Op::Mul, 5),
-                    "/" => (Op::Div, 5),
-                    "%" => (Op::Mod, 5),
+                    "||" => (Ok(Op::Or), 1),
+                    "&&" => (Ok(Op::And), 2),
+                    "==" => (Ok(Op::Eq), 3),
+                    "!=" => (Ok(Op::Ne), 3),
+                    "<" => (Ok(Op::Lt), 3),
+                    "<=" => (Ok(Op::Le), 3),
+                    ">" => (Ok(Op::Gt), 3),
+                    ">=" => (Ok(Op::Ge), 3),
+                    "|" => (Err("@bit_or"), 4),
+                    "^" => (Err("@bit_xor"), 5),
+                    "&" => (Err("@bit_and"), 6),
+                    "<<" => (Err("@shift_left"), 7),
+                    ">>" => (Err("@shift_right"), 7),
+                    "+" => (Ok(Op::Add), 8),
+                    "-" => (Ok(Op::Sub), 8),
+                    "*" => (Ok(Op::Mul), 9),
+                    "/" => (Ok(Op::Div), 9),
+                    "%" => (Ok(Op::Mod), 9),
                     _ => break,
                 },
                 _ => break,
@@ -1395,7 +1409,10 @@ impl Parser {
             self.p += 1;
             self.skip_nl();
             let r = self.bin(prec + 1)?;
-            l = ex(EK::Bin(op, Box::new(l), Box::new(r)), line);
+            l = match op {
+                Ok(op) => ex(EK::Bin(op, Box::new(l), Box::new(r)), line),
+                Err(name) => ex(EK::Call(name.into(), vec![l, r], Callee::Unresolved), line),
+            };
         }
         Ok(l)
     }
