@@ -47,6 +47,7 @@ impl std::fmt::Display for Ty {
             Ty::Map(k, v) => write!(f, "map[{k}, {v}]"),
             Ty::Float => write!(f, "float"),
             Ty::Big => write!(f, "big"),
+            Ty::Result(t) if **t == Ty::Unit => write!(f, "result"),
             Ty::Result(t) => write!(f, "result[{t}]"),
             Ty::Mut(t) => write!(f, "mut {t}"),
             Ty::Var(n, _) => write!(f, "{n}"),
@@ -779,6 +780,8 @@ impl Parser {
                         self.expect("]")?;
                         Ty::Result(Box::new(t))
                     }
+                    // (Success or an error, with no value.)
+                    "result" => Ty::Result(Box::new(Ty::Unit)),
                     "bool" => Ty::Bool,
                     "text" => Ty::Text,
                     "list" => {

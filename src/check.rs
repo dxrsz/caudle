@@ -1671,8 +1671,9 @@ impl<'a> Ck<'a> {
                     }
                     // A result matches like `enum { Ok(value: T), Err(message: text) }`.
                     Ty::Result(t) => {
+                        let value = if **t == Ty::Unit { Vec::new() } else { vec![("value".to_string(), (**t).clone())] };
                         of_result = vec![
-                            ("Ok".to_string(), vec![("value".to_string(), (**t).clone())]),
+                            ("Ok".to_string(), value),
                             ("Err".to_string(), vec![("message".to_string(), Ty::Text)]),
                         ];
                         &of_result
@@ -1786,6 +1787,11 @@ impl<'a> Ck<'a> {
             SK::Expr(x) => {
                 let want = self.arm_want.clone();
                 self.value(x, want.as_ref())?;
+                // A result that says only whether something worked, left
+                // unread: a failure would go unnoticed.
+                if !self.arm_value && x.ty == Ty::Result(Box::new(Ty::Unit)) && matches!(x.kind, EK::Call(..)) {
+                    self.remarks.push(format!("line {line}: this call returns a result that nothing reads, so a failure would go unnoticed. Write `...?` to pass an error on, or `match` it"));
+                }
                 // The first arm of a `match` used as a value says what the
                 // later ones are, so an empty `[]` there has a type.
                 if self.arm_value && want.is_none() && !diverges(x) && x.ty != Ty::Unit {
@@ -1927,7 +1933,7 @@ impl<'a> Ck<'a> {
         if let EK::Bin(op, l, r) = &mut x.kind {
             let op = *op;
             // An empty `[]` or `{}` on one side takes its type from the other.
-            let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty());
+            let empty = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty()) || matches!(&a.kind, EK::Call(n, _, _) if n == "err" || n == "@err");
             if empty(l) && !empty(r) {
                 self.expr(r, None)?;
                 let t = r.ty.clone();
@@ -2081,8 +2087,25 @@ impl<'a> Ck<'a> {
         if let EK::Call(n, args, _) = &mut x.kind {
             let bare = n.trim_start_matches('@').to_string();
             if (bare == "ok" || bare == "err") && (n.starts_with('@') || !self.env.fns.contains_key(&bare)) {
+                // Success with no value: `ok()`, for a plain `result`.
+                if bare == "ok" && args.is_empty() {
+                    match want {
+                        Some(Ty::Result(t)) if **t != Ty::Unit => {
+                            return e(line, format!("this `ok` must hold {t}: `ok(value)`. (`ok()` is for a function that returns plain `result`)"));
+                        }
+                        _ => {}
+                    }
+                    args.push(Expr { kind: EK::Int(0), ty: Ty::Unit, line });
+                    let EK::Call(_, args, _) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                    x.kind = EK::Variant("result".into(), "Ok".into(), args, 0);
+                    x.ty = Ty::Result(Box::new(Ty::Unit));
+                    return Ok(());
+                }
                 if args.len() != 1 {
                     return e(line, format!("`{bare}` takes one value"));
+                }
+                if bare == "ok" && matches!(want, Some(Ty::Result(t)) if **t == Ty::Unit) {
+                    return e(line, "this result carries no value: write `ok()`".into());
                 }
                 let inner = match want {
                     Some(Ty::Result(t)) => Some((**t).clone()),

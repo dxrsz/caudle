@@ -160,6 +160,7 @@ impl<'a> Pr<'a> {
             Ty::List(t) => format!("list[{}]", self.ty(t)),
             Ty::Map(k, v) => format!("{}[{}, {}]", if self.py { "dict" } else { "map" }, self.ty(k), self.ty(v)),
             Ty::Struct(n) => (self.namer)(n),
+            Ty::Result(t) if **t == Ty::Unit => "result".to_string(),
             Ty::Result(t) => format!("result[{}]", self.ty(t)),
             Ty::Mut(t) => format!("mut {}", self.ty(t)),
             Ty::Var(n, _) => n.clone(),
@@ -339,7 +340,7 @@ impl<'a> Pr<'a> {
             EK::Variant(en, v, args, _) if en == "result" => {
                 let name = if v == "Ok" { "ok" } else { "err" };
                 let mark = if !self.py && (!self.sugar || (self.user)(name)) { "@" } else { "" };
-                let a: Vec<String> = args.iter().map(|a| self.expr(a, 1)).collect();
+                let a: Vec<String> = args.iter().filter(|a| a.ty != Ty::Unit || v != "Ok").map(|a| self.expr(a, 1)).collect();
                 format!("{mark}{name}({})", a.join(", "))
             }
             EK::Variant(en, v, args, _) => {

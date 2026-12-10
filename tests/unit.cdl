@@ -1,0 +1,57 @@
+struct Acct { name: text, cents: int }
+
+fn withdraw(mut a: Acct, n: int) -> result {
+  if n <= 0 { return err("amount must be positive") }
+  if n > a.cents { return err("not enough in " + a.name) }
+  a.cents -= n
+  return ok()
+}
+
+fn move_money(mut from: Acct, mut to: Acct, n: int) -> result {
+  withdraw(from, n)?
+  to.cents += n
+  return ok()
+}
+
+fn both(mut a: Acct, mut b: Acct) -> result[int] {
+  move_money(a, b, 5)?
+  move_money(b, a, 1)?
+  return ok(a.cents + b.cents)
+}
+
+fn check_all(steps: list[int]) -> result {
+  var a = Acct { name: "x", cents: 10 }
+  for s in steps { withdraw(a, s)? }
+  return ok()
+}
+
+test unit_results {
+  var a = Acct { name: "t", cents: 3 }
+  withdraw(a, 1)?
+  expect a.cents == 2
+  expect withdraw(a, 9) == err("not enough in t")
+  expect withdraw(a, 1) == ok()
+}
+
+fn main() {
+  var a = Acct { name: "a", cents: 10 }
+  var b = Acct { name: "b", cents: 0 }
+  match move_money(a, b, 4) {
+    ok { print("moved") }
+    err(m) { print("failed: " + m) }
+  }
+  match move_money(a, b, 40) {
+    ok { print("moved") }
+    err(m) { print("failed: " + m) }
+  }
+  print(is_ok(withdraw(a, 0 - 1)))
+  let r = withdraw(a, 1)
+  print(r == ok())
+  print(is_ok(check_all([1, 2, 3])))
+  let rs = map([1, 50, 2], |n| check_all([n]))
+  tail()
+  print(count(rs, |q| is_ok(q)))
+}
+fn tail() { var a = Acct { name: "a", cents: 9 }
+  var b = Acct { name: "b", cents: 0 }
+  match both(a, b) { ok(v) { print(v) } err(m) { print(m) } } }

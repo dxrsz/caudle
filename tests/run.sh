@@ -117,6 +117,10 @@ load lambda
 { cat tests/lambda.out; echo "exit 0"; } > "$W/want"
 check lambda /dev/null "$W/want" "functions written in place, with the variables around them copied in"
 
+load unit
+{ cat tests/unit.out; echo "exit 0"; } > "$W/want"
+check unit /dev/null "$W/want" "a result with no value: ok(), ?, match"
+
 load leave
 { cat tests/leave.out; echo "exit 0"; } > "$W/want"
 check leave /dev/null "$W/want" "return and fault as arms and branches of a value"

@@ -498,6 +498,30 @@ match distance("0,0", "3,4") {
 }
 ```
 
+A function that can fail but has nothing to give returns plain `result`:
+
+```
+fn withdraw(mut a: Account, cents: int) -> result {
+  if cents > a.cents { return err("not enough in " + a.name) }
+  a.cents -= cents
+  return ok()
+}
+
+fn transfer(mut from: Account, mut to: Account, cents: int) -> result {
+  withdraw(from, cents)?              // on an error, return it
+  to.cents += cents
+  return ok()
+}
+
+match transfer(a, b, 500) {
+  ok { print("done") }
+  err(message) { print(message) }
+}
+```
+
+Calling such a function and reading nothing of what it returns is noted
+when the definition is stored.
+
 - `ok(value)` and `err(message)` build a result. An `err` takes its type from
   where it is used (a `return`, a typed `let`, an argument).
 - `expr?` gives the value of an `Ok`, and for an `Err` returns that error from
