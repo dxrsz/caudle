@@ -1449,3 +1449,9 @@ with a type parameter and a comparison function: 0.59 s to 0.23 s (the
 same sort written for ints, comparing in line: 0.13 s; what is left is
 the call through the function value). The round-twelve VM and the
 round-fourteen simulator give the same output built this way.
+
+Then: where a call gives a named function, or one written in place that
+copied in at most two variables, the copy of the called function made
+for that call calls it by name, so the C compiler can put it in line.
+The same sort: 0.21 s to 0.14 s, level with the one written for ints
+by hand (0.59 s before either change).

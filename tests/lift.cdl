@@ -80,6 +80,7 @@ fn main() {
   print(fields())
   ranges()
   typed()
+  known()
 }
 
 struct Img { w: int, px: list[int], tag: text }
@@ -180,4 +181,42 @@ fn typed() {
   let ps = pairs(ws, |w| len(w))
   let qs = pairs(ms, |m| m == Mark.Miss)
   print(str(ns[0]) + str(ns[3]) + " " + ws[0] + held[0] + " " + str(ps[2].1) + " " + str(qs[2].1) + str(ms[0] == Mark.Hit(1)))
+}
+
+fn twice(f: fn(int) -> int, x: int) -> int {
+  return f(f(x))
+}
+
+fn fold_down(f: fn(int, int) -> int, n: int, acc: int) -> int {
+  if n == 0 { return acc }
+  return fold_down(f, n - 1, f(acc, n))
+}
+
+fn score(m: Mark) -> int {
+  match m {
+    Hit(n) { return n * 10 }
+    Miss { return -1 }
+  }
+}
+
+fn best(ms: list[Mark], f: fn(Mark) -> int) -> int {
+  var top = -100
+  for m in ms { top = max(top, f(m)) }
+  return top
+}
+
+fn add3(x: int) -> int { return x + 3 }
+
+// A function given by name or written in place is called by name in the
+// copy made for that call: nothing, one, two and three variables copied in.
+fn known() {
+  let (a, b, c) = (2, 5, 7)
+  let n0 = twice(|x| x * 3, 4)
+  let n1 = twice(|x| x * a, 4)
+  let n2 = twice(|x| x * a + b, 4)
+  let n3 = twice(|x| x * a + b + c, 4)
+  let named = twice(add3, 4) + fold_down(|s, i| s + i * a, 10, 0)
+  let ms = [Mark.Hit(3), Mark.Miss, Mark.Hit(8)]
+  let words = map(filter(["a", "bb", "ccc"], |w| len(w) > a - 1), |w| w + str(b))
+  print(str(n0) + " " + str(n1) + " " + str(n2) + " " + str(n3) + " " + str(named) + " " + str(best(ms, score)) + str(best(ms, |m| score(m) + c)) + " " + join(words, ","))
 }
