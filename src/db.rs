@@ -978,7 +978,7 @@ fn rename_block(body: &mut [Stmt], map: Map, values: bool) {
                 rename_expr(list, map, values);
                 rename_block(body, map, values);
             }
-            SK::Match { subject, arms, els } => {
+            SK::Match { subject, arms, els, .. } => {
                 rename_expr(subject, map, values);
                 arms.iter_mut().for_each(|a| rename_block(&mut a.body, map, values));
                 if let Some(body) = els {

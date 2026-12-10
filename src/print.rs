@@ -260,7 +260,11 @@ impl<'a> Pr<'a> {
                 let a: Vec<String> = args.iter().map(|a| self.expr(a, 1)).collect();
                 format!("{name}({})", a.join(", "))
             }
-            EK::Field(o, f, _) => format!("{}.{f}", self.expr(o, 7)),
+            EK::Field(o, f, _) => match crate::check::part_name(f) {
+                // A name a `match mut` arm gave to this field.
+                Some(name) => name.to_string(),
+                None => format!("{}.{f}", self.expr(o, 7)),
+            },
             EK::Index(l, i) => format!("{}[{}]", self.expr(l, 7), self.expr(i, 1)),
             EK::Bin(op, l, r) => {
                 // `text_cmp(a, b) < 0` is how `a < b` on text is stored.
@@ -336,7 +340,7 @@ impl<'a> Pr<'a> {
             }
             EK::FnRef(n, _) => (self.namer)(n),
             EK::Match(s) => {
-                let SK::Match { subject, arms, els } = &s.kind else { unreachable!() };
+                let SK::Match { subject, arms, els, .. } = &s.kind else { unreachable!() };
                 let value = |body: &[Stmt]| match body.first().map(|s| &s.kind) {
                     Some(SK::Expr(v)) => self.expr(v, 1),
                     _ => String::new(),
@@ -465,9 +469,9 @@ impl<'a> Pr<'a> {
                     out.push_str(&format!("{pad}{} ({}) = {v}\n", if *mutable { "var" } else { "let" }, list.join(", ")));
                 }
             }
-            SK::Match { subject, arms, els } => {
+            SK::Match { subject, arms, els, mutable } => {
                 let inner = if py { "    " } else { "  " }.repeat(ind + 1);
-                out.push_str(&format!("{pad}match {}{open}\n", self.expr(subject, 1)));
+                out.push_str(&format!("{pad}match {}{}{open}\n", if *mutable { "mut " } else { "" }, self.expr(subject, 1)));
                 for arm in arms {
                     let names: Vec<&str> = arm.binds.iter().map(|b| b.0.as_str()).collect();
                     let binds = if names.is_empty() { String::new() } else { format!("({})", names.join(", ")) };

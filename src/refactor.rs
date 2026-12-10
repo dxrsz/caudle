@@ -103,7 +103,7 @@ fn each_expr(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 walk(list, f);
                 each_expr(body, f);
             }
-            SK::Match { subject, arms, els } => {
+            SK::Match { subject, arms, els, .. } => {
                 walk(subject, f);
                 arms.iter_mut().for_each(|a| each_expr(&mut a.body, f));
                 if let Some(b) = els {

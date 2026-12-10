@@ -1,0 +1,86 @@
+enum Json { Null, Num(n: int), Arr(items: list[Json]), Obj(keys: list[text], vals: list[Json]) }
+enum Light { Off, On(level: int) }
+struct Room { name: text, light: Light, things: list[Json] }
+
+fn add(mut j: Json, x: Json) {
+  match mut j {
+    Arr(items) { push(items, x) }
+    Obj(keys, vals) {
+      push(keys, "k" + str(len(keys)))
+      push(vals, x)
+    }
+    else { j = Json.Arr([x]) }
+  }
+}
+
+fn brighten(mut l: Light) {
+  match mut l {
+    On(level) { level += 10 }
+    Off { }
+  }
+}
+
+fn show(j: Json) -> text {
+  match j {
+    Null { return "null" }
+    Num(n) { return str(n) }
+    Arr(items) {
+      var out: list[text] = []
+      for i in items { push(out, show(i)) }
+      return "[" + join(out, ",") + "]"
+    }
+    Obj(keys, vals) {
+      var out: list[text] = []
+      for i in 0..len(keys) { push(out, keys[i] + ":" + show(vals[i])) }
+      return "{" + join(out, ",") + "}"
+    }
+  }
+}
+
+fn main() {
+  var j = Json.Arr([])
+  let before = j
+  for i in 0..5 { add(j, Json.Num(i)) }
+  print(show(j) + " " + show(before))
+  var o = Json.Obj([], [])
+  add(o, j)
+  add(o, Json.Null)
+  print(show(o))
+  var n = Json.Null
+  add(n, Json.Num(7))
+  print(show(n))
+  var l = Light.On(5)
+  brighten(l)
+  brighten(l)
+  match l { On(level) { print(level) } Off { print("off") } }
+  var r = Room { name: "hall", light: Light.On(1), things: [Json.Arr([]), Json.Null] }
+  brighten(r.light)
+  match mut r.light {
+    On(level) { level = level * 2 }
+    Off { }
+  }
+  let k = 0
+  match mut r.things[k] {
+    Arr(items) {
+      push(items, Json.Num(len(r.things)))
+      match mut items[0] {
+        Num(v) { v += 100 }
+        else { }
+      }
+    }
+    else { }
+  }
+  match r.light { On(level) { print(level) } Off { print("off") } }
+  print(show(r.things[0]))
+  var res: result[list[int]] = ok([1])
+  match mut res {
+    ok(xs) { push(xs, 2) }
+    err(m) { m = m + "!" }
+  }
+  match res { ok(xs) { print(len(xs)) } err(m) { print(m) } }
+  var big = Json.Arr([])
+  for i in 0..200000 {
+    match mut big { Arr(items) { push(items, Json.Num(i)) } else { } }
+  }
+  match big { Arr(items) { print(len(items)) } else { } }
+}

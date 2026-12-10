@@ -159,7 +159,9 @@ pub enum SK {
     For { var: String, slot: usize, lo: Expr, hi: Expr, body: Vec<Stmt> },
     /// `for x in xs`: visits positions 0, 1, ... while they exist.
     ForEach { var: String, slot: usize, list: Expr, body: Vec<Stmt> },
-    Match { subject: Expr, arms: Vec<Arm>, els: Option<Vec<Stmt>> },
+    /// `mutable`: `match mut place { ... }`, whose arms name the variant's
+    /// fields where they are, so that they can be changed.
+    Match { subject: Expr, arms: Vec<Arm>, els: Option<Vec<Stmt>>, mutable: bool },
     /// `let (a, b) = pair`
     LetTuple { names: Vec<(String, usize)>, mutable: bool, init: Expr },
     Return(Option<Expr>),
@@ -1001,6 +1003,10 @@ impl Parser {
             }
             "match" => {
                 self.p += 1;
+                let mutable = matches!(self.peek(), Tok::Ident(s) if s == "mut") && !matches!(self.toks.get(self.p + 1).map(|t| &t.0), Some(Tok::Sym(s)) if *s == "{");
+                if mutable {
+                    self.p += 1;
+                }
                 let subject = self.expr()?;
                 self.expect("{")?;
                 let (mut arms, mut els) = (Vec::new(), None);
@@ -1031,7 +1037,7 @@ impl Parser {
                     }
                     arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: self.block()?, line });
                 }
-                SK::Match { subject, arms, els }
+                SK::Match { subject, arms, els, mutable }
             }
             "while" => {
                 self.p += 1;
@@ -1287,7 +1293,7 @@ impl Parser {
                     }
                     arms.push(Arm { variant, binds, tys: Vec::new(), tag: 0, body: one(self)?, line: aline });
                 }
-                Ok(ex(EK::Match(Box::new(Stmt { kind: SK::Match { subject, arms, els }, line })), line))
+                Ok(ex(EK::Match(Box::new(Stmt { kind: SK::Match { subject, arms, els, mutable: false }, line })), line))
             }
             Tok::Str(s) => {
                 self.p += 1;

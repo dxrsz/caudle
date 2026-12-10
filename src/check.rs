@@ -283,7 +283,7 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
                 expr(list, s.line, out);
                 stored_at(body, out);
             }
-            SK::Match { subject, arms, els } => {
+            SK::Match { subject, arms, els, .. } => {
                 expr(subject, s.line, out);
                 arms.iter().for_each(|a| stored_at(&a.body, out));
                 if let Some(body) = els {
@@ -316,6 +316,55 @@ pub fn unheld(x: &Expr) -> &Expr {
     match &x.kind {
         EK::Call(n, args, _) if n == "@held" && args.len() == 1 => unheld(&args[0]),
         _ => x,
+    }
+}
+
+/// Whether a changeable expression goes through a name given by the
+/// `match mut` of this number.
+fn through(x: &Expr, id: usize) -> bool {
+    match &unheld(x).kind {
+        EK::Field(o, name, _) => name.strip_prefix('@').and_then(|n| n.split_once(':')).map_or(false, |(n, _)| n.parse() == Ok(id)) || through(o, id),
+        EK::Index(l, _) => through(l, id),
+        EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => through(&args[0], id),
+        _ => false,
+    }
+}
+
+/// The name a `match mut` arm gave to the field this reads, if it is one.
+pub fn part_name(field: &str) -> Option<&str> {
+    field.strip_prefix('@').and_then(|n| n.split_once(':')).map(|(_, name)| name)
+}
+
+/// The locals a function opens with `match mut`: those are blocks, always.
+pub fn opened(body: &[Stmt], out: &mut Vec<usize>) {
+    fn root(x: &Expr) -> Option<usize> {
+        match &unheld(x).kind {
+            EK::Local(_, slot) => Some(*slot),
+            EK::Field(o, _, _) | EK::Index(o, _) => root(o),
+            EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => root(&args[0]),
+            _ => None,
+        }
+    }
+    for s in body {
+        match &s.kind {
+            SK::Match { subject, arms, els, mutable } => {
+                if *mutable {
+                    out.extend(root(subject));
+                }
+                for arm in arms {
+                    opened(&arm.body, out);
+                }
+                if let Some(body) = els {
+                    opened(body, out);
+                }
+            }
+            SK::If(_, a, b) => {
+                opened(a, out);
+                opened(b, out);
+            }
+            SK::While(_, body) | SK::For { body, .. } | SK::ForEach { body, .. } | SK::With { body, .. } => opened(body, out),
+            _ => {}
+        }
     }
 }
 
@@ -520,10 +569,11 @@ pub fn local_types<'b>(f: &'b FnDef) -> Vec<Option<&'b Ty>> {
                     }
                     walk(body, types);
                 }
-                SK::Match { arms, els, .. } => {
+                SK::Match { arms, els, mutable, .. } => {
                     for arm in arms {
                         for ((name, slot), t) in arm.binds.iter().zip(&arm.tys) {
-                            if name != "_" {
+                            // (`match mut` names places, not values.)
+                            if name != "_" && !*mutable {
                                 types[*slot] = Some(t);
                             }
                         }
@@ -588,6 +638,13 @@ struct Ck<'a> {
     lets: Vec<(usize, String, u32)>,
     /// Loop and `match` variables: each is a copy of an item or a field.
     copies: std::collections::HashSet<usize>,
+    /// The names a `match mut` arm gives to a variant's fields: each stands
+    /// for the field where it is.
+    parts: HashMap<usize, Expr>,
+    /// Each `match mut` being checked: its number, and the variable what it
+    /// matches starts from.
+    opened: Vec<(usize, String)>,
+    opens: usize,
     /// The counters of `for i in a..b` loops.
     counters: std::collections::HashSet<usize>,
     /// A `var` given some other value to start with: slot, name, line, and
@@ -710,6 +767,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         dropped: 0,
         lets: Vec::new(),
         copies: std::collections::HashSet::new(),
+        parts: HashMap::new(),
+        opened: Vec::new(),
+        opens: 0,
         counters: std::collections::HashSet::new(),
         taken: Vec::new(),
         tparams: Vec::new(),
@@ -1088,7 +1148,43 @@ impl<'a> Ck<'a> {
     /// Whether an expression names something that can be changed where it
     /// is: a `var`, a `mut` parameter, or a field, item or map entry of one.
     /// Everything else is a value, and a change to it would be lost.
+    /// Whether a place is the same place each time it is worked out: its
+    /// indexes and keys are constants or names that never change.
+    fn steady(&self, x: &Expr) -> bool {
+        fn fixed(ck: &Ck, x: &Expr) -> bool {
+            match &x.kind {
+                EK::Int(_) | EK::Char(_) | EK::Bool(_) | EK::Str(..) => true,
+                EK::Local(name, _) => ck.lookup(name).map_or(false, |v| !v.3),
+                EK::Field(o, _, _) => fixed(ck, o),
+                _ => false,
+            }
+        }
+        match &unheld(x).kind {
+            EK::Field(o, _, _) => self.steady(o),
+            EK::Index(l, i) => self.steady(l) && fixed(self, i),
+            EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => self.steady(&args[0]) && fixed(self, &args[1]),
+            _ => true,
+        }
+    }
+
     fn changeable(&self, x: &Expr, what: &str) -> R<()> {
+        self.unopened(x)?;
+        self.changeable_in(x, what)
+    }
+
+    /// A place may not be changed while a `match mut` has it open, except
+    /// through the names the arm gave.
+    fn unopened(&self, x: &Expr) -> R<()> {
+        let x = unheld(x);
+        for (id, root) in &self.opened {
+            if root_of(x).as_deref() == Some(root.as_str()) && !through(x, *id) {
+                return e(x.line, format!("`{root}` is open in a `match mut`, whose arm names parts of it: inside the arm, change it through those names only. (Read it freely; to change another part of `{root}`, do it before or after the `match mut`.)"));
+            }
+        }
+        Ok(())
+    }
+
+    fn changeable_in(&self, x: &Expr, what: &str) -> R<()> {
         let x = unheld(x);
         match &x.kind {
             EK::Local(name, slot) => {
@@ -1118,9 +1214,9 @@ impl<'a> Ck<'a> {
                 }
                 e(x.line, format!("`{name}` is a context that code only reads. To let code change it (inside a `with` that sets it), declare it `context mut {name}: ...`"))
             }
-            EK::Field(o, _, _) => self.changeable(o, what),
-            EK::Index(l, _) => self.changeable(l, what),
-            EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => self.changeable(&args[0], what),
+            EK::Field(o, _, _) => self.changeable_in(o, what),
+            EK::Index(l, _) => self.changeable_in(l, what),
+            EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => self.changeable_in(&args[0], what),
             _ => e(x.line, format!("{what} must be something that can be changed: a `var`, a `mut` parameter, or a field, item or map entry of one. This is a value, and a change to it would be lost. (What a function returns is a value of its own, not the thing the function read it from: to change that, change it by its own name, or have a function take it as a `mut` parameter.)")),
         }
     }
@@ -1319,8 +1415,20 @@ impl<'a> Ck<'a> {
                 self.scopes.pop();
                 r?;
             }
-            SK::Match { subject, arms, els } => {
+            SK::Match { subject, arms, els, mutable } => {
                 self.expr(subject, None)?;
+                let mutable = *mutable;
+                if mutable {
+                    self.changeable(subject, "what `match mut` matches")?;
+                    if context_root(subject).is_some() {
+                        return e(line, "`match mut` cannot open a context directly: pass the context to a function as a `mut` parameter, and `match mut` the parameter there".into());
+                    }
+                    if !self.steady(subject) {
+                        return e(line, "an index or key in what `match mut` matches is worked out again each time the arm uses one of its names, so it must be a number, a text, or a name that cannot change: write `let i = ...` before the `match mut` and use `i`".into());
+                    }
+                }
+                let opened = self.opens;
+                self.opens += 1;
                 let env = self.env;
                 let of_result;
                 let variants = match &subject.ty {
@@ -1373,12 +1481,26 @@ impl<'a> Ck<'a> {
                     for (j, f) in fields.iter().enumerate() {
                         if arms[i].binds[j].0 != "_" {
                             let bind = arms[i].binds[j].0.clone();
-                            arms[i].binds[j].1 = self.declare(&bind, f.1.clone(), false, aline)?;
+                            arms[i].binds[j].1 = self.declare(&bind, f.1.clone(), mutable, aline)?;
                             let slot = arms[i].binds[j].1;
-                            self.copies.insert(slot);
+                            if mutable {
+                                let part = EK::Field(Box::new(subject.clone()), format!("@{opened}:{bind}"), j + 1);
+                                self.parts.insert(slot, Expr { kind: part, ty: f.1.clone(), line: aline });
+                            } else {
+                                self.copies.insert(slot);
+                            }
                         }
                     }
+                    // (An arm that names no field has nothing that a change
+                    // to the whole could leave pointing at the wrong thing.)
+                    let names = mutable && arms[i].binds.iter().any(|b| b.0 != "_");
+                    if names {
+                        self.opened.push((opened, root_of(subject).unwrap_or_default()));
+                    }
                     let r = self.stmts(&mut arms[i].body);
+                    if names {
+                        self.opened.pop();
+                    }
                     self.scopes.pop();
                     r?;
                 }
@@ -1783,6 +1905,12 @@ impl<'a> Ck<'a> {
             EK::Local(name, slot) => match self.lookup(name) {
                 Some(v) => {
                     *slot = v.1;
+                    if let Some(part) = self.parts.get(&v.1) {
+                        let mut part = part.clone();
+                        part.line = line;
+                        *x = part;
+                        return Ok(());
+                    }
                     v.2.clone()
                 }
                 None => match self.env.contexts.get(name.as_str()) {

@@ -571,7 +571,7 @@ impl<'a> Machine<'a> {
                         i += 1;
                     }
                 }
-                SK::Match { subject, arms, els } => {
+                SK::Match { subject, arms, els, mutable } => {
                     let at = tag;
                     let held = self.peek(subject, f);
                     if let Some(r) = self.bailed() {
@@ -583,7 +583,8 @@ impl<'a> Machine<'a> {
                     let body = match arms.iter().find(|a| a.tag == which) {
                         Some(arm) => {
                             for (i, (name, slot)) in arm.binds.iter().enumerate() {
-                                if name != "_" {
+                                // (`match mut` names places: nothing to copy.)
+                                if name != "_" && !*mutable {
                                     let part = unsafe { *p.add(1 + i) };
                                     let counted = self.counted(&arm.tys[i]);
                                     if counted {
@@ -1011,7 +1012,7 @@ impl<'a> Machine<'a> {
     /// is kept out of `eval` keeps its stack frame small.
     #[inline(never)]
     fn eval_match(&self, st: &Stmt, f: &mut [i64]) -> i64 {
-        let SK::Match { subject, arms, els } = &st.kind else { unreachable!() };
+        let SK::Match { subject, arms, els, .. } = &st.kind else { unreachable!() };
         let held = self.peek(subject, f);
         if self.bail.get() {
             self.unpeek(held);

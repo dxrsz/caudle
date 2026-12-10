@@ -956,10 +956,10 @@ impl<'a> Gen<'a> {
                 plain(self.temp(&v))
             }
             EK::Match(st) => {
-                let SK::Match { subject, arms, els } = &st.kind else { unreachable!() };
+                let SK::Match { subject, arms, els, .. } = &st.kind else { unreachable!() };
                 let r = self.repr(&e.ty);
                 let t = self.temp_as(r, r.zero());
-                self.matching(subject, arms, els.as_deref(), Some((&t, r)));
+                self.matching(subject, arms, els.as_deref(), Some((&t, r)), false);
                 let owned = self.tracked(r, &e.ty);
                 self.fresh(t, r, owned)
             }
@@ -1007,7 +1007,7 @@ impl<'a> Gen<'a> {
         self.line(&format!("{t} = {x};"));
     }
 
-    fn matching(&mut self, subject: &Expr, arms: &[Arm], els: Option<&[Stmt]>, into: Option<(&str, Repr)>) {
+    fn matching(&mut self, subject: &Expr, arms: &[Arm], els: Option<&[Stmt]>, into: Option<(&str, Repr)>, mutable: bool) {
         self.line("{");
         self.ind += 1;
         let s = self.val(subject);
@@ -1021,7 +1021,8 @@ impl<'a> Gen<'a> {
             self.scopes.push(Vec::new());
             self.ind += 1;
             for (i, (name, slot)) in arm.binds.iter().enumerate() {
-                if name == "_" {
+                // (`match mut` names places: nothing to copy.)
+                if name == "_" || mutable {
                     continue;
                 }
                 match s.r {
@@ -1180,7 +1181,7 @@ impl<'a> Gen<'a> {
                 }
                 self.done(&v);
             }
-            SK::Match { subject, arms, els } => self.matching(subject, arms, els.as_deref(), None),
+            SK::Match { subject, arms, els, mutable } => self.matching(subject, arms, els.as_deref(), None, *mutable),
             SK::ForEach { slot, list, body, .. } => {
                 self.line("{");
                 self.ind += 1;
@@ -1267,7 +1268,9 @@ impl<'a> Gen<'a> {
                 _ => Vec::new(),
             })
             .collect();
-        self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] { t.map_or(Repr::W, |t| self.wrepr(t)) } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
+        let mut blocks = Vec::new();
+        crate::check::opened(&f.body, &mut blocks);
+        self.slots = types.iter().enumerate().map(|(i, t)| if self.mutp[i] || blocks.contains(&i) { t.map_or(Repr::W, |t| self.wrepr(t)) } else { t.map_or(Repr::W, |t| self.repr(t)) }).collect();
         self.refs = types.iter().zip(&self.slots).map(|(t, r)| t.map_or(false, |t| self.tracked(*r, t))).collect();
         self.ret = self.repr(&f.ret);
         let mut owns = vec![false; self.refs.len()];

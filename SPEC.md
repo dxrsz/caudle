@@ -604,6 +604,31 @@ let e = Shape.Empty
   A function whose last statement is a `match` in which every arm returns
   needs no `return` after it.
 - An enum may refer to itself (`Neg(inner: Expr)`), which makes trees.
+- The names an arm gives are copies of the fields: changing one would change
+  nothing else, so it is refused. To change a variant's fields where they
+  are, write `match mut`:
+
+  ```
+  enum Doc { Leaf(text: text), Node(kids: list[Doc]) }
+
+  fn append(mut d: Doc, kid: Doc) {
+    match mut d {
+      Node(kids) { push(kids, kid) }        // changes d's own list
+      Leaf(t) { d = Doc.Node([Doc.Leaf(t), kid]) }   // refused: see below
+    }
+  }
+  ```
+
+  What follows `match mut` must be something that can be changed (a `var`,
+  a `mut` parameter, or a field, item or map entry of one; an index or key
+  in it must be a constant or a name that never changes). Inside an arm,
+  each name stands for that field of it, and can be assigned to, passed as a
+  `mut` argument, pushed onto, or opened by another `match mut`. While the
+  arm runs, the thing matched can be read by its own name but changed only
+  through the arm's names, so the `Leaf` arm above is refused. An arm that
+  names no field (`Leaf(_)`, a variant without fields, or `else`) may
+  replace the whole value; an arm that needs a field's value to build the
+  replacement belongs in an ordinary `match`, whose names are copies.
 - The names bound by an arm cannot be reassigned. Fields are read only through
   `match`. Enum values are compared with `==` like any other value.
 

@@ -112,6 +112,10 @@ load order
 { cat tests/order.out; echo "exit 0"; } > "$W/want"
 export CAUDLE_RC_CHECK=1
 check order /dev/null "$W/want" "an argument keeps its value when a later one changes its variable"
+
+load open
+{ cat tests/open.out; echo "exit 0"; } > "$W/want"
+check open /dev/null "$W/want" "match mut changes a variant's fields where they are"
 unset CAUDLE_RC_CHECK
 
 # The library's modules, each with the tests its author wrote for it.
@@ -238,6 +242,11 @@ printf 'enum E { A, B(n: int) }\nfn f(e: E) -> int {\n  return match e { A { 0 }
 printf 'fn f[T](a: int) -> list[T] {\n  return []\n}\n' | t put > "$W/o" 2>&1; grep -q 'must appear in the type of a parameter' "$W/o"; reg $? "a type parameter no parameter mentions is refused where it is defined"
 printf 'fn lp() {\n  for i in 0..3 { i = 2 }\n}\n' | t put > "$W/o" 2>&1; grep -q "is the loop's counter" "$W/o"; reg $? "assigning to a loop's counter is refused as what it is"
 printf 'struct B { xs: list[int] }\nfn cp(b: B) -> int {\n  var xs = b.xs\n  push(xs, 1)\n  return 0\n}\n' | t put > "$W/o" 2>&1; ! grep -q 'is a copy of' "$W/o"; reg $? "a changed copy of something that cannot change gets no note"
+printf 'enum E { A(xs: list[int]), B }\nfn f(mut e: E) {\n  match mut e {\n    A(xs) {\n      e = E.B\n      push(xs, 1)\n    }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'is open in a `match mut`' "$W/o"; reg $? "what a match mut has open cannot be changed by its own name in the arm"
+printf 'enum E { A(xs: list[int]), B }\nfn f(mut es: list[E]) {\n  var i = 0\n  match mut es[i] {\n    A(xs) { push(xs, 1) }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'must be a number, a text, or a name that cannot change' "$W/o"; reg $? "match mut wants an index that cannot change"
+printf 'enum I { X(n: int), Y }\nenum E { A(inner: I), B }\nfn f(mut e: E) {\n  match mut e {\n    A(inner) {\n      match mut inner {\n        X(n) {\n          inner = I.Y\n          n = 5\n        }\n        Y { }\n      }\n    }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'is open in a `match mut`' "$W/o"; reg $? "an outer arm's name cannot be replaced while an inner match mut has it open"
+printf 'enum E { A(xs: list[int]), B }\nfn f(e: E) {\n  match mut e {\n    A(xs) { push(xs, 1) }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'is a parameter, and a function does not change' "$W/o"; reg $? "match mut needs something that can be changed"
+printf 'enum E { A(xs: list[int]), B }\ncontext mut ce: E = E.B\nfn f() {\n  match mut ce {\n    A(xs) { push(xs, 1) }\n    B { }\n  }\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot open a context directly' "$W/o"; reg $? "match mut on a context says what to do instead"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 
 # A context reached through a `mut` parameter cannot also be used by name in that call.
