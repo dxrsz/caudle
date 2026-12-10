@@ -184,6 +184,9 @@ CAUDLE_RC_CHECK=1 check nums /dev/null "$W/want" "structs of numbers held as the
 load gstruct
 { cat tests/gstruct.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check gstruct /dev/null "$W/want" "structs with type parameters: made, read, changed, compared, in lists, maps, options and functions for any type"
+load genum
+{ cat tests/genum.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check genum /dev/null "$W/want" "enums with type parameters: trees, either, matched in functions for any type, compared, changed in place"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -868,5 +871,10 @@ r4 'struct P { x: int, y: int }\nfn main() {\n  var xs: list[int] = [1]\n  reser
 
 r4 'fn main() { print(1 + 2) }\n' > /dev/null
 "$T" --db "$W/r4.db" build -o "$W/noblk" > /dev/null 2>&1; CAUDLE_RC_STATS=1 "$W/noblk" 2>&1 | grep -q '^\[rc\] 0 blocks made, 0 never freed'; reg $? "a built program that makes no block says so"
+
+r4 'enum Tree[T] { Leaf, Node(left: Tree[T], value: T, right: Tree[T]) }\nfn main() {\n  let t: Tree[text] = Tree.Node(Tree.Leaf, "a", Tree.Leaf)\n  match t {\n    Leaf { print("leaf") }\n    Node(_, v, _) { print(v) }\n  }\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show --all > "$W/ge.show"; "$T" --db "$W/r4.db" show --all --stored > "$W/ge.stored"; rm -rf "$W/ge2.db" "$W/ge3.db"; "$T" --db "$W/ge2.db" put "$W/ge.show" > /dev/null 2>&1 && "$T" --db "$W/ge3.db" put "$W/ge.stored" > /dev/null 2>&1 && "$T" --db "$W/ge2.db" show --all | cmp -s - "$W/ge.show" && "$T" --db "$W/ge3.db" show --all | cmp -s - "$W/ge.show" && grep -q '^enum Tree\[T\] {' "$W/ge.show" && both "a "; reg $? "an enum with a type parameter reads back from both forms"
+printf 'enum Tree[T] { Leaf, Node(v: T) }\nfn main() {\n  let x = Tree.Leaf\n}\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'nothing here says what `T` is for `Tree.Leaf`: say the type where the value goes, like `let x: Tree\[int\] = Tree.Leaf`'; reg $? "a variant that cannot tell its type asks for a written one"
+printf 'enum Tree[T, U] { Leaf, Node(v: T) }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'no variant of `Tree` holds a value of the type parameter `U`; take it out'; reg $? "an unused type parameter of an enum is refused"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

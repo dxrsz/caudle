@@ -1630,3 +1630,12 @@ that makes and matches 100 million values went from about 0.25 s to 0.04 s.
 One cost, measured: such an enum stored in a field or a list of blocks is a
 block even for a variant with no fields, which used to be shared; the
 simulator makes 72,177 blocks where it made 69,948, with no change in time.
+
+Enums for any type. `enum Tree[T] { Leaf, Node(left: Tree[T], value: T,
+right: Tree[T]) }`: the last place a type could not be a parameter, and
+what three builders worked around with an `option` in a struct. A variant
+is written with no types, as before; one that holds nothing of the type
+(`Tree.Leaf`) takes it from where it goes, the other side of `==`, or the
+other fields of the variant it is put in, and asks for a written type when
+nothing says. All ways of running agree on the new tests, and both stored
+forms read back.

@@ -53,6 +53,12 @@ pub fn ty_mentions(t: &Ty, i: usize) -> bool {
     }
 }
 
+/// The type parameters of an enum, read from its variants' fields.
+pub fn enum_tparams(variants: &[(String, Vec<Param>)]) -> Vec<String> {
+    let all: Vec<Param> = variants.iter().flat_map(|v| v.1.iter().cloned()).collect();
+    struct_tparams(&all)
+}
+
 /// The type parameters of a struct with these fields, in order: they are
 /// the ones its fields name.
 pub fn struct_tparams(fields: &[Param]) -> Vec<String> {
@@ -1116,19 +1122,30 @@ impl Parser {
         if self.is_kw("enum") {
             self.p += 1;
             let name = self.def_name("an enum name")?;
-            self.expect("{")?;
-            let mut variants = Vec::new();
-            loop {
-                self.skip_nl();
-                if self.eat("}") {
-                    break;
+            // `enum Name[T] { ... }`: types chosen where it is used.
+            let tparams = self.type_params(line, "an enum", "enum", &name)?;
+            self.tparams = tparams.clone();
+            let variants = (|| {
+                self.expect("{")?;
+                let mut variants = Vec::new();
+                loop {
+                    self.skip_nl();
+                    if self.eat("}") {
+                        break;
+                    }
+                    let v = self.ident("a variant name")?;
+                    let fields = if self.is_sym("(") { self.params()? } else { Vec::new() };
+                    variants.push((v, fields));
+                    if !self.eat(",") && !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym("}") {
+                        return self.err("`,` or `}`");
+                    }
                 }
-                let v = self.ident("a variant name")?;
-                let fields = if self.is_sym("(") { self.params()? } else { Vec::new() };
-                variants.push((v, fields));
-                if !self.eat(",") && !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym("}") {
-                    return self.err("`,` or `}`");
-                }
+                Ok(variants)
+            })();
+            self.tparams.clear();
+            let variants: Vec<(String, Vec<Param>)> = variants?;
+            if let Some(t) = tparams.iter().enumerate().find(|(i, _)| !variants.iter().flat_map(|v| &v.1).any(|f| ty_mentions(&f.ty, *i))) {
+                return Err(format!("line {line}: no variant of `{name}` holds a value of the type parameter `{}`; take it out", t.1));
             }
             return Ok(Item { name, doc, kind: ItemKind::Enum(variants), line });
         }
@@ -1164,26 +1181,7 @@ impl Parser {
             self.p += 1;
             let name = self.def_name("a struct name")?;
             // `struct Name[T, U] { ... }`: types chosen where it is used.
-            let mut tparams = Vec::new();
-            if self.eat("[") {
-                while !self.is_sym("]") {
-                    let t = self.ident("a name for a type, such as T")?;
-                    if !t.as_bytes()[0].is_ascii_uppercase() {
-                        return Err(format!("line {line}: a type parameter starts with a capital letter: `{t}`"));
-                    }
-                    if tparams.contains(&t) {
-                        return Err(format!("line {line}: type parameter `{t}` is listed twice"));
-                    }
-                    tparams.push(t);
-                    if !self.eat(",") {
-                        break;
-                    }
-                }
-                self.expect("]")?;
-                if tparams.is_empty() {
-                    return Err(format!("line {line}: `[]` after a struct's name lists its type parameters: `struct {name}[T] {{ ... }}`"));
-                }
-            }
+            let tparams = self.type_params(line, "a struct", "struct", &name)?;
             self.tparams = tparams.clone();
             let fields = (|| {
                 self.expect("{")?;
@@ -1210,6 +1208,31 @@ impl Parser {
         } else {
             self.err("`fn`, `struct`, `enum`, `rust fn`, `rust type` or `crate`")
         }
+    }
+
+    /// `[T, U]` after the name of a struct or an enum, if it is there.
+    fn type_params(&mut self, line: u32, what: &str, kw: &str, name: &str) -> R<Vec<String>> {
+        let mut tparams = Vec::new();
+        if self.eat("[") {
+            while !self.is_sym("]") {
+                let t = self.ident("a name for a type, such as T")?;
+                if !t.as_bytes()[0].is_ascii_uppercase() {
+                    return Err(format!("line {line}: a type parameter starts with a capital letter: `{t}`"));
+                }
+                if tparams.contains(&t) {
+                    return Err(format!("line {line}: type parameter `{t}` is listed twice"));
+                }
+                tparams.push(t);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.expect("]")?;
+            if tparams.is_empty() {
+                return Err(format!("line {line}: `[]` after {what}'s name lists its type parameters: `{kw} {name}[T] {{ ... }}`"));
+            }
+        }
+        Ok(tparams)
     }
 
     fn block(&mut self) -> R<Vec<Stmt>> {

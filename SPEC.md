@@ -346,7 +346,7 @@ fn main() {
 | `option[T]` | Either a `T` or nothing (see "Options"). |
 | `fn(A, B) -> R` | A function (see "Functions as values"). |
 | `Name` | A struct (at most 64 fields), or an enum: one of several variants (see "Enums"). |
-| `Name[A, B]` | A struct with type parameters, for these types (see "Structs for any type"). |
+| `Name[A, B]` | A struct or an enum with type parameters, for these types (see "Structs for any type"). |
 
 There is no null. To return several
 things, return a tuple or a struct. To report failure, return a `result[T]`.
@@ -657,7 +657,7 @@ let open = keep(tasks, is_open)   // T is Task
   fields, no arithmetic, no `str`. Pass a function for anything more
   (`fn(T) -> text`).
 - `mut` parameters work as usual: `fn add_twice[T](mut xs: list[T], x: T)`.
-- Functions and structs take type parameters; enums do not.
+- Functions, structs and enums take type parameters.
 - A function with type parameters cannot be used as a value or be a
   `rust fn`, and each type parameter counts as one of its 16 parameters.
 
@@ -692,6 +692,43 @@ fill(s, 4)
 - A field's type may name the struct itself, under an `option` or a list
   as usual: `struct Link[T] { value: T, rest: option[Link[T]] }`.
 - `==`, `add-field`, `rm-field`, `mv` and the rest work as for any struct.
+
+**Enums for any type** are written the same way:
+
+```
+enum Lookup[T] { Fresh(value: T), Stale(value: T, age: int), Missing }
+enum Chain[T] { End, Link(first: T, rest: Chain[T]) }
+
+fn usable[T](l: Lookup[T], limit: int) -> option[T] {
+  match l {
+    Fresh(v) { return some(v) }
+    Stale(v, age) { return if age <= limit { some(v) } else { none } }
+    Missing { return none }
+  }
+}
+
+fn count[T](c: Chain[T]) -> int {
+  match c {
+    End { return 0 }
+    Link(_, rest) { return 1 + count(rest) }
+  }
+}
+
+let a = Lookup.Stale("cached", 3)                  // Lookup[text]
+let none_yet: Lookup[float] = Lookup.Missing       // the written type says what T is
+let c: Chain[int] = Chain.Link(1, Chain.Link(2, Chain.End))
+```
+
+- A variant is written as always, `Name.Variant(values)`, with no types.
+  They are worked out from the values given; a variant that holds nothing
+  of the type (`Lookup.Missing`, `Chain.End`) takes it from where it is
+  used: a `let` or `var` with a written type, a `return`, an argument, the
+  other side of `==`, or the other fields of the variant it is put in.
+  Where nothing says, the error asks for a written type.
+- Types name it with a type for each parameter, `Lookup[int]`, and every
+  type parameter must be the type of some variant's field, or part of one.
+- A variant's field may be the enum itself (`rest: Chain[T]`), as for any
+  enum.
 
 ## Functions written in place
 

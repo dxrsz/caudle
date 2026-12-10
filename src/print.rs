@@ -708,7 +708,11 @@ impl<'a> Pr<'a> {
                 let ret = if *ret == Ty::Unit { String::new() } else { format!(" -> {}", self.ty(ret)) };
                 format!("rust fn {name}({}){ret}", p.join(", "))
             }
-            ItemKind::Enum(variants) => format!("enum {name} {{ {} }}", self.variants(variants).join(", ")),
+            ItemKind::Enum(variants) => {
+                let types = crate::syntax::enum_tparams(variants);
+                let types = if types.is_empty() { String::new() } else { format!("[{}]", types.join(", ")) };
+                format!("enum {name}{types} {{ {} }}", self.variants(variants).join(", "))
+            }
             ItemKind::RustType(path) => format!("rust type {name} = {path}"),
             ItemKind::Crate(spec) => format!("crate {name} = {spec}"),
             ItemKind::Test(_) => format!("test {name}"),
@@ -780,7 +784,9 @@ impl<'a> Pr<'a> {
                 out.push('\n');
             }
             ItemKind::Enum(variants) => {
-                out.push_str(&format!("enum {} {{\n", (self.namer)(&item.name)));
+                let types = crate::syntax::enum_tparams(variants);
+                let types = if types.is_empty() { String::new() } else { format!("[{}]", types.join(", ")) };
+                out.push_str(&format!("enum {}{types} {{\n", (self.namer)(&item.name)));
                 for v in self.variants(variants) {
                     out.push_str(&format!("  {v},\n"));
                 }

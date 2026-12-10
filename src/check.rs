@@ -849,6 +849,11 @@ pub fn type_count(fields: &[(String, Ty)]) -> usize {
     (0..).find(|i| !fields.iter().any(|f| crate::syntax::ty_mentions(&f.1, *i))).unwrap()
 }
 
+/// How many type parameters an enum with these variants has.
+pub fn enum_count(variants: &[(String, Vec<(String, Ty)>)]) -> usize {
+    (0..).find(|i| !variants.iter().flat_map(|v| &v.1).any(|f| crate::syntax::ty_mentions(&f.1, *i))).unwrap()
+}
+
 /// The fields of a struct with type parameters, for these types.
 pub fn fields_for(fields: &[(String, Ty)], args: &[Ty]) -> Vec<(String, Ty)> {
     let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
@@ -1574,6 +1579,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             }
         }
         ItemKind::Enum(variants) => {
+            ck.tparams = crate::syntax::enum_tparams(variants);
             if !upper {
                 return e(line, format!("enum names start with a capital letter: `{}`", item.name));
             }
@@ -1673,8 +1679,12 @@ impl<'a> Ck<'a> {
                 if !self.env.structs.contains_key(n) && !self.env.enums.contains_key(n) {
                     return e(line, format!("unknown type `{n}`"));
                 }
-                if let Some((_, fields)) = self.env.structs.get(n) {
-                    let k = type_count(fields);
+                let k = match (self.env.structs.get(n), self.env.enums.get(n)) {
+                    (Some((_, fields)), _) => type_count(fields),
+                    (_, Some((_, variants))) => enum_count(variants),
+                    _ => 0,
+                };
+                {
                     if k > 0 {
                         return e(line, format!("`{n}` takes {k} type{}: write it with {}, like `{n}[{}]`", if k == 1 { "" } else { "s" }, if k == 1 { "a type" } else { "a type for each" }, vec!["int"; k].join(", ")));
                     }
@@ -1683,10 +1693,11 @@ impl<'a> Ck<'a> {
                 Ok(())
             }
             Ty::Of(n, args) => {
-                let Some((_, fields)) = self.env.structs.get(n) else {
-                    return e(line, if self.env.enums.contains_key(n) { format!("`{n}` is an enum, and only structs and functions take type parameters: write `{n}`") } else { format!("unknown type `{n}`") });
+                let k = match (self.env.structs.get(n), self.env.enums.get(n)) {
+                    (Some((_, fields)), _) => type_count(fields),
+                    (_, Some((_, variants))) => enum_count(variants),
+                    _ => return e(line, format!("unknown type `{n}`")),
                 };
-                let k = type_count(fields);
                 if k == 0 {
                     return e(line, format!("`{n}` has no type parameters: write `{n}`"));
                 }
@@ -1997,6 +2008,10 @@ impl<'a> Ck<'a> {
                     return None;
                 }
                 seen.push(n.clone());
+                if let Some((_, variants)) = self.env.enums.get(n) {
+                    let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
+                    return variants.iter().flat_map(|v| &v.1).find_map(|f| self.incomparable(&subst(&f.1, &chosen), seen));
+                }
                 let (_, fields) = self.env.structs.get(n)?;
                 fields_for(fields, args).iter().find_map(|f| self.incomparable(&f.1, seen))
             }
@@ -2243,7 +2258,15 @@ impl<'a> Ck<'a> {
                 self.opens += 1;
                 let env = self.env;
                 let of_result;
+                let of_enum;
                 let variants = match &subject.ty {
+                    // (One with type parameters: its fields for these types.)
+                    Ty::Of(n, args) if env.enums.contains_key(n) => {
+                        self.deps.insert(n.clone());
+                        let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
+                        of_enum = env.enums[n].1.iter().map(|(v, fields)| (v.clone(), fields.iter().map(|(f, t)| (f.clone(), subst(t, &chosen))).collect())).collect::<Vec<(String, Vec<(String, Ty)>)>>();
+                        &of_enum
+                    }
                     Ty::Struct(n) if env.enums.contains_key(n) => {
                         self.deps.insert(n.clone());
                         &env.enums[n].1
@@ -2567,7 +2590,10 @@ impl<'a> Ck<'a> {
             let op = *op;
             // An empty `[]` or `{}` on one side takes its type from the other.
             let was = |a: &Expr| matches!(&a.kind, EK::ListLit(x) if x.is_empty()) || matches!(&a.kind, EK::MapLit(x) if x.is_empty()) || matches!(&a.kind, EK::Call(n, _, _) if matches!(n.as_str(), "err" | "@err" | "some" | "@some")) || matches!(&a.kind, EK::Local(n, _) if n == "none") || matches!(&a.kind, EK::Variant(en, v, _, _) if en == "option" && v == "None");
-            let empty = |a: &Expr| was(a) || untyped(a);
+            // (So does a struct or a variant written out, whose type
+            // parameters the other side settles.)
+            let made = |a: &Expr| matches!(&a.kind, EK::StructLit(..)) || matches!(&a.kind, EK::Variant(en, ..) if en != "option" && en != "result");
+            let empty = |a: &Expr| was(a) || untyped(a) || made(a);
             if (empty(l) && !empty(r)) || (untyped(l) && !untyped(r)) {
                 self.expr(r, None)?;
                 let t = r.ty.clone();
@@ -3085,11 +3111,44 @@ impl<'a> Ck<'a> {
                 if fields.len() != args.len() {
                     return e(line, format!("`{en}.{v}` takes {} value(s), {} given", fields.len(), args.len()));
                 }
-                for (a, f) in args.iter_mut().zip(fields) {
-                    self.want(a, &f.1, &format!("field `{}` of `{en}.{v}`", f.0))?;
+                // The enum's type parameters: from the type wanted here, and
+                // otherwise from the values given, in the order written.
+                let count = enum_count(variants);
+                let mut chosen: Vec<Option<Ty>> = match want {
+                    Some(Ty::Of(n, of)) if n == en && of.len() == count => of.iter().cloned().map(Some).collect(),
+                    _ => vec![None; count],
+                };
+                // (A value that does not say its own type, like `none` or
+                // a variant with no fields, waits for the others.)
+                let waits = |a: &Expr| untyped(a) || matches!(&a.kind, EK::Variant(n, _, xs, _) if n != "option" && n != "result" && xs.is_empty());
+                let mut done = vec![false; args.len()];
+                for round in 0..2 {
+                    for (k, (a, f)) in args.iter_mut().zip(fields).enumerate() {
+                        if done[k] || (round == 0 && has_var_of(&f.1, &chosen) && waits(a)) {
+                            continue;
+                        }
+                        done[k] = true;
+                        let ft = subst(&f.1, &chosen);
+                        if !has_var_of(&f.1, &chosen) {
+                            self.want(a, &ft, &format!("field `{}` of `{en}.{v}`", f.0))?;
+                            continue;
+                        }
+                        self.expr(a, None)?;
+                        if !fit(&f.1, &a.ty, &mut chosen) {
+                            return e(a.line, format!("field `{}` of `{en}.{v}` must be {ft}, found {}", f.0, a.ty));
+                        }
+                    }
                 }
                 *tag = pos;
-                Ty::Struct(en.clone())
+                if count == 0 {
+                    Ty::Struct(en.clone())
+                } else if let Some(i) = chosen.iter().position(|c| c.is_none()) {
+                    let names = crate::syntax::struct_tparams(&variants.iter().flat_map(|w| w.1.iter().map(|f| Param { name: f.0.clone(), ty: f.1.clone(), mutable: false })).collect::<Vec<_>>());
+                    let short = crate::syntax::leaf(en);
+                    return e(line, format!("nothing here says what `{}` is for `{short}.{v}`: say the type where the value goes, like `let x: {short}[{}] = {short}.{v}{}`", names[i], vec!["int"; count].join(", "), if fields.is_empty() { "" } else { "(...)" }));
+                } else {
+                    Ty::Of(en.clone(), chosen.into_iter().map(|c| c.unwrap()).collect())
+                }
             }
             EK::IfElse(c, a, b) => {
                 self.want(c, &Ty::Bool, "an `if` condition")?;

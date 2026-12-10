@@ -217,6 +217,18 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
             0 => list(out, "some(", &mut std::iter::once((word(1), &**t)), ")")?,
             _ => out.push_str("none"),
         },
+        Ty::Of(n, args) if matches!(shapes.get(n)?, Shape::Enum(_)) => {
+            let Shape::Enum(variants) = shapes.get(n)? else { return None };
+            let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
+            let (name, tys) = variants.get(word(0) as usize)?;
+            let tys: Vec<Ty> = tys.iter().map(|t| crate::check::subst(t, &chosen)).collect();
+            out.push_str(crate::syntax::leaf(n));
+            out.push('.');
+            out.push_str(name);
+            if !tys.is_empty() {
+                list(out, "(", &mut tys.iter().enumerate().map(|(i, t)| (word(i + 1), t)), ")")?;
+            }
+        }
         Ty::Of(n, args) => {
             let Shape::Struct(fields) = shapes.get(n)? else { return None };
             out.push_str(crate::syntax::leaf(n));

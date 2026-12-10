@@ -1,0 +1,95 @@
+enum Tree[T] { Leaf, Node(left: Tree[T], value: T, right: Tree[T]) }
+enum Either[A, B] { Left(a: A), Right(b: B) }
+enum Step[T] { Go(by: T, times: int), Stay }
+struct Box[T] { held: Either[T, text], n: int }
+
+fn grow(t: Tree[int], x: int) -> Tree[int] {
+  match t {
+    Leaf { return Tree.Node(Tree.Leaf, x, Tree.Leaf) }
+    Node(l, v, r) {
+      if x < v { return Tree.Node(grow(l, x), v, r) }
+      return Tree.Node(l, v, grow(r, x))
+    }
+  }
+}
+
+fn size[T](t: Tree[T]) -> int {
+  match t {
+    Leaf { return 0 }
+    Node(l, _, r) { return size(l) + 1 + size(r) }
+  }
+}
+
+fn walk[T](t: Tree[T], mut out: list[T]) {
+  match t {
+    Leaf { }
+    Node(l, v, r) {
+      walk(l, out)
+      push(out, v)
+      walk(r, out)
+    }
+  }
+}
+
+fn swap[A, B](e: Either[A, B]) -> Either[B, A] {
+  match e {
+    Left(a) { return Either.Right(a) }
+    Right(b) { return Either.Left(b) }
+  }
+}
+
+fn name(e: Either[int, text]) -> text {
+  match e {
+    Left(n) { return "n" + str(n) }
+    Right(t) { return t }
+  }
+}
+
+fn total(s: Step[int]) -> int {
+  match s {
+    Go(by, times) { return by * times }
+    Stay { return 0 }
+  }
+}
+
+fn double(mut s: Step[int]) {
+  match mut s {
+    Go(by, times) { times = times * 2 }
+    Stay { }
+  }
+}
+
+fn main() {
+  var t: Tree[int] = Tree.Leaf
+  for x in [5, 2, 8, 1, 9, 3] { t = grow(t, x) }
+  var seen: list[int] = []
+  walk(t, seen)
+  print(str(size(t)) + " " + str(seen[0]) + str(seen[5]))
+  var words: Tree[text] = Tree.Node(Tree.Leaf, "m", Tree.Leaf)
+  words = Tree.Node(words, "z", Tree.Leaf)
+  var ws: list[text] = []
+  walk(words, ws)
+  print(str(size(words)) + ws[0] + ws[1])
+  let a: Either[int, text] = Either.Left(4)
+  let b: Either[int, text] = Either.Right("four")
+  print(name(a) + " " + name(b) + " " + name(swap(swap(a))))
+  let es = [a, b, a]
+  print(len(filter(es, |e| e == a)))
+  var s = Step.Go(3, 4)
+  double(s)
+  var steps = [s, Step.Stay, Step.Go(1, 1)]
+  double(steps[2])
+  print(str(total(s)) + " " + str(total(steps[1])) + " " + str(total(steps[2])))
+  let bx = Box { held: b, n: 1 }
+  print(name(bx.held) + str(if bx == Box { held: Either.Right("four"), n: 1 } { 1 } else { 0 }))
+  let o: option[Tree[int]] = some(t)
+  var m: map[text, Either[int, text]] = {}
+  m["k"] = a
+  print(str(size(value_or(o, Tree.Leaf))) + name(m["k"]))
+}
+
+test tree_keeps {
+  var t: Tree[int] = Tree.Leaf
+  t = grow(t, 1)
+  expect t == Tree.Node(Tree.Leaf, 1, Tree.Leaf)
+}
