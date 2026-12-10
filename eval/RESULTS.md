@@ -1639,3 +1639,13 @@ is written with no types, as before; one that holds nothing of the type
 other fields of the variant it is put in, and asks for a written type when
 nothing says. All ways of running agree on the new tests, and both stored
 forms read back.
+
+Tuples of numbers. A tuple whose parts are all numbers (`(int, int)`, the
+usual way to return two things) is held as its numbers in variables,
+parameters and results: a function that returns one makes no block. A loop
+of 200,000 calls to a function returning a pair made 200,156 blocks and
+now makes 154. A list of such tuples still holds a block for each, because
+the runtime's own functions (`entries`, `enumerate`, `zip`) make and read
+those lists. The simulator, the order book and the virtual machine give
+the same output as before and make the same number of blocks: none of them
+returns pairs on a hot path.

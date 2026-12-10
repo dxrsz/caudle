@@ -187,6 +187,9 @@ CAUDLE_RC_CHECK=1 check gstruct /dev/null "$W/want" "structs with type parameter
 load genum
 { cat tests/genum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check genum /dev/null "$W/want" "enums with type parameters: trees, either, matched in functions for any type, compared, changed in place"
+load numtuple
+{ cat tests/numtuple.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check numtuple /dev/null "$W/want" "a tuple of numbers: returned, taken apart, changed, compared, in lists the runtime makes, structs, options, maps"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"

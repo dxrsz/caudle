@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-53";
+pub const VERSION: &str = "cgen-54";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -358,6 +358,11 @@ fn nums(db: &Db, t: &Ty) -> Option<usize> {
     if !WIDE.with(|w| w.get()) {
         return None;
     }
+    // A tuple of numbers is held the same way. (A list of them still holds
+    // a block for each: the runtime makes and reads such lists itself.)
+    if let Ty::Tuple(ts) = t {
+        return (ts.len() <= 16 && ts.iter().all(|t| matches!(t, Ty::Int | Ty::Float | Ty::Bool))).then_some(ts.len());
+    }
     // (One with type parameters: by what its fields are for these types.)
     let (n, of): (&String, &[Ty]) = match t {
         Ty::Struct(n) => (n, &[]),
@@ -385,6 +390,9 @@ fn nums(db: &Db, t: &Ty) -> Option<usize> {
 /// For a list of such structs, which holds their fields: how many fields.
 fn wide(db: &Db, list: &Ty) -> Option<usize> {
     let Ty::List(item) = list else { return None };
+    if matches!(**item, Ty::Tuple(_)) {
+        return None;
+    }
     nums(db, item)
 }
 
@@ -1207,6 +1215,16 @@ impl<'a> Gen<'a> {
                     self.fresh(t, r, true)
                 }
             },
+            EK::Tuple(parts) if matches!(self.repr(&e.ty), Repr::St(_)) => {
+                let r = self.repr(&e.ty);
+                let mut vals = Vec::new();
+                for x in parts {
+                    let v = self.expr(x);
+                    vals.push(self.temp(&v));
+                }
+                let t = self.temp_as(r, &format!("{{ {{ {} }} }}", vals.join(", ")));
+                Val { c: t, r, owned: false }
+            }
             EK::Tuple(parts) => {
                 let parts: Vec<&Expr> = parts.iter().collect();
                 self.record(&parts, 0, None)
@@ -2459,6 +2477,17 @@ impl<'a> Gen<'a> {
                 self.count(s, *slot, &lo, &hi, 1, body, true);
                 self.ind -= 1;
                 self.line("}");
+            }
+            SK::LetTuple { names, init, .. } if matches!(self.repr(&init.ty), Repr::St(_)) => {
+                let v = self.val(init);
+                let v = self.to(v, &init.ty, self.repr(&init.ty));
+                let Ty::Tuple(ts) = &init.ty else { unreachable!() };
+                for (i, (name, slot)) in names.iter().enumerate() {
+                    if name != "_" {
+                        let part = self.temp(&format!("{}.f[{i}]", v.c));
+                        self.init_word(*slot, part, &ts[i]);
+                    }
+                }
             }
             SK::LetTuple { names, init, .. } => {
                 let v = self.word(init);

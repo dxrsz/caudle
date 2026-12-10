@@ -1,0 +1,79 @@
+struct Acc { best: (int, int), name: text }
+
+fn out(xs: list[int]) {
+  var t = ""
+  for x in xs { t = t + str(x) + " " }
+  print(t)
+}
+
+fn divmod(a: int, b: int) -> (int, int) {
+  return (a / b, a % b)
+}
+
+fn span(xs: list[int]) -> (int, int, float) {
+  var lo = xs[0]
+  var hi = xs[0]
+  var sum = 0
+  for x in xs {
+    if x < lo { lo = x }
+    if x > hi { hi = x }
+    sum += x
+  }
+  return (lo, hi, float(sum) / float(len(xs)))
+}
+
+fn flip(mut p: (int, int)) {
+  let (a, b) = p
+  p = (b, a)
+}
+
+fn pick[T](ps: list[T], i: int) -> T { return ps[i] }
+
+fn main() {
+  let (q, r) = divmod(47, 5)
+  let d = divmod(9, 4)
+  out([q, r, d.0, d.1])
+  let (lo, hi, mean) = span([4, 9, 2, 7])
+  print(str(lo) + " " + str(hi) + " " + str(mean))
+  var p = (1, 2)
+  flip(p)
+  p.0 = p.0 + 10
+  out([p.0, p.1, if p == (12, 1) { 1 } else { 0 }, if p == d { 1 } else { 0 }])
+  // in lists, as the runtime makes them and as code does
+  var ps: list[(int, int)] = [(3, 4), p]
+  push(ps, divmod(100, 7))
+  flip(ps[0])
+  let held = ps
+  ps[1] = (0, 0)
+  out([ps[0].0, ps[0].1, held[1].0, ps[1].0, ps[2].0, ps[2].1, len(ps), pick(ps, 2).1])
+  var m: map[text, int] = {}
+  m["five"] = 50
+  m["six"] = 60
+  var total = 0
+  for (k, v) in entries(m) { total += len(k) * v }
+  var pm: map[text, (int, int)] = {}
+  pm["a"] = (2, 3)
+  for (_, v) in entries(pm) { total += v.0 * v.1 }
+  for (i, x) in enumerate([7, 8, 9]) { total += i * x }
+  let zs = zip([1, 2], [10, 20])
+  out([total, zs[1].0 + zs[1].1, len(sorted_by(ps, |a, b| a.0 < b.0)), index_of(ps, (0, 0))])
+  // in a struct, an option, a map, a result
+  var a = Acc { best: (1, 1), name: "a" }
+  let was = a
+  a.best = divmod(7, 2)
+  flip(a.best)
+  let o: option[(int, int)] = some(p)
+  var by: map[text, (int, bool)] = {}
+  by["k"] = (4, true)
+  let (n, yes) = by["k"]
+  out([a.best.0, a.best.1, was.best.0, value_or(o, (0, 0)).0, n, if yes { 1 } else { 0 }])
+  let f = divmod
+  let g = |x: int| (x, x * 2)
+  out([f(9, 2).0, g(4).1, map([1, 2], g)[1].1])
+  var big = 0
+  for i in 1..200000 {
+    let (x, y) = divmod(i * 7, i)
+    big += x + y
+  }
+  print(big)
+}
