@@ -102,7 +102,8 @@ test money::percent_rounds_down {
 
 - The body is ordinary statements plus `expect CONDITION`. A test fails at
   the first `expect` that is false, or if anything in it faults. A failed
-  comparison reports both sides.
+  comparison reports both sides, whatever they are (a list, a struct, an
+  enum), written as they would be in a program.
 - **You do not run tests; writing does.** Every `put` (and `rm`, `mv`,
   `add-param`, `replace`) ends with a line such as
 
@@ -664,10 +665,18 @@ let hello = || "hi"                       // no parameters
   }
   ```
 
-- Not inside it: `?`, `return`, a `mut` parameter. It cannot be written
-  inside a function that has type parameters (pass it to one freely), and
+- Not inside it: `?`, `return`, a parameter of its own declared `mut`
+  (it may read a `mut` parameter of the function around it, as a copy).
   `sort_by` takes a function's name (use `sorted_by` with one written in
-  place). A parameter cannot have the name of a variable around it.
+  place). A parameter may have the name of a variable around it, which it
+  then hides.
+- Where the result is known (a declared type, a parameter it is passed
+  to), the body is checked against it, so `|x| []` and `|x| err("no")` work
+  there.
+- A `context` named in the body is read when the function is called, not
+  when it is made: only variables are copied in.
+- Its parameters and the variables it copies in can be at most 16 together
+  (inside a function with type parameters, each of those counts as one).
 - A function value, however made, is called through a name:
   `let f = rule.test` then `f(x)`.
 
@@ -842,8 +851,9 @@ continue
   differ), and so does a float compared through a type parameter or looked
   for with `contains`, `index_of` or `unique`. Not on a type that holds a
   function or a Rust value; where such a value is compared through a type
-  parameter (`contains(fs, f)`), two are equal only when they are the same
-  function or the same Rust value.
+  parameter (`contains(fs, f)`), two functions are equal when they are the
+  same function with equal copied-in values, and two Rust values when they
+  are the same one.
 - `< <= > >=` on two ints, or two texts (byte order, so `"B" < "a"` and
   `"a" < "ab"`).
 - Logic on bools: `&& || !`, short-circuit.
@@ -966,7 +976,8 @@ signatures, `caudle show std::NAME` prints one, and `caudle find --in std --sig
 TEXT` searches them. A definition of your own with the same name takes its
 place.
 
-**Lists.** Functions that take a function take the *name* of one.
+**Lists.** Functions that take a function take the name of one, or one
+written in place (`|x| ...`).
 
 | Call | Gives |
 |---|---|

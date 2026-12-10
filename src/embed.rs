@@ -113,7 +113,7 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         sort_by: rt_id("sort_by"),
         fault: rt_id("fault"),
         retain: rt_id("retain"),
-        handles: Default::default(),
+        handles: Default::default(), shapes: Default::default(),
         muts: items
             .iter()
             .map(|item| match &item.kind {

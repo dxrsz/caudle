@@ -57,6 +57,8 @@ pub struct Machine<'a> {
     /// For each function run so far, which of its locals hold counted values.
     /// (1: counted. 2 + i: counted if type parameter i is.)
     pub slot_refs: std::cell::RefCell<Vec<Option<std::rc::Rc<Vec<u8>>>>>,
+    /// What each struct and enum is made of, to show values with.
+    pub shapes: std::collections::HashMap<String, Shape>,
     /// The function being run (for one written inside another, the one
     /// around it).
     pub cur_id: std::cell::Cell<usize>,
@@ -87,19 +89,119 @@ pub struct Machine<'a> {
 /// The machine running, for calls that come back in from C.
 pub static mut MACHINE: *const Machine<'static> = std::ptr::null();
 /// The function `sort_by` is currently ordering with.
-/// A value as text, for a failed `expect`: numbers, true/false and text.
-fn render(v: i64, ty: &Ty) -> Option<String> {
-    Some(match ty {
-        Ty::Int => v.to_string(),
-        Ty::Bool => (v != 0).to_string(),
-        Ty::Float => format!("{:?}", f64::from_bits(v as u64)),
+/// The fields of each struct, and the variants of each enum with theirs.
+pub enum Shape {
+    Struct(Vec<(String, Ty)>),
+    Enum(Vec<(String, Vec<Ty>)>),
+}
+
+/// What a failed `expect` needs to show any value.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn shapes(db: &crate::db::Db) -> std::collections::HashMap<String, Shape> {
+    let mut out = std::collections::HashMap::new();
+    for d in db.defs.values() {
+        match &d.item.kind {
+            ItemKind::Struct(fields) => {
+                out.insert(d.item.name.clone(), Shape::Struct(fields.iter().map(|p| (p.name.clone(), p.ty.clone())).collect()));
+            }
+            ItemKind::Enum(variants) => {
+                let vs = variants.iter().map(|v| (v.0.clone(), v.1.iter().map(|p| p.ty.clone()).collect())).collect();
+                out.insert(d.item.name.clone(), Shape::Enum(vs));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A value as text, for a failed `expect`, written the way it would be in
+/// a program. `None` for what cannot be shown (a function, a Rust value).
+fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, out: &mut String) -> Option<()> {
+    if out.len() > 2000 {
+        out.push_str("...");
+        return Some(());
+    }
+    let word = |i: usize| unsafe { *(v as *const i64).add(i) };
+    let list = |out: &mut String, open: &str, items: &mut dyn Iterator<Item = (i64, &Ty)>, close: &str| -> Option<()> {
+        out.push_str(open);
+        for (i, (w, t)) in items.enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            render(w, t, shapes, out)?;
+        }
+        out.push_str(close);
+        Some(())
+    };
+    match ty {
+        Ty::Int => out.push_str(&v.to_string()),
+        Ty::Bool => out.push_str(&(v != 0).to_string()),
+        Ty::Float => out.push_str(&format!("{:?}", f64::from_bits(v as u64))),
         Ty::Text => unsafe {
             let len = *(v as *const i64) as usize;
             let bytes = std::slice::from_raw_parts((v as *const u8).add(8), len);
-            format!("{:?}", String::from_utf8_lossy(bytes))
+            out.push_str(&format!("{:?}", String::from_utf8_lossy(bytes)));
+        },
+        Ty::List(t) => {
+            let d = word(2) as *const i64;
+            list(out, "[", &mut (0..word(0) as usize).map(|i| (unsafe { *d.add(i) }, &**t)), "]")?;
+        }
+        Ty::Tuple(ts) => list(out, "(", &mut ts.iter().enumerate().map(|(i, t)| (word(i), t)), ")")?,
+        Ty::Map(k, val) => {
+            let (used, e) = (word(2) as usize, word(4) as *const i64);
+            out.push('{');
+            let mut first = true;
+            for i in 0..used {
+                let ent = unsafe { std::slice::from_raw_parts(e.add(i * 4), 4) };
+                if ent[3] == 0 {
+                    continue;
+                }
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                render(ent[0], k, shapes, out)?;
+                out.push_str(": ");
+                render(ent[1], val, shapes, out)?;
+            }
+            out.push('}');
+        }
+        Ty::Result(t) => match (word(0), &**t) {
+            (0, Ty::Unit) => out.push_str("ok()"),
+            (0, t) => list(out, "ok(", &mut std::iter::once((word(1), t)), ")")?,
+            _ => list(out, "err(", &mut std::iter::once((word(1), &Ty::Text)), ")")?,
+        },
+        Ty::Opt(t) => match word(0) {
+            0 => list(out, "some(", &mut std::iter::once((word(1), &**t)), ")")?,
+            _ => out.push_str("none"),
+        },
+        Ty::Struct(n) => match shapes.get(n)? {
+            Shape::Struct(fields) => {
+                out.push_str(crate::syntax::leaf(n));
+                out.push_str(" { ");
+                for (i, (name, t)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(name);
+                    out.push_str(": ");
+                    render(word(i), t, shapes, out)?;
+                }
+                out.push_str(" }");
+            }
+            Shape::Enum(variants) => {
+                let (name, tys) = variants.get(word(0) as usize)?;
+                out.push_str(crate::syntax::leaf(n));
+                out.push('.');
+                out.push_str(name);
+                if !tys.is_empty() {
+                    list(out, "(", &mut tys.iter().enumerate().map(|(i, t)| (word(i + 1), t)), ")")?;
+                }
+            }
         },
         _ => return None,
-    })
+    }
+    Some(())
 }
 
 /// At statement level: if an `expr?` in what was just evaluated met an
@@ -623,8 +725,9 @@ impl<'a> Machine<'a> {
                     if !held {
                         let mut msg = format!("expect failed: {}", crate::print::short().expr(c, 1));
                         if let Some(((a, ta), (b, tb))) = sides {
-                            if let (Some(a), Some(b)) = (render(a, ta), render(b, tb)) {
-                                msg.push_str(&format!("\n  left:  {a}\n  right: {b}"));
+                            let (mut left, mut right) = (String::new(), String::new());
+                            if render(a, ta, &self.shapes, &mut left).is_some() && render(b, tb, &self.shapes, &mut right).is_some() {
+                                msg.push_str(&format!("\n  left:  {left}\n  right: {right}"));
                             }
                         }
                         let text = self.rt(RT_TEXT_NEW, &[msg.as_ptr() as i64, msg.len() as i64]);

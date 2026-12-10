@@ -129,6 +129,14 @@ load option
 { cat tests/option.out; echo "exit 0"; } > "$W/want"
 check option /dev/null "$W/want" "option[T]: some, none, match, ==, in structs and lists"
 
+load lambda2
+{ cat tests/lambda2.out; echo "exit 0"; } > "$W/want"
+check lambda2 /dev/null "$W/want" "functions written in place inside functions with type parameters"
+
+load fixes3
+{ cat tests/fixes3.out; echo "exit 0"; } > "$W/want"
+check fixes3 /dev/null "$W/want" "recursion from a function written in place, arm names over definitions, items in a match mut arm"
+
 load leave
 { cat tests/leave.out; echo "exit 0"; } > "$W/want"
 check leave /dev/null "$W/want" "return and fault as arms and branches of a value"
@@ -270,6 +278,7 @@ printf 'enum E { A(xs: list[int]), B }\ncontext mut ce: E = E.B\nfn f() {\n  mat
 printf 'fn c(xs: list[int]) -> list[int] {\n  var seen: list[int] = []\n  return filter(xs, |x| push(seen, x))\n}\n' | t put > "$W/o" 2>&1; grep -q "is the function's own" "$W/o"; reg $? "a function written in place cannot change the variables around it"
 printf 'fn a() -> int {\n  let f = |x| x + 1\n  return f(1)\n}\n' | t put > "$W/o" 2>&1; grep -q 'nothing here says what `x` is' "$W/o"; reg $? "a parameter with nothing to say its type is asked for one"
 printf 'fn d(ts: list[text]) -> result[list[int]] {\n  return ok(map(ts, |t| try_int(t)?))\n}\n' | t put > "$W/o" 2>&1; grep -q 'cannot be used inside' "$W/o"; reg $? "? is refused inside a function written in place"
+printf 'fn big() -> int {\n  let z = 1\n  let f = |a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int| a + z\n  return 0\n}\n' | t put > "$W/o" 2>&1; grep -q 'can be at most 16' "$W/o"; reg $? "a function written in place with 17 values in all is refused"
 t check > /dev/null 2>&1; reg $? "none of those refusals damaged the database"
 
 # A number read before a later operand changes its variable, in compiled code too.

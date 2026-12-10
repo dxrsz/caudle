@@ -1050,7 +1050,28 @@ pub fn map_names(item: &mut Item, f: Map, own: bool, skip: Option<&str>) {
 
 /// Every name a function body declares.
 fn local_names<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
+    // The names declared inside an expression: by the arms of a `match`
+    // used as a value, and as the parameters of a function written in place.
+    fn inside<'a>(e: &'a Expr, out: &mut Vec<&'a str>) {
+        match &e.kind {
+            EK::Match(st) => local_names(std::slice::from_ref(&**st), out),
+            EK::Lambda(l) => {
+                out.extend(l.params.iter().map(|p| p.0.as_str()));
+                inside(&l.body, out);
+            }
+            _ => crate::check::kids(e).into_iter().for_each(|k| inside(k, out)),
+        }
+    }
     for s in body {
+        match &s.kind {
+            SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::If(e, _, _) | SK::While(e, _) | SK::ForEach { list: e, .. } => inside(e, out),
+            SK::Match { subject: e, .. } | SK::With { value: e, .. } | SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => inside(e, out),
+            SK::Assign(a, b) | SK::For { lo: a, hi: b, .. } => {
+                inside(a, out);
+                inside(b, out);
+            }
+            _ => {}
+        }
         match &s.kind {
             SK::Let { name, .. } => out.push(name),
             SK::LetTuple { names, .. } => out.extend(names.iter().map(|n| n.0.as_str())),

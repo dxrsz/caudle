@@ -201,6 +201,10 @@ pub struct Lambda {
     /// For each variable copied in: its name, how the function around reads
     /// it, and its slot here. Set by the checker.
     pub captures: Vec<(String, Expr, usize)>,
+    /// The type of each parameter and then of each copied variable, as the
+    /// body sees it. (Inside a function with type parameters, a type
+    /// parameter is known here by the slot its flag was copied into.)
+    pub inner: Vec<Ty>,
     pub nlocals: usize,
     /// Which of the enclosing definition's functions this is.
     pub index: usize,
@@ -210,8 +214,8 @@ impl Lambda {
     /// This function as a definition of its own: what a call of it runs.
     pub fn lifted(&self) -> FnDef {
         let param = |name: &str, ty: Ty| Param { name: name.to_string(), ty, mutable: false };
-        let mut params: Vec<Param> = self.params.iter().map(|p| param(&p.0, p.1.clone().unwrap_or(Ty::Error))).collect();
-        params.extend(self.captures.iter().map(|c| param(&c.0, c.1.ty.clone())));
+        let names = self.params.iter().map(|p| &p.0).chain(self.captures.iter().map(|c| &c.0));
+        let params: Vec<Param> = names.zip(&self.inner).map(|(n, t)| param(n, t.clone())).collect();
         let line = self.body.line;
         let kind = if self.body.ty == Ty::Unit { SK::Expr(self.body.clone()) } else { SK::Return(Some(self.body.clone())) };
         FnDef { tparams: Vec::new(), params, ret: self.body.ty.clone(), body: vec![Stmt { kind, line }], nlocals: self.nlocals }
@@ -1390,7 +1394,7 @@ impl Parser {
                 self.expect("|")?;
             }
             let body = self.expr()?;
-            return Ok(ex(EK::Lambda(Box::new(Lambda { params, body, captures: Vec::new(), nlocals: 0, index: 0 })), line));
+            return Ok(ex(EK::Lambda(Box::new(Lambda { params, body, captures: Vec::new(), inner: Vec::new(), nlocals: 0, index: 0 })), line));
         }
         match self.peek().clone() {
             Tok::Int(n) => {

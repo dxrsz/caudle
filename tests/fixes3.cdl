@@ -1,0 +1,50 @@
+struct Tree { v: int, kids: list[Tree] }
+enum Span { Rows(at: int, count: int), All }
+enum Box { Items(xs: list[int]), Empty }
+
+fn total(t: Tree) -> int {
+  return t.v + sum(map(t.kids, |k| total(k)))
+}
+
+fn size(s: Span) -> int {
+  return match s { Rows(at, count) { at + count } All { 0 } }
+}
+
+fn fill(mut b: Box) {
+  match mut b {
+    Items(xs) {
+      xs[0] = 4
+      xs[1] += 10
+    }
+    Empty { }
+  }
+}
+
+fn curry() -> fn(int) -> fn(int) -> int {
+  return |x| |y| x * y
+}
+
+fn empties() -> int {
+  let f: fn(int) -> list[int] = |x| []
+  let g: fn(int) -> result[int] = |x| err("no")
+  return len(f(1)) + if is_ok(g(1)) { 1 } else { 0 }
+}
+
+fn shadow(x: int) -> int {
+  let f = |x: int| x * 2
+  return f(x + 1)
+}
+
+fn main() {
+  let leaf = Tree { v: 1, kids: [] }
+  print(total(Tree { v: 5, kids: [leaf, Tree { v: 2, kids: [leaf, leaf] }] }))
+  print(size(Span.Rows(3, 4)) + size(Span.All))
+  var b = Box.Items([1, 2, 3])
+  fill(b)
+  match b { Items(xs) { print(join(map(xs, |n| str(n)), ",")) } Empty { print("empty") } }
+  let c = curry()
+  let triple = c(3)
+  print(triple(5))
+  print(empties())
+  print(shadow(4))
+}

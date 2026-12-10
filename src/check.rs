@@ -312,6 +312,69 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
     }
 }
 
+/// Renumbers the type parameters in a type.
+fn retag_ty(t: &mut Ty, at: &[usize]) {
+    match t {
+        Ty::Var(_, i) => *i = at[*i],
+        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => retag_ty(t, at),
+        Ty::Map(k, v) => {
+            retag_ty(k, at);
+            retag_ty(v, at);
+        }
+        Ty::Fn(ps, r) => {
+            ps.iter_mut().for_each(|t| retag_ty(t, at));
+            retag_ty(r, at);
+        }
+        Ty::Tuple(ts) => ts.iter_mut().for_each(|t| retag_ty(t, at)),
+        _ => {}
+    }
+}
+
+/// Renumbers the type parameters throughout the body of a function written
+/// with `|...|`: in every type, and where a flag is read.
+fn retag(e: &mut Expr, at: &[usize]) {
+    retag_ty(&mut e.ty, at);
+    match &mut e.kind {
+        EK::Local(n, slot) if n.starts_with('$') => *slot = at[*slot],
+        EK::Call(_, args, _) | EK::ListLit(args) | EK::Tuple(args) | EK::Variant(_, _, args, _) => args.iter_mut().for_each(|a| retag(a, at)),
+        EK::Field(o, _, _) | EK::Neg(o) | EK::Not(o) | EK::Try(o) | EK::Flag(o) => retag(o, at),
+        EK::Leave(Some(o)) => retag(o, at),
+        // (Its body has numbers of its own; what it copies in is read here.)
+        EK::Lambda(l) => l.captures.iter_mut().for_each(|c| retag(&mut c.1, at)),
+        EK::Index(a, b) | EK::Bin(_, a, b) => {
+            retag(a, at);
+            retag(b, at);
+        }
+        EK::IfElse(a, b, c) => {
+            retag(a, at);
+            retag(b, at);
+            retag(c, at);
+        }
+        EK::Match(s) => {
+            if let SK::Match { subject, arms, els, .. } = &mut s.kind {
+                retag(subject, at);
+                for arm in arms.iter_mut() {
+                    arm.tys.iter_mut().for_each(|t| retag_ty(t, at));
+                }
+                for body in arms.iter_mut().map(|a| &mut a.body).chain(els.iter_mut()) {
+                    for s in body.iter_mut() {
+                        if let SK::Expr(v) = &mut s.kind {
+                            retag(v, at);
+                        }
+                    }
+                }
+            }
+        }
+        EK::StructLit(_, fields) => fields.iter_mut().for_each(|x| retag(&mut x.1, at)),
+        EK::MapLit(entries) => entries.iter_mut().for_each(|(k, v)| {
+            retag(k, at);
+            retag(v, at);
+        }),
+        EK::Context(_, _, d) => retag(d, at),
+        _ => {}
+    }
+}
+
 /// The names an expression uses, in the order met, each once: variables
 /// read and functions called. (For an expression not yet checked.)
 fn free_names(e: &Expr, out: &mut Vec<String>) {
@@ -1288,10 +1351,11 @@ impl<'a> Ck<'a> {
     /// A function written where it is used. Its parameters' types are
     /// written, or come from where it is used; each variable of the
     /// function around it that its body names is copied in when it is made.
-    fn lambda(&mut self, l: &mut Lambda, want: Option<Vec<Ty>>, line: u32) -> R<Ty> {
-        if !self.tparams.is_empty() {
-            return e(line, "a function with type parameters cannot yet hold a function written with `|...|`; write a named function and pass its name".into());
-        }
+    fn lambda(&mut self, l: &mut Lambda, want: Option<(Vec<Ty>, Ty)>, line: u32) -> R<Ty> {
+        // What the body should give, where that is known: an empty `[]` or
+        // an `err(...)` there takes its type from it.
+        let gives = want.as_ref().map(|w| w.1.clone()).filter(|t| *t != Ty::Error && *t != Ty::Unit);
+        let want = want.map(|w| w.0);
         if let Some(w) = &want {
             if w.len() != l.params.len() {
                 return e(line, format!("a function of {} parameter(s) is wanted here; this `|...|` has {}", w.len(), l.params.len()));
@@ -1299,10 +1363,6 @@ impl<'a> Ck<'a> {
         }
         let mut tys = Vec::new();
         for i in 0..l.params.len() {
-            if self.lookup(&l.params[i].0).is_some() {
-                let name = &l.params[i].0;
-                return e(line, format!("`{name}` is already a variable of the function around this `|...|`; choose another name for the parameter"));
-            }
             let t = match (&l.params[i].1, want.as_ref().map(|w| &w[i])) {
                 (Some(t), _) => {
                     let t = t.clone();
@@ -1310,12 +1370,15 @@ impl<'a> Ck<'a> {
                     t
                 }
                 (None, Some(Ty::Mut(_))) => return e(line, "a function that changes its argument cannot be written with `|...|`; write a named function with a `mut` parameter".into()),
-                (None, Some(t)) if !has_var(t) => t.clone(),
+                (None, Some(t)) if *t != Ty::Error => t.clone(),
                 _ => {
                     let name = &l.params[i].0;
                     return e(line, format!("nothing here says what `{name}` is; write its type: `|{name}: int| ...`"));
                 }
             };
+            // (Written or not, the type is one this definition depends on:
+            // it is written in the stored form.)
+            self.ty(&t, line)?;
             l.params[i].1 = Some(t.clone());
             tys.push(t);
         }
@@ -1330,6 +1393,15 @@ impl<'a> Ck<'a> {
             let mut read = Expr { kind: EK::Local(name.clone(), 0), ty: Ty::Unit, line };
             self.expr(&mut read, None)?;
             l.captures.push((name, read, 0));
+        }
+        // In a function with type parameters, what each type turned out to
+        // be is copied in too: the body needs it as the function does.
+        let flags = self.tparams.clone();
+        for (i, t) in flags.iter().enumerate() {
+            l.captures.push((format!("${t}"), Expr { kind: EK::Local(format!("${t}"), i), ty: Ty::Int, line }, 0));
+        }
+        if l.params.len() + l.captures.len() > MAX_PARAMS {
+            return e(line, format!("this `|...|` has {} parameter(s) and uses {} variable(s) of the function around it; the two together can be at most {MAX_PARAMS}. Put some of them in a struct", l.params.len(), l.captures.len() - flags.len()));
         }
         l.index = self.lambda_count;
         self.lambda_count += 1;
@@ -1363,9 +1435,17 @@ impl<'a> Ck<'a> {
             }
         }
         if checked.is_ok() {
-            checked = self.expr(&mut l.body, None);
+            checked = self.expr(&mut l.body, gives.as_ref());
         }
         l.nlocals = self.n;
+        let result = l.body.ty.clone();
+        // Inside, a type parameter is known by the slot of its copied flag.
+        let at: Vec<usize> = l.captures[l.captures.len() - flags.len()..].iter().map(|c| c.2).collect();
+        l.inner = tys.iter().cloned().chain(l.captures.iter().map(|c| c.1.ty.clone())).collect();
+        if !at.is_empty() && checked.is_ok() {
+            retag(&mut l.body, &at);
+            l.inner.iter_mut().for_each(|t| retag_ty(t, &at));
+        }
         self.lambdas -= 1;
         self.scopes = scopes;
         self.n = n;
@@ -1381,7 +1461,7 @@ impl<'a> Ck<'a> {
         self.arm_want = arm_want;
         self.arm_value = arm_value;
         checked?;
-        Ok(Ty::Fn(tys, Box::new(l.body.ty.clone())))
+        Ok(Ty::Fn(tys, Box::new(result)))
     }
 
     /// Whether a place is the same place each time it is worked out: its
@@ -1822,7 +1902,12 @@ impl<'a> Ck<'a> {
             }
             SK::LetTuple { names, mutable, init } => {
                 self.value(init, None)?;
+                // (The names of `for (a, b) in ...` are parts of the item.)
+                let of_loop = matches!(&init.kind, EK::Local(n, slot) if n.starts_with("each_") && self.copies.contains(slot));
                 let Ty::Tuple(ts) = init.ty.clone() else {
+                    if of_loop {
+                        return e(line, format!("`for (a, b) in ...` needs a list of tuples; the items here are {}", init.ty));
+                    }
                     return e(line, format!("`let (a, b) = ...` needs a tuple, found {}", init.ty));
                 };
                 if ts.len() != names.len() {
@@ -1831,6 +1916,9 @@ impl<'a> Ck<'a> {
                 for (n, t) in names.iter_mut().zip(ts) {
                     if n.0 != "_" {
                         n.1 = self.declare(&n.0.clone(), t, *mutable, line)?;
+                        if of_loop {
+                            self.copies.insert(n.1);
+                        }
                     }
                 }
             }
@@ -1951,6 +2039,11 @@ impl<'a> Ck<'a> {
     }
 
     fn expr_inner(&mut self, x: &mut Expr, want: Option<&Ty>) -> R<()> {
+        // A part of what a `match mut` opened was made, and typed, by the
+        // checker when the arm's name was read; checking it again adds nothing.
+        if matches!(&x.kind, EK::Field(_, f, _) if part_name(f).is_some()) && x.ty != Ty::Unit {
+            return Ok(());
+        }
         let line = x.line;
         if let EK::Bin(op, l, r) = &mut x.kind {
             let op = *op;
@@ -2452,7 +2545,7 @@ impl<'a> Ck<'a> {
             }
             EK::Lambda(l) => {
                 let wanted = match want {
-                    Some(Ty::Fn(ps, _)) => Some(ps.clone()),
+                    Some(Ty::Fn(ps, r)) => Some((ps.clone(), (**r).clone())),
                     _ => None,
                 };
                 self.lambda(l, wanted, line)?
@@ -2598,8 +2691,16 @@ impl<'a> Ck<'a> {
                         self.want(a, &known, &format!("argument {} of `{name}`", i + 1)).map_err(|err| err + &hint)?;
                         continue;
                     }
-                    let lambda = matches!(a.kind, EK::Lambda(_));
-                    self.expr(a, if lambda { Some(&known) } else { None })?;
+                    // A function written in place is told what is known so
+                    // far of its parameters and result (the rest: unknown).
+                    let partly = match t {
+                        Ty::Fn(ps, r) if matches!(a.kind, EK::Lambda(_)) => {
+                            let part = |p: &Ty| if has_var_of(p, &chosen) { Ty::Error } else { subst(p, &chosen) };
+                            Some(Ty::Fn(ps.iter().map(|p| part(p)).collect(), Box::new(part(r))))
+                        }
+                        _ => None,
+                    };
+                    self.expr(a, partly.as_ref())?;
                     if !fit(t, &a.ty, &mut chosen) {
                         return e(a.line, format!("argument {} of `{name}` must be {}, found {}", i + 1, subst(t, &chosen), a.ty));
                     }

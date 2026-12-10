@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "cgen-22";
+pub const VERSION: &str = "cgen-24";
 
 /// How a value is held in C. A release build keeps two kinds out of the heap
 /// while they are in a local, a parameter or a function's result: a
@@ -732,7 +732,14 @@ impl<'a> Gen<'a> {
                 let vals: Vec<String> = l.captures.iter().map(|c| self.held_word(&c.1)).collect();
                 let h = handle(self.db);
                 let mask = l.captures.iter().enumerate().filter(|(_, c)| is_ref(&c.1.ty, &h)).fold(0u64, |m, (i, _)| m | 1 << i);
-                let t = self.temp(&format!("tr_closure(1, (int64_t)&{name}, {}, INT64_C({mask}))", vals.len()));
+                // (What a type parameter is, is known only as the code runs.)
+                let mut mask = format!("INT64_C({mask})");
+                for (i, c) in l.captures.iter().enumerate() {
+                    if let Ty::Var(_, v) = &c.1.ty {
+                        mask.push_str(&format!(" | ((int64_t)(v{v} != 0) << {i})"));
+                    }
+                }
+                let t = self.temp(&format!("tr_closure(1, (int64_t)&{name}, {}, {mask})", vals.len()));
                 for (i, v) in vals.iter().enumerate() {
                     self.line(&format!("((int64_t *){t})[{}] = {v};", i + 2));
                     self.moved(v);
@@ -1495,6 +1502,8 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
             if n == 0 { "0".to_string() } else { names.join(", ") },
         ));
     }
+    // (A function written inside this one may call it.)
+    c.push_str(&format!("int64_t tn_f{id}({});\n", params(f.arity(), "v")));
     c.push_str(&g.lambdas);
     c.push_str(&g.out);
     c
