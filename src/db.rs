@@ -452,7 +452,9 @@ impl Db {
         if !consts.is_empty() {
             for item in items.iter_mut() {
                 let scope = scope_of(&item.name).to_string();
-                let named = |n: &str| lookup(&all, &scope, n).is_some_and(|full| consts.contains(&full));
+                // (Where a variable has the name, the arm is not the constant.)
+                let locals = locals_of(item);
+                let named = |n: &str| !locals.iter().any(|l| l == n) && lookup(&all, &scope, n).is_some_and(|full| consts.contains(&full));
                 if let ItemKind::Fn(f) | ItemKind::Test(f) = &mut item.kind {
                     const_arms(&mut f.body, &named).map_err(|e| format!("error in `{}`: {e}\nnothing was changed", item.name))?;
                 }
@@ -463,6 +465,10 @@ impl Db {
             // (A name is a variable only where that variable is in scope.)
             let resolve = |n: &str| {
                 if BOUND.with(|b| b.borrow().iter().any(|l| l == n)) {
+                    return None;
+                }
+                // (`::name` where a variable has that name keeps its mark.)
+                if n.strip_prefix("::").is_some_and(|top| BOUND.with(|b| b.borrow().iter().any(|l| l == top))) {
                     return None;
                 }
                 lookup(&all, &scope, n).filter(|full| full != n)
@@ -864,16 +870,16 @@ pub fn locals_of(item: &Item) -> Vec<String> {
 pub fn relative(all: &std::collections::HashSet<String>, item: &Item) -> Item {
     let mut out = item.clone();
     let scope = scope_of(&item.name).to_string();
-    let locals = locals_of(item);
+    let bound = |n: &str| BOUND.with(|b| b.borrow().iter().any(|l| l == n));
     let shorten = |n: &str| {
-        // A variable hides a definition of the same name, so this is the variable.
-        if locals.iter().any(|l| l == n) || !all.contains(n) {
+        // A variable in scope hides a definition of the same name, so this is the variable.
+        if bound(n) || !all.contains(n) {
             return None;
         }
         let parts: Vec<&str> = n.split("::").collect();
         for k in (0..parts.len()).rev() {
             let short = parts[k..].join("::");
-            if k + 1 == parts.len() && locals.iter().any(|l| *l == short) {
+            if k + 1 == parts.len() && bound(&short) {
                 continue;
             }
             if lookup(all, &scope, &short).as_deref() == Some(n) {
@@ -886,8 +892,33 @@ pub fn relative(all: &std::collections::HashSet<String>, item: &Item) -> Item {
     out
 }
 
+/// A copy of `item` with every name in full, as it is stored, except that
+/// a full name which would be read from the item's scope as a nearer
+/// definition is written from the top: `::name`.
+pub fn explicit(all: &std::collections::HashSet<String>, item: &Item) -> Item {
+    let mut out = item.clone();
+    let scope = scope_of(&item.name).to_string();
+    let top = |n: &str| {
+        if !all.contains(n) || BOUND.with(|b| b.borrow().iter().any(|l| l == n)) {
+            return None;
+        }
+        (lookup(all, &scope, n).as_deref() != Some(n)).then(|| format!("::{n}"))
+    };
+    map_names(&mut out, &top, false, None);
+    out
+}
+
 /// From a name to what replaces it, if anything does.
 type Map<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// `map` for a value's name, which may carry the mark `::` of a top-level
+/// definition hidden by a variable.
+fn map_value(map: Map, n: &str) -> Option<String> {
+    match n.strip_prefix("::") {
+        Some(top) if map(n).is_none() => map(top).map(|to| format!("::{to}")),
+        _ => map(n),
+    }
+}
 
 fn rename_ty(t: &mut Ty, map: Map) {
     match t {
@@ -917,7 +948,7 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
         EK::Local(n, _) => {
             // A function used as a value is written as a bare name.
             // (Not `none`, which as a value is the option that holds nothing.)
-            if let (true, Some(to), false) = (values, map(n), n == "none") {
+            if let (true, Some(to), false) = (values, map_value(map, n), n == "none") {
                 *n = to;
             }
         }
@@ -961,7 +992,7 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
         }
         EK::Match(s) => rename_block(std::slice::from_mut(&mut **s), map, values),
         EK::FnRef(n, _) => {
-            if let (true, Some(to)) = (values, map(n)) {
+            if let (true, Some(to)) = (values, map_value(map, n)) {
                 *n = to;
             }
         }
@@ -987,7 +1018,7 @@ fn rename_expr(e: &mut Expr, map: Map, values: bool) {
             unbind(outer);
         }
         EK::Context(n, _, _) => {
-            if let (true, Some(to)) = (values, map(n)) {
+            if let (true, Some(to)) = (values, map_value(map, n)) {
                 *n = to;
             }
         }

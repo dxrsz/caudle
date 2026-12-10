@@ -715,6 +715,17 @@ impl Parser {
             _ => self.err(what),
         }
     }
+    /// What an arm of a `match` names: a variant, or a constant, which may
+    /// be in another scope.
+    fn arm_name(&mut self, what: &str) -> R<String> {
+        match self.peek().clone() {
+            Tok::Ident(s) if s.contains("::") && !s.starts_with('@') && !s.starts_with('#') => {
+                self.p += 1;
+                Ok(s)
+            }
+            _ => self.ident(what),
+        }
+    }
     /// The name of a definition being declared: a plain name, or a path
     /// through scopes. Inside `scope a::b`, it is placed in that scope.
     fn def_name(&mut self, what: &str) -> R<String> {
@@ -1179,7 +1190,7 @@ impl Parser {
                         els = Some(self.block()?);
                         continue;
                     }
-                    let variant = self.ident("a variant name or `else`")?;
+                    let variant = self.arm_name("a variant name or `else`")?;
                     let mut binds = Vec::new();
                     if self.eat("(") {
                         while !self.is_sym(")") {
@@ -1195,7 +1206,7 @@ impl Parser {
                     let mut also: Vec<(String, Vec<(String, usize)>)> = Vec::new();
                     while self.eat(",") {
                         self.skip_nl();
-                        let v = self.ident("another variant name")?;
+                        let v = self.arm_name("another variant name")?;
                         let mut b = Vec::new();
                         if self.eat("(") {
                             while !self.is_sym(")") {
@@ -1551,7 +1562,7 @@ impl Parser {
                         els = Some(one(self)?);
                         continue;
                     }
-                    let variant = self.ident("a variant name or `else`")?;
+                    let variant = self.arm_name("a variant name or `else`")?;
                     let mut binds = Vec::new();
                     if self.eat("(") {
                         while !self.is_sym(")") {
@@ -1567,7 +1578,7 @@ impl Parser {
                     let mut also: Vec<(String, Vec<(String, usize)>)> = Vec::new();
                     while self.eat(",") {
                         self.skip_nl();
-                        let v = self.ident("another variant name")?;
+                        let v = self.arm_name("another variant name")?;
                         let mut b = Vec::new();
                         if self.eat("(") {
                             while !self.is_sym(")") {

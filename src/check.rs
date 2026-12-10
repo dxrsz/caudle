@@ -393,9 +393,14 @@ fn untyped(a: &Expr) -> bool {
         EK::Tuple(parts) => parts.iter().any(untyped),
         EK::Local(n, _) => n == "none",
         EK::Variant(en, v, _, _) => en == "option" && v == "None",
-        EK::Call(n, _, _) => matches!(n.as_str(), "err" | "@err"),
+        EK::Call(n, _, _) => matches!(n.as_str(), "err" | "@err") || LATE.with(|l| l.borrow().contains(n.trim_start_matches("::"))),
         _ => false,
     }
+}
+
+thread_local! {
+    /// Functions with a type parameter that only the result mentions.
+    static LATE: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
 /// The names an expression uses, in the order met, each once: variables
@@ -426,7 +431,8 @@ pub fn free_names(e: &Expr, out: &mut Vec<String>) {
                 free_names(subject, out);
                 for body in arms.iter().map(|a| &a.body).chain(els.iter()) {
                     for s in body {
-                        if let SK::Expr(v) = &s.kind {
+                        // (An arm's `let` lines read names too.)
+                        if let SK::Expr(v) | SK::Let { init: v, .. } | SK::LetTuple { init: v, .. } = &s.kind {
                             free_names(v, out);
                         }
                     }
@@ -906,6 +912,12 @@ impl Env {
                     self.muts.insert(name.clone(), f.declared().map(|p| p.mutable).collect());
                 }
                 if !f.tparams.is_empty() {
+                    // (One whose type parameter only its result mentions
+                    // takes that type from where the call is used.)
+                    let said = |t: &String| f.declared().any(|p| p.ty.to_string().split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == t));
+                    if !f.tparams.iter().all(said) {
+                        LATE.with(|l| l.borrow_mut().insert(name.clone()));
+                    }
                     self.generic.insert(name.clone(), f.tparams.clone());
                 }
                 self.fns.insert(name, (id, f.declared().map(|p| p.ty.clone()).collect(), f.ret.clone()));
@@ -1269,6 +1281,9 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 _ => false,
             };
             if !literal {
+                if *constant {
+                    return e(line, "a constant's value must be a literal: a number, `true`, `false` or a text (no arithmetic or calls; write a function for a worked-out value)".into());
+                }
                 return e(line, "a context's default must be a literal: a number, `true`, `false` or a text (or, for a `context mut`, `[]` or `{}`)".into());
             }
             let ty = ty.clone();
@@ -1626,7 +1641,7 @@ impl<'a> Ck<'a> {
     fn can_change(&self, x: &Expr) -> bool {
         match &unheld(x).kind {
             EK::Local(name, _) => self.scopes.iter().flatten().find(|v| v.0 == *name).map_or(false, |v| v.3),
-            EK::Context(name, _, _) => self.env.mut_contexts.contains(name),
+            EK::Context(name, _, _) => self.env.mut_contexts.contains(name.trim_start_matches("::")),
             EK::Field(o, _, _) | EK::Index(o, _) => self.can_change(o),
             EK::Call(n, args, Callee::Rt(_)) if n == "@map_get" => self.can_change(&args[0]),
             _ => false,
@@ -2104,6 +2119,20 @@ impl<'a> Ck<'a> {
         // checker when the arm's name was read; checking it again adds nothing.
         if matches!(&x.kind, EK::Field(_, f, _) if part_name(f).is_some()) && x.ty != Ty::Unit {
             return Ok(());
+        }
+        // `::name` is the top-level definition, whatever variable has that
+        // name here. The mark stays, so that it is written back.
+        if let EK::Local(n, _) | EK::Context(n, _, _) | EK::FnRef(n, _) = &mut x.kind {
+            if let Some(bare) = n.strip_prefix("::") {
+                *n = bare.to_string();
+                let saved = std::mem::take(&mut self.scopes);
+                let r = self.expr_inner(x, want);
+                self.scopes = saved;
+                if let EK::Local(n, _) | EK::Context(n, _, _) | EK::FnRef(n, _) = &mut x.kind {
+                    *n = format!("::{n}");
+                }
+                return r;
+            }
         }
         let line = x.line;
         if let EK::Bin(op, l, r) = &mut x.kind {
@@ -2735,9 +2764,14 @@ impl<'a> Ck<'a> {
             *callee = Callee::Rt(rt_id(&name[1..]));
             return Ok(*ret);
         }
+        // (`::f(...)` is the top-level `f`, not a variable holding a function.)
+        let top = name.starts_with("::");
+        if top {
+            name.replace_range(0..2, "");
+        }
         let forced = name.starts_with('@');
         // A local holding a function is called like a function.
-        if let Some((_, slot, Ty::Fn(params, ret), _)) = self.lookup(name).cloned() {
+        if let (false, Some((_, slot, Ty::Fn(params, ret), _))) = (top, self.lookup(name).cloned()) {
             if params.len() != args.len() {
                 return e(line, format!("`{name}` takes {} argument(s), {} given", params.len(), args.len()));
             }

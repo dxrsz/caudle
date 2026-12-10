@@ -657,4 +657,21 @@ printf '%s\n' "$out" | grep -q 'x00", "\\x7f"' && printf '%s\n' "$out" | grep -q
 r4 'fn main() {\n  let xs = [str(1), "b"]\n  print(join(xs, ","))\n  exit(0)\n}\n' > /dev/null
 "$T" --db "$W/r4.db" build -o "$W/r4.db/p" > /dev/null && ! CAUDLE_RC_STATS=1 "$W/r4.db/p" 2>&1 | grep -q 'never freed'; reg $? "exit does not count what is live as leaked"
 
+# Round six.
+both() { [ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | tr '\n' ' ')" = "$1" ] && rm -rf "$W/r6.db" "$W/r7.db" && "$T" --db "$W/r4.db" show --all | "$T" --db "$W/r6.db" put > /dev/null && [ "$("$T" --db "$W/r6.db" run --interp --no-warm 2>&1 | tr '\n' ' ')" = "$1" ] && "$T" --db "$W/r4.db" show --all --stored | "$T" --db "$W/r7.db" put > /dev/null && [ "$("$T" --db "$W/r7.db" run --interp --no-warm 2>&1 | tr '\n' ' ')" = "$1" ]; }
+r4 'enum E { A(n: int), D }\nconst n: int = 1000\nfn main() {\n  let n = 5\n  let f = |pp: int| match E.A(pp) { A(q) { let s = n; let (a, b) = (n, s); a - b + s + q } D { 0 } }\n  print(f(1))\n}\n' > /dev/null
+both "6 "; reg $? "a function written in place copies in what an arm's let lines read"
+r4 'const t1: int = 100\ncontext zone: int = 7\nfn g() {\n  let t1 = 5\n  let zone = 1\n  print(::t1 + t1 + ::zone + zone)\n}\nfn main() { g() }\n' > /dev/null
+both "113 "; reg $? "::name is the top-level constant or context where a variable has the name"
+r4 'const t1: text = "top"\nconst sc::t1: text = "inner"\nconst c: int = 7\nconst sc::c: int = 8\nfn sc::g() -> text {\n  if true { let t1 = 5\n    print(t1) }\n  return ::t1 + str(c + ::c)\n}\nfn main() { print(sc::g()) }\n' > /dev/null
+both "5 top15 "; reg $? "show and show --stored keep :: where a nearer definition has the name"
+r4 'const k: int = 3\nfn g(x: int) -> text {\n  let k = 9\n  return match x { k { "k" } else { "-" } }\n}\nfn main() { print(g(3)) }\n' | grep -q '^error'; reg $? "an arm naming a variable is not taken for the constant it hides"
+r4 'const op::add: int = 1\nconst op::halt: int = 0\nfn step(code: int, acc: int) -> int {\n  match code {\n    op::add { return acc + 1 }\n    op::halt { return acc }\n    else { return -1 }\n  }\n}\nfn main() { print(step(1, 2) + step(0, 0) + step(9, 9)) }\n' > /dev/null
+both "2 "; reg $? "arms may name constants in another scope"
+r4 'const x: int = 1 + 2\n' | grep -q "a constant's value must be a literal"; reg $? "a constant that is not a literal: the message is about constants"
+r4 'fn fail[T](m: text) -> result[T] { return err(m) }\nfn empty[T]() -> list[T] { return [] }\nfn nothing[T]() -> option[T] { return none }\nfn main() {\n  let r = [fail("x"), ok(1)]\n  print(is_ok(r[0]))\n  let s = if true { empty() } else { [1] }\n  print(len(s))\n  print(nothing() == some(3))\n  print(value_or(nothing(), 3))\n}\n' > /dev/null
+both "false 0 false 3 "; reg $? "a call typed only by its result waits for a neighbour, as none and [] do"
+r4 'fn main() {\n  var n = 0\n  for i in range(0, 9000000000000000000) {\n    n += 1\n    if n == 5 { break }\n  }\n  print(n)\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 5 ]; reg $? "the interpreter counts a loop over range"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

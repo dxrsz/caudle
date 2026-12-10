@@ -1638,7 +1638,12 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             for id in ids {
                 // Names are printed as they would be written from the
                 // definition's own scope. `--stored` prints every one in full.
-                let item = if stored { db.defs[&id].item.clone() } else { db.shown(id) };
+                let item = if stored {
+                    let all: std::collections::HashSet<String> = db.names.keys().cloned().collect();
+                    caudle::db::explicit(&all, &db.defs[&id].item)
+                } else {
+                    db.shown(id)
+                };
                 let scope = syntax::scope_of(&item.name).to_string();
                 let user = |n: &str| db.lookup(&scope, n).is_some();
                 let base = match (cmd, stored) {
@@ -1648,12 +1653,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 };
                 // A full name that would be read, from this scope, as a
                 // nearer definition is written from the top: `::name`.
-                let full = |n: &str| match db.lookup(&scope, n) {
-                    Some(found) if found != n && db.names.contains_key(n) => format!("::{n}"),
-                    _ => n.to_string(),
-                };
-                let namer: &dyn Fn(&str) -> String = if stored && cmd == "show" { &full } else { base.namer };
-                texts.push(print::Pr { user: &user, namer, ..base }.item(&item));
+                texts.push(print::Pr { user: &user, ..base }.item(&item));
             }
             print!("{}", texts.join("\n"));
         }
