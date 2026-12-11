@@ -1616,6 +1616,11 @@ impl Parser {
                         Err(name) => SK::Assign(e, ex(EK::Call(name.into(), vec![again, rhs], Callee::Unresolved), line)),
                     }
                 } else if self.eat("=") {
+                    if matches!(e.kind, EK::Tuple(..)) {
+                        return Err(format!(
+                            "line {line}: several variables cannot be assigned at once; take the parts with `let (x, y) = ...` and assign each (`a = x`)"
+                        ));
+                    }
                     if !matches!(e.kind, EK::Local(..) | EK::Index(..) | EK::Field(..)) {
                         return Err(format!("line {line}: only a variable, `list[i]` or `value.field` can be assigned to"));
                     }

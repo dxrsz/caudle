@@ -964,4 +964,32 @@ r4 'fn main() { print(fmt::fixd(1.5, 1)) }\n' | grep -q 'unknown function `fmt::
 r4 'struct P { var: int, for: text, if: list[int] }\nenum E { Var(var: text, in: int), Lit(n: int) }\nfn name(e: E) -> text {\n  return match e { Var(v, i) { v + str(i) } Lit(n) { str(n) } }\n}\nfn main() {\n  var p = P { var: 1, for: "a", if: [2] }\n  p.var += 1\n  p.for = p.for + "b"\n  push(p.if, 3)\n  print(str(p.var) + p.for + str(len(p.if)) + name(E.Var("x", 4)))\n}\n' > /dev/null
 both "2ab2x4 "; a=$?; "$T" --db "$W/r4.db" add-field P 'while: int' --default 7 > /dev/null 2>&1 && "$T" --db "$W/r4.db" show main | grep -q 'if: \[2\], while: 7 }' && [ $a = 0 ] && printf 'fn bad(var: int) -> int { return var }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'found `var`, which is a reserved word'; reg $? "a reserved word can name a field, and still not a variable"
 
+r4 'fn f() -> (int, int) { return (1, 2) }
+fn main() {
+  var a = 0
+  var b = 0
+  (a, b) = f()
+}' > "$W/out" 2>&1
+grep -q "several variables cannot be assigned at once" "$W/out"
+reg $? "assigning to a tuple of variables is refused with what to write instead"
+r4 'struct P { x: int, name: text }
+fn main() {
+  var m: map[text, int] = {}
+  var n: map[text, int] = {}
+  m["a"] = 1
+  m["b"] = 2
+  n["b"] = 2
+  n["a"] = 1
+  let lo = -9223372036854775807 - 1
+  var c: map[text, list[P]] = {}
+  for w in split("x y x z y x", " ") {
+    if has(c, w) { c[w] = c[w] + [P { x: len(c[w]), name: w }] } else { c[w] = [P { x: 0, name: w }] }
+    if has(c, w) { remove(c, w); c[w] = [P { x: 7, name: w + w }] }
+  }
+  var k: map[int, int] = {}
+  for i in 0..2000 { if has(k, i %% 7) { k[i %% 7] = k[i %% 7] + i } else { k[i %% 7] = 1 }; if i %% 500 == 3 { remove(k, 3) } }
+  print(str(m == n) + " " + str(abs(lo) == lo) + " " + str(lo / -1 == lo) + " " + str(lo %% -1) + " " + str(len(c)) + c["x"][0].name + " " + str(k[3]) + " " + str(k[0]) + " " + str(has(k, 9)))
+}' > /dev/null
+both "true true true 0 3xx 122956 285286 false "
+reg $? "map equality ignores order; the lowest int wraps under abs and / -1; a key asked for again after a removal or a change is found afresh"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

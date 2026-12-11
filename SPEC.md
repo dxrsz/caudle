@@ -358,7 +358,9 @@ things, return a tuple or a struct. To report failure, return a `result[T]`.
 For a set, use `map[K, bool]` with `has`.
 
 **Ints wrap around silently** when a result does not fit in 64 bits (about
-9.2e18). Nothing faults. If a sum or product can exceed that, use `big`.
+9.2e18). Nothing faults. If a sum or product can exceed that, use `big`. (The
+one int with no positive twin, -9223372036854775808, wraps to itself under
+`abs`, negation and `/ -1`, and its `% -1` is 0.)
 
 **Memory is freed for you**, as soon as nothing uses a value any more; there
 is nothing to call and nothing to declare. (Two exceptions: a `rust type`
@@ -486,6 +488,7 @@ fn min_max(xs: list[int]) -> (int, int) {
 }
 
 let (lo, hi) = min_max(xs)       // one name per part; `_` skips a part
+// (only `let` and `var` take a tuple apart: to change variables you have, `lo = lo2` each)
 let pair = ("k", 2.5)
 print(pair.0 + str(pair.1))      // positions are .0, .1, ...
 let ps: list[(text, int)] = []
@@ -1159,8 +1162,9 @@ Maps:
 | Call | Result |
 |---|---|
 | `len(m)` | Number of keys. |
-| `has(m, k)` | Whether the key is present. |
+| `has(m, k)` | Whether the key is present. Asking a map for the key it was last asked for is free, so `if has(m, k) { ... m[k] ... }` searches once. |
 | `get(m, k, default)` | The value for `k`, or `default` if absent. |
+| `m1 == m2` | Two maps are equal when they hold the same keys with equal values, in whatever order they were added. |
 | `m[k]` | The value for `k`. Fault if absent. |
 | `m[k] = v` | Adds or replaces. |
 | `remove(m, k)` | Removes the key if present. To empty a map, give it a new one: `m = {}`. |

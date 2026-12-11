@@ -1549,6 +1549,21 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
   }
 }
 
+/* Where the last key found was. `if has(m, k) { m[k] = m[k] + 1 }` asks for
+ * the same key three times; the second and third find it here, without
+ * hashing. Nothing has to forget this when a map changes: it is used only
+ * if the entry there is live and has this very key (the same int, or the
+ * same text block), which makes it the entry for the key whatever has
+ * happened since. */
+static int64_t tr_map_last;
+static inline int64_t tr_map_look(const tr_map *m, int64_t k) {
+  int64_t p = tr_map_last;
+  if ((uint64_t)p < (uint64_t)m->used && m->e[p].live && m->e[p].key == k) return p;
+  p = tr_map_find(m, k, tr_hash(m, k));
+  if (p >= 0) tr_map_last = p;
+  return p;
+}
+
 static void tr_map_place(tr_map *m, int64_t pos) {
   if (!m->idx) return;
   uint64_t s = m->e[pos].hash & (uint64_t)(m->slots - 1);
@@ -1560,9 +1575,13 @@ API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
   tr_map *m = (tr_map *)mw;
   TR_USE(mw);
   int refs = TR_H(mw)->refs;
-  uint64_t h = tr_hash(m, k);
-  int64_t at = tr_map_find(m, k, h);
   if (refs & TR_VALUES) tr_retain(v);
+  int64_t at = tr_map_last;
+  uint64_t h = 0;
+  if (!((uint64_t)at < (uint64_t)m->used && m->e[at].live && m->e[at].key == k)) {
+    h = tr_hash(m, k);
+    at = tr_map_find(m, k, h);
+  }
   if (at >= 0) {
     int64_t old = m->e[at].val;
     m->e[at].val = v;
@@ -1600,6 +1619,7 @@ API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
   e->val = v;
   e->hash = h;
   e->live = 1;
+  tr_map_last = m->used;
   tr_map_place(m, m->used++);
   m->len++;
   return 0;
@@ -1607,20 +1627,20 @@ API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
 
 API int64_t tr_map_has(int64_t mw, int64_t k) {
   tr_map *m = (tr_map *)mw;
-  return tr_map_find(m, k, tr_hash(m, k)) >= 0;
+  return tr_map_look(m, k) >= 0;
 }
 
 API int64_t tr_map_get_or(int64_t mw, int64_t k, int64_t d) {
   tr_map *m = (tr_map *)mw;
   TR_USE(mw);
-  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  int64_t at = tr_map_look(m, k);
   int64_t v = at < 0 ? d : m->e[at].val;
   return TR_H(mw)->refs & TR_VALUES ? tr_retain(v) : v;
 }
 
 API int64_t tr_map_get(int64_t mw, int64_t k) {
   tr_map *m = (tr_map *)mw;
-  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  int64_t at = tr_map_look(m, k);
   if (at < 0) {
     char buf[160];
     if (m->text) {
@@ -1637,7 +1657,7 @@ API int64_t tr_map_get(int64_t mw, int64_t k) {
 /* A map's value to read and no more (see tr_list_at). */
 API int64_t tr_map_at(int64_t mw, int64_t k) {
   tr_map *m = (tr_map *)mw;
-  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  int64_t at = tr_map_look(m, k);
   if (at < 0) return tr_drop(tr_map_get(mw, k)); /* faults, saying which key */
   return m->e[at].val;
 }
@@ -1758,7 +1778,7 @@ API int64_t tr_add_to(int64_t mw, int64_t k, int64_t n) {
 API int64_t tr_map_slot(int64_t mw, int64_t k) {
   tr_map *m = (tr_map *)mw;
   TR_USE(mw);
-  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  int64_t at = tr_map_look(m, k);
   if (at < 0) {
     tr_drop(tr_map_get(mw, k)); /* faults, saying which key */
     return 0;
