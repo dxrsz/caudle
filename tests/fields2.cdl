@@ -1,0 +1,39 @@
+struct Log { lines: list[text], n: int }
+struct Inner { xs: list[int], names: map[text, int], p: (int, int) }
+struct St { db: Inner, log: Log, count: int, other: Inner }
+fn note(mut l: Log, t: text) {
+  push(l.lines, t)
+  l.n += 1
+}
+fn add(mut d: Inner, mut l: Log, x: int) {
+  push(d.xs, x)
+  d.names["k" + str(x)] = x
+  d.p = (d.p.0 + x, d.p.1 + 1)
+  note(l, "add " + str(x))
+}
+fn two(mut a: list[int], mut b: map[text, int], mut c: int) {
+  push(a, len(b))
+  b["n" + str(len(a))] = c
+  c += 1
+}
+fn swap_in(mut a: Inner, mut b: Inner) {
+  let t = a.xs
+  a.xs = b.xs
+  b.xs = t
+}
+fn main() {
+  var s = St { db: Inner { xs: [], names: {}, p: (0, 0) }, log: Log { lines: [], n: 0 }, count: 0, other: Inner { xs: [9], names: {}, p: (1, 1) } }
+  let before = s
+  for i in 0..300 {
+    add(s.db, s.log, i)
+    two(s.db.xs, s.db.names, s.count)
+    if i % 50 == 0 { swap_in(s.db, s.other) }
+  }
+  var keep: list[St] = []
+  for i in 0..5 {
+    push(keep, s)
+    add(s.other, s.log, i)
+    two(s.other.xs, s.db.names, s.log.n)
+  }
+  print(str(len(s.db.xs)) + " " + str(len(s.other.xs)) + " " + str(len(s.db.names)) + " " + str(s.log.n) + " " + str(s.count) + " " + str(s.db.p.0) + " " + str(len(before.db.xs)) + " " + str(len(keep[0].other.xs)) + " " + str(keep[4].log.n) + " " + str(sum(s.db.xs) + sum(s.other.xs)))
+}

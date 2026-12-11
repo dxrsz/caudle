@@ -209,6 +209,9 @@ CAUDLE_RC_CHECK=1 check queue /dev/null "$W/want" "a list taken from at the fron
 load layers
 { cat tests/layers.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check layers /dev/null "$W/want" "long maps held by a list of earlier states and changed: the same as when every copy is whole (the expected output was made with CAUDLE_MAP_WHOLE=1)"
+load fields2
+{ cat tests/fields2.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check fields2 /dev/null "$W/want" "two different fields of one variable as two mut arguments, with copies of the whole held meanwhile"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -1011,4 +1014,14 @@ reg $? "a local in a for-each body or a match arm is let go after its last use t
 r4 'test far {\n  var a: list[int] = []\n  for i in 0..900 { push(a, i) }\n  var b = a\n  b[899] = 0\n  expect a == b\n}\n' > "$W/o" 2>&1
 grep -q "both sides begin: \[0, 1, 2" "$W/o" && grep -q "expect on smaller parts" "$W/o" && ! grep -q "first differ at character" "$W/o"
 reg $? "a failed expect whose sides differ past what is written out says so, not where"
+r4 'struct Ix { rows: list[int] }\nstruct Tb { ixs: list[Ix] }\nfn put(mut t: Tb, x: int) {\n  let p = t.ixs[0]\n  if len(p.rows) > 1000000 { return }\n  push(t.ixs[0].rows, x)\n}\nfn main() {\n  var t = Tb { ixs: [Ix { rows: [] }] }\n  for i in 0..3000 { put(t, i) }\n  print(len(t.ixs[0].rows))\n}\n' > /dev/null
+CAUDLE_COPY_STATS=1 "$T" --db "$W/r4.db" run --interp --no-warm > "$W/o" 2>&1
+grep -q '^3000$' "$W/o" && grep -q '^\[copies\] 0 values' "$W/o"
+reg $? "the interpreter lets a local go after its last use too: no copies where compiled code makes none"
+r4 'struct P { a: list[int], b: list[int] }\nfn f(mut x: list[int], mut y: P) { push(x, 1) }\nfn g(mut x: list[int], mut y: list[int]) { push(x, 1) }\nfn main() {\n  var p = P { a: [], b: [] }\n  var ps = [p]\n  f(p.a, p)\n  g(p.a, p.a)\n  g(ps[0].a, ps[0].b)\n}\n' > "$W/o" 2>&1
+[ "$(grep -c 'twice as something it changes' "$W/o")" = 3 ]
+reg $? "a field and its whole, the same field twice, and fields of a list item are still refused as two mut arguments"
+r4 'fn show(p: option[(int, text)]) -> text {\n  match p {\n    some(q) { return str(q.0) + q.1 }\n    none { return "-" }\n  }\n}\nfn main() {\n  var m: sorted::Map[text] = sorted::new()\n  var x = 5\n  for i in 0..3000 {\n    x = (x * 1103515245 + 12345) % 2147483648\n    sorted::set(m, x % 5000, "v" + str(i % 7))\n    if i % 3 == 0 { sorted::remove(m, (x / 7) % 5000) }\n  }\n  let held = m\n  sorted::set(m, -1, "low")\n  sorted::remove(m, sorted::keys(m)[5])\n  let ks = sorted::keys(m)\n  var ok = sorted::size(m) == len(ks) && len(sorted::values(m)) == len(ks)\n  for i in 1..len(ks) { if ks[i - 1] >= ks[i] { ok = false } }\n  var t: sorted_text::Map[int] = sorted_text::new()\n  for w in split("pear fig apple fig kiwi", " ") { sorted_text::set(t, w, sorted_text::get(t, w, 0) + 1) }\n  print(str(ok) + " " + show(sorted::first(m)) + " " + show(sorted::first(held)) + " " + str(sorted::size(held) - sorted::size(m)) + " " + str(len(sorted::range(m, 100, 200)) == len(filter(ks, |k| k >= 100 && k < 200))) + " " + show(sorted::at_or_after(m, 5001)) + " " + str(sorted::has(m, -1)) + str(sorted::has(held, -1)) + " " + join(sorted_text::keys(t), ",") + " " + str(value_or(sorted_text::find(t, "fig"), 0)))\n}\n' > /dev/null
+both "true -1low 5v4 0 true - truefalse apple,fig,kiwi,pear 2 "
+reg $? "sorted maps: keys in order, range, nearest, a held copy unchanged; text keys"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

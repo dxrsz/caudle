@@ -2051,3 +2051,54 @@ comparison sort written without recursion so that the compiler could put
 a known comparison into its loops (two to three times slower on 500,000
 structs, in two forms), and hashing text keys eight bytes at a time (no
 difference on short keys).
+
+## Round twenty-nine: a transactional record store, and sorted maps
+
+A record store with typed tables, indexes, a planner, nested
+transactions, savepoints, undo and redo, named snapshots, and a C twin
+(1,869 lines against about 2,640 of Caudle; 137 tests; about 30 minutes
+and 85 tool calls). No wrong output, crash or leak; the six ways of
+running agreed, and C matched byte for byte.
+
+| `bench 24000` | time | peak memory |
+|---|---|---|
+| first design (whole states held for rollback, undo, snapshots) | 2.49 s | 2.14 GB |
+| the same with every changed map copied whole | 4.35 s | 5.05 GB |
+| tuned | 0.63 s | 42 MB |
+| C | 0.43 to 0.45 s | 32 to 42 MB |
+
+The honest reading: sharing maps halved the first design's time and
+memory, and it was still not acceptable as written. Its indexes were
+sorted lists, and a long list held by a snapshot is copied whole. The
+developer rewrote undo as a log of changes, which is the design the
+language pushes towards; tuned, it is 1.4 times C in time with the same
+memory.
+
+Acted on:
+
+- `sorted::Map[V]` and `sorted_text::Map[V]`, in the library (written in
+  Caudle): maps kept in key order, with `range`, `first`, `last`,
+  `at_or_after`, `at_or_before`. They are held in pieces of about twice
+  the square root of their length, so a copy held elsewhere costs a piece
+  and the list of pieces, not the whole. Checked against a Python model
+  over 60,000 random operations at three key ranges, with snapshots, and
+  under the memory checker. A million keys: built in 0.28 s; 2 million
+  lookups in 0.15 s; 20,000 edits with a snapshot kept per edit in 0.097
+  s, where a sorted list takes 11.2 s (0.029 s against 1.08 s at 100,000
+  keys). Not yet measured: whether a developer who has it writes the
+  natural design and finds it fast enough.
+- The interpreter now lets a local go after its last use, as compiled
+  code does (the report's one bug: interpreted code copied 200 million
+  items where compiled code copied none). The first version of this
+  released a local before the value of a `match` arm had read it, which
+  the suite caught; it is not done in the statements before an arm's
+  value. 119 generated programs agree with built ones under the memory
+  checker. The interpreter is about 5% slower for it on one program.
+- Two different fields of one variable may be given to two `mut`
+  parameters of one call (`apply(s.db, s.log, cmd)`); a field with its
+  whole, the same field twice, and items of a list are refused as before.
+- `CAUDLE_MAP_WHOLE=0` and an empty value no longer turn sharing off.
+
+Not acted on: maps keyed by tuples or enums (the developer built text
+keys, then dropped the map); an arena for a statement's temporaries;
+converting between a float and its bits.

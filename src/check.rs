@@ -847,6 +847,109 @@ pub fn root_of(x: &Expr) -> Option<String> {
     }
 }
 
+/// The fields that lead from a local variable to this place, when nothing
+/// else does: `["a", "b"]` for `v.a.b`.
+fn fields_of(x: &Expr) -> Option<Vec<String>> {
+    match &unheld(x).kind {
+        EK::Local(..) => Some(Vec::new()),
+        EK::Field(o, f, _) => {
+            let mut path = fields_of(o)?;
+            path.push(f.clone());
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a call's `mut` arguments so far already reach what this one
+/// does. Two places in one variable are apart only when each is reached by
+/// fields alone and the two part ways at some field.
+fn twice(seen: &mut Vec<(String, Option<Vec<String>>)>, root: &str, a: &Expr) -> bool {
+    let path = fields_of(a);
+    let clash = seen.iter().any(|(r, p)| {
+        r == root
+            && match (p, &path) {
+                (Some(p), Some(q)) => p.iter().zip(q).all(|(x, y)| x == y),
+                _ => true,
+            }
+    });
+    seen.push((root.to_string(), path));
+    clash
+}
+
+/// Whether a statement names this local anywhere, a function written in
+/// it that copies the local in included.
+pub fn names_local(s: &Stmt, slot: usize) -> bool {
+    let found = std::cell::Cell::new(false);
+    walk(
+        std::slice::from_ref(s),
+        &mut |e| match &e.kind {
+            EK::Local(_, at) if *at == slot => found.set(true),
+            EK::Call(_, _, Callee::Local(at)) if *at == slot => found.set(true),
+            EK::Lambda(l) if l.captures.iter().any(|c| matches!(c.1.kind, EK::Local(_, at) if at == slot)) => found.set(true),
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    found.get()
+}
+
+/// Calls `f` on every expression in a block, however deep, and `g` on
+/// every statement.
+pub fn walk(body: &[Stmt], f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Stmt)) {
+    fn expr(e: &Expr, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Stmt)) {
+        f(e);
+        if let EK::Match(s) = &e.kind {
+            walk(std::slice::from_ref(s), f, g);
+        }
+        for k in kids(e) {
+            expr(k, f, g);
+        }
+    }
+    for s in body {
+        g(s);
+        match &s.kind {
+            SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::Return(Some(e)) | SK::Expr(e) | SK::Expect(e) => expr(e, f, g),
+            SK::Assign(a, b) => {
+                expr(a, f, g);
+                expr(b, f, g);
+            }
+            SK::If(c, a, b) => {
+                expr(c, f, g);
+                walk(a, f, g);
+                walk(b, f, g);
+            }
+            SK::While(c, b) => {
+                expr(c, f, g);
+                walk(b, f, g);
+            }
+            SK::For { lo, hi, body, .. } => {
+                expr(lo, f, g);
+                expr(hi, f, g);
+                walk(body, f, g);
+            }
+            SK::ForEach { list, body, .. } => {
+                expr(list, f, g);
+                walk(body, f, g);
+            }
+            SK::Match { subject, arms, els, .. } => {
+                expr(subject, f, g);
+                for arm in arms {
+                    walk(&arm.body, f, g);
+                }
+                if let Some(b) = els {
+                    walk(b, f, g);
+                }
+            }
+            SK::With { value, body, .. } => {
+                expr(value, f, g);
+                walk(body, f, g);
+            }
+            SK::Return(None) | SK::Break | SK::Continue | SK::Comment(_) => {}
+        }
+    }
+}
+
 pub fn rt_id(name: &str) -> usize {
     RT.iter().position(|(n, _)| *n == name).expect("runtime function")
 }
@@ -3485,7 +3588,7 @@ impl<'a> Ck<'a> {
             if params.len() != args.len() {
                 return e(line, format!("`{name}` takes {} argument(s), {} given", params.len(), args.len()));
             }
-            let mut roots: Vec<String> = Vec::new();
+            let mut roots: Vec<(String, Option<Vec<String>>)> = Vec::new();
             for (i, (a, t)) in args.iter_mut().zip(&params).enumerate() {
                 let Ty::Mut(inner) = t else {
                     self.want(a, t, &format!("argument {} of `{name}`", i + 1))?;
@@ -3494,10 +3597,9 @@ impl<'a> Ck<'a> {
                 self.want(a, inner, &format!("argument {} of `{name}`", i + 1))?;
                 self.changeable(a, &format!("`{name}` changes its argument {}, so it", i + 1))?;
                 let root = root_of(a).unwrap_or_default();
-                if roots.contains(&root) {
-                    return e(line, format!("`{root}` is given to `{name}` twice as something it changes; one call can change a variable through one parameter only"));
+                if twice(&mut roots, &root, a) {
+                    return e(line, format!("`{root}` is given to `{name}` twice as something it changes; one call can change a variable through one parameter only (two different fields of it, `{root}.a` and `{root}.b`, are allowed)"));
                 }
-                roots.push(root);
             }
             *callee = Callee::Local(slot);
             return Ok(*ret);
@@ -3619,17 +3721,16 @@ impl<'a> Ck<'a> {
                         ));
                     }
                 }
-                let mut roots: Vec<String> = Vec::new();
+                let mut roots: Vec<(String, Option<Vec<String>>)> = Vec::new();
                 for (i, a) in args.iter().enumerate() {
                     if !muts[i] {
                         continue;
                     }
                     self.changeable(a, &format!("`{name}` changes its argument {}, so it", i + 1))?;
                     let root = root_of(a).unwrap_or_default();
-                    if roots.contains(&root) {
-                        return e(line, format!("`{root}` is given to `{name}` twice as something it changes; one call can change a variable through one parameter only"));
+                    if twice(&mut roots, &root, a) {
+                        return e(line, format!("`{root}` is given to `{name}` twice as something it changes; one call can change a variable through one parameter only (two different fields of it, `{root}.a` and `{root}.b`, are allowed)"));
                     }
-                    roots.push(root);
                 }
             }
             // In front of the arguments, for each type parameter: whether

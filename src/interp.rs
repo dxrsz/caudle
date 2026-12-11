@@ -79,6 +79,10 @@ pub struct Machine<'a> {
     /// The list of each constant that is one, made at its first use and
     /// kept: by where its value is written.
     pub tables: std::cell::RefCell<std::collections::HashMap<usize, i64>>,
+    /// For each block that has them, by where its statements are: the
+    /// locals to let go after each statement, as compiled code does (a
+    /// local is dropped after the last statement of its block that names it).
+    pub early: std::cell::RefCell<std::collections::HashMap<usize, Option<std::rc::Rc<Vec<Vec<usize>>>>, std::hash::BuildHasherDefault<ByAddress>>>,
     pub bail_value: std::cell::Cell<i64>,
     /// The lowest address the stack may reach before a call is refused with a
     /// fault, or 0 for no check. Without it, recursion that is too deep ends
@@ -117,6 +121,24 @@ pub fn shapes(db: &crate::db::Db) -> std::collections::HashMap<String, Shape> {
         }
     }
     out
+}
+
+/// Hashes an address by multiplying it: the keys are where blocks of
+/// statements are, looked up each time one runs.
+#[derive(Default)]
+pub struct ByAddress(u64);
+impl std::hash::Hasher for ByAddress {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (n as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    }
 }
 
 /// A value as text, for a failed `expect`, written the way it would be in
@@ -736,8 +758,64 @@ impl<'a> Machine<'a> {
         }
     }
 
+    #[inline(never)]
+    fn early_of(&self, body: &[Stmt]) -> Option<std::rc::Rc<Vec<Vec<usize>>>> {
+        let key = body.as_ptr() as usize;
+        if let Some(e) = self.early.borrow().get(&key) {
+            return e.clone();
+        }
+        let mut early: Vec<Vec<usize>> = vec![Vec::new(); body.len()];
+        let mut any = false;
+        if std::env::var("CAUDLE_NO_EARLY").is_err() {
+            for (i, s) in body.iter().enumerate() {
+                let slots: Vec<usize> = match &s.kind {
+                    SK::Let { slot, init, .. } if self.counted(&init.ty) => vec![*slot],
+                    SK::LetTuple { names, init, .. } => {
+                        let Ty::Tuple(ts) = &init.ty else { unreachable!() };
+                        names.iter().enumerate().filter(|(k, n)| n.0 != "_" && self.counted(&ts[*k])).map(|(_, n)| n.1).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                for slot in slots {
+                    let last = (i + 1..body.len()).rev().find(|j| crate::check::names_local(&body[*j], slot)).unwrap_or(i);
+                    if last + 1 < body.len() {
+                        early[last].push(slot);
+                        any = true;
+                    }
+                }
+            }
+        }
+        let e = if any { Some(std::rc::Rc::new(early)) } else { None };
+        self.early.borrow_mut().insert(key, e.clone());
+        e
+    }
+
+    /// (Apart, to keep the frame of what runs statements small.)
+    #[inline(never)]
+    fn let_go(&self, early: &Option<std::rc::Rc<Vec<Vec<usize>>>>, after: usize, f: &mut [i64]) {
+        if let Some(e) = early {
+            for slot in &e[after] {
+                let old = f[*slot];
+                f[*slot] = 0;
+                self.drop(old);
+            }
+        }
+    }
+
+    #[inline(always)]
     fn exec(&self, body: &[Stmt], f: &mut [i64], tag: i64) -> Flow {
-        for s in body {
+        self.steps(body, f, tag, true)
+    }
+
+    /// (`whole`: these statements are all of their block. Where more of
+    /// the block follows them, as the value of an arm does, nothing is let
+    /// go early: what follows may name it.)
+    fn steps(&self, body: &[Stmt], f: &mut [i64], tag: i64, whole: bool) -> Flow {
+        let early = if whole && body.len() > 1 { self.early_of(body) } else { None };
+        for (si, s) in body.iter().enumerate() {
+            if si > 0 && early.is_some() {
+                self.let_go(&early, si - 1, f);
+            }
             unsafe { *self.at = tag + s.line as i64 };
             match &s.kind {
                 SK::Let { init, slot, .. } => match self.tried(init, f) {
@@ -1503,7 +1581,7 @@ impl<'a> Machine<'a> {
     /// (Apart, so that evaluating an expression needs no more stack.)
     #[inline(never)]
     fn arm_lines(&self, before: &[Stmt], f: &mut [i64]) -> bool {
-        if let Flow::Ret(r) = self.exec(before, f, self.cur_tag.get()) {
+        if let Flow::Ret(r) = self.steps(before, f, self.cur_tag.get(), false) {
             self.bail_value.set(r);
             self.bail.set(true);
             return true;

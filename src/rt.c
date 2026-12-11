@@ -256,7 +256,10 @@ static void tr_copy_note(void) {
 static void tr_mem_init(void) {
   tr_mem_ready = 1;
 #ifndef __wasm__
-  tr_map_whole = getenv("CAUDLE_MAP_WHOLE") != 0;
+  {
+    const char *whole = getenv("CAUDLE_MAP_WHOLE");
+    tr_map_whole = whole && *whole && strcmp(whole, "0") != 0;
+  }
   if (getenv("CAUDLE_RC_CHECK")) {
     tr_check_asked = 1;
 #if defined(TR_STATIC) && !defined(TR_CHECKED)

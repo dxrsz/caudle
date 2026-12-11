@@ -1,0 +1,214 @@
+scope std::sorted_text
+
+// A map whose keys (text) are kept in order: `keys`, `entries` and `range` come out sorted, and the smallest,
+// the largest and the nearest key to a given one are found by a search. Made with `new()`; changed with `set` and `remove`.
+// It is held in pieces, so a copy kept elsewhere (an earlier state, for undo) costs little when this one is then changed.
+struct Map[V] { firsts: list[text], ks: list[list[text]], vs: list[list[V]], n: int }
+
+// An empty sorted map. Its value type comes from where it is used: `var m: sorted_text::Map[int] = sorted_text::new()`.
+fn new[V]() -> Map[V] {
+  return Map { firsts: [], ks: [], vs: [], n: 0 }
+}
+
+// The piece that holds `k`, or would: the last whose first key is not after it.
+fn _piece(firsts: list[text], k: text) -> int {
+  var lo = 0
+  var hi = len(firsts)
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if firsts[mid] <= k { lo = mid + 1 } else { hi = mid }
+  }
+  if lo == 0 { return 0 }
+  return lo - 1
+}
+
+// Where `k` is in a piece's keys, or would go.
+fn _at(ks: list[text], k: text) -> int {
+  var lo = 0
+  var hi = len(ks)
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if ks[mid] < k { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+// How long a piece may grow: about twice the square root of the number of keys.
+fn _room(n: int) -> int {
+  var room = 32
+  while room * room < 4 * n { room *= 2 }
+  return room
+}
+
+// Sets the value for `k`, adding the key if it is new.
+fn set[V](mut m: Map[V], k: text, v: V) {
+  if len(m.firsts) == 0 {
+    m.firsts = [k]
+    m.ks = [[k]]
+    m.vs = [[v]]
+    m.n = 1
+    return
+  }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i < len(m.ks[c]) && m.ks[c][i] == k {
+    m.vs[c][i] = v
+    return
+  }
+  insert(m.ks[c], i, k)
+  insert(m.vs[c], i, v)
+  m.n += 1
+  if i == 0 { m.firsts[c] = k }
+  let size = len(m.ks[c])
+  if size > _room(m.n) {
+    let h = size / 2
+    let k2 = slice(m.ks[c], h, size)
+    let v2 = slice(m.vs[c], h, size)
+    truncate(m.ks[c], h)
+    truncate(m.vs[c], h)
+    insert(m.firsts, c + 1, k2[0])
+    insert(m.ks, c + 1, k2)
+    insert(m.vs, c + 1, v2)
+  }
+}
+
+// Removes `k` and its value; nothing happens if the map does not have it.
+fn remove[V](mut m: Map[V], k: text) {
+  if len(m.firsts) == 0 { return }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i >= len(m.ks[c]) || m.ks[c][i] != k { return }
+  remove_at(m.ks[c], i)
+  remove_at(m.vs[c], i)
+  m.n -= 1
+  let size = len(m.ks[c])
+  if size == 0 {
+    remove_at(m.firsts, c)
+    remove_at(m.ks, c)
+    remove_at(m.vs, c)
+    return
+  }
+  if i == 0 { m.firsts[c] = m.ks[c][0] }
+  // A piece grown short joins the next one.
+  if c + 1 < len(m.firsts) && size * 4 < _room(m.n) && size + len(m.ks[c + 1]) <= _room(m.n) {
+    let k2 = m.ks[c + 1]
+    let v2 = m.vs[c + 1]
+    remove_at(m.firsts, c + 1)
+    remove_at(m.ks, c + 1)
+    remove_at(m.vs, c + 1)
+    extend(m.ks[c], k2)
+    extend(m.vs[c], v2)
+  }
+}
+
+// Whether the map has `k`.
+fn has[V](m: Map[V], k: text) -> bool {
+  if len(m.firsts) == 0 { return false }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  return i < len(m.ks[c]) && m.ks[c][i] == k
+}
+
+// The value for `k`, or `default` if the map does not have it.
+fn get[V](m: Map[V], k: text, default: V) -> V {
+  if len(m.firsts) == 0 { return default }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i < len(m.ks[c]) && m.ks[c][i] == k { return m.vs[c][i] }
+  return default
+}
+
+// The value for `k`, or `none`.
+fn find[V](m: Map[V], k: text) -> option[V] {
+  if len(m.firsts) == 0 { return none }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i < len(m.ks[c]) && m.ks[c][i] == k { return some(m.vs[c][i]) }
+  return none
+}
+
+// How many keys the map has.
+fn size[V](m: Map[V]) -> int {
+  return m.n
+}
+
+// The keys, smallest first.
+fn keys[V](m: Map[V]) -> list[text] {
+  var out: list[text] = []
+  reserve(out, m.n)
+  for ks in m.ks { extend(out, ks) }
+  return out
+}
+
+// The values, in the order of their keys.
+fn values[V](m: Map[V]) -> list[V] {
+  var out: list[V] = []
+  reserve(out, m.n)
+  for vs in m.vs { extend(out, vs) }
+  return out
+}
+
+// The keys and values as pairs, smallest key first.
+fn entries[V](m: Map[V]) -> list[(text, V)] {
+  var out: list[(text, V)] = []
+  for c in 0..len(m.ks) {
+    for i in 0..len(m.ks[c]) { push(out, (m.ks[c][i], m.vs[c][i])) }
+  }
+  return out
+}
+
+// The pairs whose keys are at or after `from` and before `to`, in order.
+fn range[V](m: Map[V], from: text, to: text) -> list[(text, V)] {
+  var out: list[(text, V)] = []
+  if len(m.firsts) == 0 { return out }
+  var c = _piece(m.firsts, from)
+  var i = _at(m.ks[c], from)
+  while c < len(m.ks) {
+    while i < len(m.ks[c]) {
+      if m.ks[c][i] >= to { return out }
+      push(out, (m.ks[c][i], m.vs[c][i]))
+      i += 1
+    }
+    c += 1
+    i = 0
+  }
+  return out
+}
+
+// The smallest key and its value, or `none` for an empty map.
+fn first[V](m: Map[V]) -> option[(text, V)] {
+  if m.n == 0 { return none }
+  return some((m.ks[0][0], m.vs[0][0]))
+}
+
+// The largest key and its value, or `none` for an empty map.
+fn last[V](m: Map[V]) -> option[(text, V)] {
+  if m.n == 0 { return none }
+  let c = len(m.ks) - 1
+  let i = len(m.ks[c]) - 1
+  return some((m.ks[c][i], m.vs[c][i]))
+}
+
+// The smallest key that is `k` or after it, with its value, or `none`.
+fn at_or_after[V](m: Map[V], k: text) -> option[(text, V)] {
+  if m.n == 0 { return none }
+  var c = _piece(m.firsts, k)
+  var i = _at(m.ks[c], k)
+  if i == len(m.ks[c]) {
+    c += 1
+    i = 0
+  }
+  if c == len(m.ks) { return none }
+  return some((m.ks[c][i], m.vs[c][i]))
+}
+
+// The largest key that is `k` or before it, with its value, or `none`.
+fn at_or_before[V](m: Map[V], k: text) -> option[(text, V)] {
+  if m.n == 0 { return none }
+  let c = _piece(m.firsts, k)
+  var i = _at(m.ks[c], k)
+  if i < len(m.ks[c]) && m.ks[c][i] == k { return some((k, m.vs[c][i])) }
+  if i == 0 { return none }
+  i -= 1
+  return some((m.ks[c][i], m.vs[c][i]))
+}

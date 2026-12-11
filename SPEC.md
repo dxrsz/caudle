@@ -103,7 +103,8 @@ fn main() {
 
 ### Tests
 
-A test is a definition, kept in the database beside the code it checks:
+A test is a definition, kept in the database beside the code it checks
+(so a test and a function in one scope cannot have the same name):
 
 ```
 test money::percent_rounds_down {
@@ -421,6 +422,8 @@ rename(mine.songs[0], "Prelude")     // fn rename(mut s: Song, title: text)
 - Nothing marks the call. Read the signature (`caudle ls NAME` or `caudle show
   NAME`): a parameter without `mut` is never changed by the call.
 - One variable cannot be given to two `mut` parameters of the same call.
+  Two different fields of it can: `apply(s.db, s.log, cmd)`. (Two items of
+  one list or map cannot: nothing says they are not the same item.)
 - Every argument is evaluated, in order, before anything is changed. So
   `append_all(xs, xs)` (with `mut` on the first) appends the list as it was.
 - To change a copy inside a function, make one: `var mine = given`.
@@ -1256,6 +1259,8 @@ lists a module with a line about each function.
 | `date::` | `Date` and `DateTime` (no time zones). `date(y, m, d) -> result[Date]`, `year month day weekday weekday_name day_of_year iso_week`; `add_days add_months add_years days_between compare before after first_of_month last_of_month next_weekday`; `parse(t)`, `parse_with(t, pattern)`, `iso(d)`, `format(d, pattern)` (`YYYY MM DD M D MMMM MMM dddd ddd hh mm ss`); `datetime(y, mo, d, h, mi, s)`, `from_unix`, `unix`, `add_seconds`, `iso_datetime`, `parse_datetime`; `duration_text(seconds)`. |
 | `fmt::` | Numbers: `fixed(x, places)`, `percent(x, places)`, `grouped(n)` (`1,234,567`), `money(cents, symbol)`, `hex(n, width)`, `bin(n, width)`, `ordinal(n)`. Text: `ljust rjust center` (to a width), `count(t, part)`, `index_of(t, part, from)`, `replace_first`, `repeat_text`, `reverse_text`, `capitalize`, `title`, `strip_prefix`, `strip_suffix`, `is_blank`, `truncate(t, width)`, `wrap(t, width)`. `table(header, rows)`; `fill("Hello {name}", values) -> result[text]`. |
 | `random::` | `rng(seed) -> Rng`, then with `mut r`: `below(r, n)`, `randint(r, lo, hi)`, `random(r)` (a float below 1), `uniform`, `chance(r, p)`, `gauss(r, mu, sigma)`, `shuffle(r, mut xs)`; and, as results (an error for an empty list, or for more than there is), `choice(r, xs) -> result[T]`, `weighted_choice(r, xs, weights) -> result[T]`, `sample(r, xs, k) -> result[list[T]]`. The same seed gives the same sequence. |
+| `sorted::` | A map with int keys kept in order: `var m: sorted::Map[V] = sorted::new()`, then `set(m, k, v)`, `remove(m, k)`, `get(m, k, default)`, `find(m, k) -> option[V]`, `has`, `size`; `keys`, `values`, `entries` (pairs) come out smallest key first; `range(m, from, to)` is the pairs with `from <= key < to`; `first(m)`, `last(m)`, `at_or_after(m, k)`, `at_or_before(m, k)` give `option[(int, V)]`. Every call is written with the scope: `sorted::set(m, 7, "x")`. Searching is by halving; adding or removing a key moves about the square root of the number of keys. It is held in pieces, so a copy kept elsewhere (an earlier state for undo, a snapshot) costs little when the map is then changed, where a sorted list would be copied whole: use it for an ordered collection or an index that changes while earlier states are kept. |
+| `sorted_text::` | The same with text keys, in byte order. For a key of several parts, join them into one text that sorts the same way (numbers that are not negative padded to one width: `fmt::rjust(str(n), 10)`). |
 
 **The system.** What can fail gives a `result`.
 
@@ -1358,7 +1363,8 @@ what changed between them. What such a map does copy, its own changes
 when it is copied again and the whole when they are folded in, is counted
 in the copy figures like any other; `CAUDLE_MAP_WHOLE=1` turns the
 sharing off, to compare. A long list held elsewhere is still copied
-whole: keep large collections that change under a snapshot in a map.) Read what you need
+whole: keep large collections that change under a snapshot in a map, or,
+where order matters, in a `sorted::Map`.) Read what you need
 from the holder before the change, or change first and read after. For
 the total alone, run compiled code or a built program (not `run
 --interp`) with `CAUDLE_COPY_STATS=1`:

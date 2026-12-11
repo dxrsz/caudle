@@ -17,6 +17,8 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("random", include_str!("std/random.cdl")),
     ("json", include_str!("std/json.cdl")),
     ("csv", include_str!("std/csv.cdl")),
+    ("sorted", include_str!("std/sorted.cdl")),
+    ("sorted_text", include_str!("std/sorted_text.cdl")),
 ];
 
 /// The scope the library lives in.
