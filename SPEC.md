@@ -676,8 +676,11 @@ let open = keep(tasks, is_open)   // T is Task
   (`fn(T) -> text`).
 - `mut` parameters work as usual: `fn add_twice[T](mut xs: list[T], x: T)`.
 - Functions, structs and enums take type parameters.
-- A function with type parameters cannot be used as a value or be a
-  `rust fn`, and each type parameter counts as one of its 16 parameters.
+- A function with type parameters, like a built-in, is a value only where
+  the type of function wanted is known (an argument, a `let` with its
+  type written): `map(rows, len)`, `let f: fn(text) -> int = len`. It
+  cannot be a `rust fn`, and each type parameter counts as one of its 16
+  parameters.
 
 **Structs for any type.** A struct lists its type parameters after its
 name, and a type names it with a type for each:
@@ -758,7 +761,9 @@ let c: Chain[int] = Chain.Link(1, Chain.Link(2, Chain.End))
 
 ## Functions written in place
 
-Where a function is wanted as a value, it can be written there:
+Where a function is wanted as a value, a function's name will do
+(`map(words, len)`, `filter(lines, fmt::is_blank)`, `apply(min, 4, 9)`),
+or it can be written there:
 
 ```
 let cheap = filter(items, |it| it.price < limit)

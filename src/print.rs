@@ -404,6 +404,17 @@ impl<'a> Pr<'a> {
                         None => p.0.clone(),
                     })
                     .collect();
+                // (A built-in named where a function is wanted, `map(ws, len)`,
+                // is kept as `|__a0| len(__a0)`: written as the name again.)
+                if self.sugar && !params.is_empty() && l.params.iter().enumerate().all(|(i, p)| p.0 == format!("__a{i}")) {
+                    let body = self.expr(&l.body, 0);
+                    let names: Vec<&str> = l.params.iter().map(|p| p.0.as_str()).collect();
+                    if let Some(name) = body.strip_suffix(&format!("({})", names.join(", "))) {
+                        if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
+                            return name.to_string();
+                        }
+                    }
+                }
                 let head = if params.is_empty() { "||".to_string() } else { format!("|{}|", params.join(", ")) };
                 Self::wrap(format!("{head} {}", self.expr(&l.body, 0)), 1, min)
             }

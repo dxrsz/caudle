@@ -1,0 +1,16 @@
+struct P { name: text, tags: list[text] }
+fn twice[T](x: T) -> list[T] { return [x, x] }
+fn apply2(f: fn(int, int) -> int, a: int, b: int) -> int { return f(a, b) }
+fn shout(t: text) -> text { return upper(t) + "!" }
+
+fn main() {
+  let ws = ["pear", "fig", "banana"]
+  print(str(map(ws, len)) + " " + str(map(ws, upper)) + " " + str(map([1, 2], str)) + " " + str(map(ws, shout)))
+  let f: fn(text) -> int = len
+  let g: fn(list[int]) -> int = len
+  print(str(f("abc")) + " " + str(g([1, 2])) + " " + str(apply2(min, 4, 9)) + " " + str(apply2(max, 4, 9)))
+  print(str(map([1, 2], twice)) + " " + str(map([[3, 1], [2]], sum)) + " " + str(map(["3", "x"], try_int)))
+  print(str(filter(["", "a", " "], fmt::is_blank)) + " " + str(map([1.5, -2.5], abs)))
+  let ps = [P { name: "b", tags: ["x", "y"] }, P { name: "a", tags: [] }]
+  print(str(map(map(ps, |p| p.tags), len)) + " " + str(sorted_by(ws, |a, b| len(a) < len(b))))
+}

@@ -2003,6 +2003,35 @@ impl<'a> Ck<'a> {
     /// For a function name that is not one: what is called that here, when
     /// the name is one used elsewhere for something this language has, or
     /// is a letter or two from a name that exists.
+    /// A built-in, or a function with type parameters, named where a
+    /// function of `n` arguments is wanted, `map(ws, len)`: the same as
+    /// `|a| len(a)`, which is what it becomes. (The parameter names are
+    /// how the printer knows to write the name alone again.)
+    fn named_fn(&self, x: &mut Expr, n: usize) {
+        let (EK::Local(name, _) | EK::FnRef(name, _)) = &x.kind else { return };
+        if n == 0 || n > 6 || name == "none" || self.scopes.iter().flatten().any(|v| &v.0 == name) || self.env.contexts.contains_key(name.as_str()) {
+            return;
+        }
+        let known = match self.env.fns.get(name.as_str()) {
+            Some(_) => self.env.generic.contains_key(name.as_str()),
+            None => RT[..RT.len() - HIDDEN].iter().any(|r| r.0 == name.as_str() && !r.0.starts_with('@')) || SUGAR.contains(&name.as_str()),
+        };
+        if !known {
+            return;
+        }
+        let line = x.line;
+        let at = |kind| {
+            let mut e = x.clone();
+            e.kind = kind;
+            e.line = line;
+            e
+        };
+        let params: Vec<(String, Option<Ty>, usize)> = (0..n).map(|i| (format!("__a{i}"), None, 0)).collect();
+        let args = params.iter().map(|p| at(EK::Local(p.0.clone(), 0))).collect();
+        let body = at(EK::Call(name.clone(), args, Callee::Unresolved));
+        x.kind = EK::Lambda(Box::new(crate::syntax::Lambda { params, body, captures: Vec::new(), inner: Vec::new(), nlocals: 0, index: 0 }));
+    }
+
     fn instead(&self, name: &str) -> String {
         let leaf = crate::syntax::leaf(name);
         // (A variable of the name hides a function of the library's.)
@@ -3021,6 +3050,9 @@ impl<'a> Ck<'a> {
     }
 
     fn expr_inner(&mut self, x: &mut Expr, want: Option<&Ty>) -> R<()> {
+        if let Some(Ty::Fn(ps, _)) = want {
+            self.named_fn(x, ps.len());
+        }
         // A part of what a `match mut` opened was made, and typed, by the
         // checker when the arm's name was read; checking it again adds nothing.
         if matches!(&x.kind, EK::Field(_, f, _) if part_name(f).is_some()) && x.ty != Ty::Unit {
@@ -3810,6 +3842,11 @@ impl<'a> Ck<'a> {
             args.retain(|a| !matches!(a.kind, EK::Flag(_)));
             if params.len() != args.len() {
                 return e(line, format!("`{name}` takes {} argument(s), {} given{hint}", params.len(), args.len()));
+            }
+            for (a, p) in args.iter_mut().zip(params) {
+                if let Ty::Fn(ps, _) = p {
+                    self.named_fn(a, ps.len());
+                }
             }
             // The types chosen for the function's type parameters, worked
             // out from the arguments as they are met.

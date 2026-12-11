@@ -2355,3 +2355,14 @@ doubles its room only when more than three quarters of it is live, and
 has no table up to 16 entries. Still twice Rust's memory at 10 entries
 (each entry keeps its hash and a state word: 32 bytes against 24).
 Large maps and add-and-remove churn are unchanged in time.
+
+## A function's name where a function is wanted
+
+Asked for by two builders: `map(words, len)` was refused ("a built-in
+can be called but is not a value"). Now a built-in or a function with
+type parameters, named where the type of function wanted is known,
+becomes the function written in place (`|a| len(a)`), and `show` writes
+the name again. Checked in all seven ways of running; the shown and
+stored forms go back unchanged; a definition later given the name of the
+built-in does not change what stored code means (`show` then writes the
+long form with `@len`). Not yet attacked by a hunt.

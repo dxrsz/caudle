@@ -224,6 +224,9 @@ CAUDLE_RC_CHECK=1 check genkeys /dev/null "$W/want" "functions and structs writt
 load tageq
 { cat tests/tageq.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check tageq /dev/null "$W/want" "== against a variant that holds nothing, for every shape of enum"
+load fnname
+{ cat tests/fnname.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check fnname /dev/null "$W/want" "built-ins and functions with type parameters named where a function is wanted"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -1139,4 +1142,9 @@ reg $? "a function written for any key type used with a float; str of a struct w
 r4 'fn main() {\n  let ws = ["pear", "", "fig", "figs", "fig"]\n  let part = "fi" + "g"\n  let bs = [big(3), big(4)]\n  print(str(index_of(ws, part)) + " " + str(index_of(ws, "")) + " " + str(index_of(ws, "figs")) + " " + str(contains(ws, "pea")) + str(contains(ws, "pear")) + " " + str(index_of(bs, big(2) + big(2))) + " " + str(index_of([[1], [2]], [2])) + " " + str(index_of([some("a"), none], none)))\n}\n' > /dev/null
 both "2 1 3 falsetrue 1 1 1 "
 reg $? "index_of and contains on lists of texts, bigs, lists and options"
+r4 'fn main() {\n  let f: fn(text) -> int = len\n  print(str(map(["a", "bcd"], len)) + str(f("xy")))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show main > "$W/fn1.cdl"; grep -q 'map(\["a", "bcd"\], len)' "$W/fn1.cdl" && grep -q '= len$' "$W/fn1.cdl" && "$T" --db "$W/r4.db" put "$W/fn1.cdl" 2>&1 | grep -q "unchanged" \
+  && "$T" --db "$W/r4.db" show --stored main > "$W/fn2.cdl" && "$T" --db "$W/r4.db" put "$W/fn2.cdl" 2>&1 | grep -q "unchanged" \
+  && r4x 'fn len(t: text) -> int {\n  return 99\n}\n' > /dev/null && [ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1)" = "[1, 3]2" ]
+reg $? "a built-in named as a value is shown as its name, goes back unchanged in both forms, and keeps its meaning when a definition takes the name"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
