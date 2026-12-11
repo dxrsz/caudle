@@ -711,7 +711,9 @@ for big in quiver depot; do
 done
 
 # Round four.
-r4() { rm -rf "$W/r4.db"; printf '%b' "$1" | "$T" --db "$W/r4.db" put 2>&1; }
+# (A plain `run` just before may still be compiling in the background, into
+# the directory being removed: wait for it and remove again.)
+r4() { rm -rf "$W/r4.db" 2> /dev/null || { sleep 1; rm -rf "$W/r4.db"; }; printf '%b' "$1" | "$T" --db "$W/r4.db" put 2>&1; }
 r4 'fn helper(x: int) -> int { return x + 1 }\nfn s::helper(x: int) -> int { return x * 100 }\nfn s::f(x: int) -> int { return ::helper(x) }\nfn main() { print(s::f(1)) }\n' > /dev/null
 "$T" --db "$W/r4.db" show s::f --stored | "$T" --db "$W/r4.db" put > /dev/null; [ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 2 ]; reg $? "the stored form keeps a name written from the top"
 r4 'fn none() -> int { return 1 }\nfn main() { print(value_or(find_first([1], |x| x > 0), 0) + none()) }\n' > /dev/null
