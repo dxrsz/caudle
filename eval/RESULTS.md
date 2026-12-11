@@ -2517,6 +2517,22 @@ By the clock (other work running on the machine, so rough): editor 36%
 and 14% less than blocks, package manager 9% less and the same, log
 analytics 2% more and the same.
 
+## Round thirty-nine, by hand: one use after free in the new layout
+
+About sixty programs written to break lending, `mut` struct parameters,
+the "this code's own" notes, lifted lists, sizes round the sixteen-field
+limit, equality and faults. One fault, in what had been pushed an hour
+before, and a bad one: a `let` read out of another `let` was lent what
+it held, but a `let` that owns its value lets go after its own last
+use, so `let a = R {...}; let b = a; let junk = [7, 7, 7]; print(b.xs)`
+printed the junk list. Silent wrong answers, pointer values printed, a
+crash on return. Fixed the same hour: only what is itself lent lends (a
+parameter, a loop's item, a `let` lent by one of those). All
+ninety-seven of the hunter's programs then agreed four ways, and the
+six measured programs executed the same instructions as before the fix.
+The reference-count check did not see this use after free; it reported
+nothing never freed. Everything else aimed at held.
+
 ## Round thirty-eight: hunt on `starts_with` at a position and round thirty-seven's fixes
 
 About 7,500 `starts_with(t, p, at)` cases against `substr` and Python,

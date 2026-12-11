@@ -1348,9 +1348,9 @@ option or a tuple (so does a tuple or enum value that is all numbers; a
 tuple also in a list). A line that makes a block per item of a long loop
 is where to look first. Copying such a struct that holds texts or lists
 (`var a = rows[i]`, passing it on to be kept) takes hold of each of
-those, which is quick but not free; a `let` read out of a parameter,
-another `let` or a loop's item (`let r = rows[i]`), and the item of
-`for r in rows`, take hold of nothing. `run --interp --lines` measures the interpreter
+those, which is quick but not free; the item of `for r in rows`, and a
+`let` read out of a parameter or such an item (`let r = rows[i]` where
+`rows` is a parameter), take hold of nothing. `run --interp --lines` measures the interpreter
 instead, where every such value is a block.
 
 A value held in two places is copied when one of them is changed. That is

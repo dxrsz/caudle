@@ -1,0 +1,47 @@
+struct R { name: text, xs: list[int] }
+struct W { r: R, n: int }
+
+fn last_of() -> R {
+  let rs = [R { name: "a", xs: [1, 2] }, R { name: "b", xs: [3] }]
+  let r = rs[1]
+  return r
+}
+
+fn through(w: W, rs: list[R]) -> text {
+  let r = w.r
+  let first = rs[0]
+  let again = first
+  let junk = [7, 7, 7]
+  return r.name + str(r.xs) + again.name + str(again.xs) + str(junk)
+}
+
+fn main() {
+  let a = R { name: "a", xs: [1, 2] }
+  let b = a
+  let junk = [7, 7, 7]
+  print(str(b.xs) + str(junk))
+  let rs = [R { name: "a1", xs: [1, 2] }]
+  let r = rs[0]
+  let junk2 = [8, 8, 8]
+  print(r.name + str(r.xs) + str(junk2))
+  let w = W { r: R { name: "w", xs: [4, 5] }, n: 1 }
+  let wr = w.r
+  let t = (R { name: "t", xs: [6] }, 1)
+  let tr = t.0
+  let junk3 = [9, 9]
+  print(wr.name + str(wr.xs) + tr.name + str(tr.xs) + str(junk3))
+  print(str(last_of()))
+  let rs2 = [R { name: "a1", xs: [1, 2] }]
+  let r2 = rs2[0]
+  var v = rs2
+  v[0].xs[0] = 100
+  v[0].name = "changed"
+  print(r2.name + str(r2.xs) + str(v))
+  var keep: list[R] = []
+  let rs3 = [R { name: "k", xs: [5] }]
+  let r3 = rs3[0]
+  let junk4 = [1, 1, 1, 1]
+  push(keep, r3)
+  print(str(keep) + str(junk4))
+  print(through(W { r: R { name: "p", xs: [0] }, n: 2 }, [R { name: "q", xs: [1] }]))
+}

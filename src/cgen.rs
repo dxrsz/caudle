@@ -3074,8 +3074,9 @@ impl<'a> Gen<'a> {
             }
         }
         // So is a `let` whose value is read out of something that cannot
-        // change while the `let` is in reach: a parameter this function
-        // does not change, another `let`, or the variable of such a loop.
+        // change and is held for this function all the while the `let` is
+        // in reach: a parameter this function does not change, or the
+        // variable of such a loop.
         // (A `let` is never changed either, so nothing is taken or given
         // up for what it holds.)
         let mut lets = Vec::new();
@@ -3084,20 +3085,24 @@ impl<'a> Gen<'a> {
         for (i, still) in frozen.iter_mut().enumerate().take(n) {
             *still = !self.mutp[i] && !set[i] && flats[i].is_none();
         }
+        // (Not a `let` that owns what it holds: it lets go after its last
+        // use, which may come before the last use of what was read out of
+        // it. So only what is itself lent, lends: a parameter, such a
+        // loop's variable, and a `let` lent by one of those.)
         for slot in &items {
-            frozen[*slot] = true;
+            frozen[*slot] = !owns[*slot] && self.refs[*slot];
         }
-        for (slot, mutable, _) in &lets {
-            frozen[*slot] = !mutable;
-        }
-        for (slot, mutable, _) in &lets {
-            if *mutable {
-                frozen[*slot] = false;
+        loop {
+            let mut more = false;
+            for (slot, mutable, init) in &lets {
+                if !*mutable && owns[*slot] && matches!(self.slots[*slot], Repr::St(_, m) if m != 0) && lent_from(init, &frozen) && lets.iter().filter(|l| l.0 == *slot).count() == 1 {
+                    owns[*slot] = false;
+                    frozen[*slot] = true;
+                    more = true;
+                }
             }
-        }
-        for (slot, _, init) in &lets {
-            if frozen[*slot] && matches!(self.slots[*slot], Repr::St(_, m) if m != 0) && lent_from(init, &frozen) && lets.iter().filter(|l| l.0 == *slot).count() == 1 {
-                owns[*slot] = false;
+            if !more {
+                break;
             }
         }
         self.owns = owns;
