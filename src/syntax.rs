@@ -2103,6 +2103,8 @@ pub fn has_call(e: &Expr) -> bool {
     match &e.kind {
         // (A bit operator is a built-in that does nothing but work out a number.)
         EK::Call(n, args, _) if matches!(n.as_str(), "@bit_and" | "@bit_or" | "@bit_xor" | "@shift_left" | "@shift_right") => args.iter().any(has_call),
+        // (`some(x)` only makes a value.)
+        EK::Call(n, args, _) if matches!(n.as_str(), "some" | "ok" | "err") => args.iter().any(has_call),
         EK::Call(..) => true,
         EK::Field(o, _, _) => has_call(o),
         EK::Index(l, i) => has_call(l) || has_call(i),

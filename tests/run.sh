@@ -1085,4 +1085,7 @@ reg $? "a type inside a map key changed into what cannot be a key is refused, na
 r4 'enum E1 { N, I(v: int) }\nstruct Box[T] { v: T }\nfn main() {\n  let b = Box { v: E1.N }\n  print(b == Box { v: E1.I(1) })\n}\n' > /dev/null
 both "false "
 reg $? "a variant with no fields of a plain enum says the type of a struct's field"
+r4 'fn main() {\n  var m: map[option[int], int] = {some(1): 1}\n  m[some(1)] += 5\n  let o: option[int] = none\n  m[o] = 2\n  m[o] *= 4\n  print(str(m))\n}\n' > /dev/null
+both "{some(1): 6, none: 8} "
+reg $? "compound assignment to a map item whose key is written some(x)"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
