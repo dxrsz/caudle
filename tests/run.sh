@@ -1008,4 +1008,7 @@ CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/early2" > /dev/null 2>&1
 CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 CAUDLE_COPY_STATS=1 "$W/early2" > "$W/o" 2>&1
 [ $a = 0 ] && grep -q '^\[copies\] 0 values' "$W/o" && grep -q ' 0 never freed' "$W/o" && "$T" --db "$W/r4.db" show main | grep -q 'm\["k"\] += 2' && "$T" --db "$W/r4.db" show main | grep -q 'm\["k"\] \*= 3'
 reg $? "a local in a for-each body or a match arm is let go after its last use too; m[k] += v is shown as written"
+r4 'test far {\n  var a: list[int] = []\n  for i in 0..900 { push(a, i) }\n  var b = a\n  b[899] = 0\n  expect a == b\n}\n' > "$W/o" 2>&1
+grep -q "both sides begin: \[0, 1, 2" "$W/o" && grep -q "expect on smaller parts" "$W/o" && ! grep -q "first differ at character" "$W/o"
+reg $? "a failed expect whose sides differ past what is written out says so, not where"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

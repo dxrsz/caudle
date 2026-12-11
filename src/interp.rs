@@ -1539,6 +1539,14 @@ fn both_sides(left: &str, right: &str) -> String {
         let part: String = all[start..end].iter().collect();
         format!("{}{part}{} ({} characters in all)", if start > 0 { "..." } else { "" }, if end < all.len() { "..." } else { "" }, all.len())
     };
+    // Values are written out only so far: two that differ later look the same.
+    if left == right && left.ends_with("...") {
+        let shown: String = left.chars().take(120).collect();
+        return format!(
+            "\n  both sides begin: {shown}...\n  (the first {} characters of the two are the same, and no more of a value is written out: expect on smaller parts, such as a length, one key or one item, to find where they differ)",
+            left.chars().count().saturating_sub(3)
+        );
+    }
     let apart = left.chars().zip(right.chars()).take_while(|(a, b)| a == b).count();
     let mut msg = format!("\n  left:  {}\n  right: {}", cut(left, apart), cut(right, apart));
     if left.chars().count() > 400 || right.chars().count() > 400 {

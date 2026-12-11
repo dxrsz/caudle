@@ -1354,7 +1354,10 @@ than the state, or keep a copy only every so often. (A map is the
 exception: one of 128 entries or more that is held elsewhere is not
 copied when it is changed. The changed map keeps its changes and shares
 the rest, so a list of earlier states whose bulk is in maps costs about
-what changed between them. A long list held elsewhere is still copied
+what changed between them. What such a map does copy, its own changes
+when it is copied again and the whole when they are folded in, is counted
+in the copy figures like any other; `CAUDLE_MAP_WHOLE=1` turns the
+sharing off, to compare. A long list held elsewhere is still copied
 whole: keep large collections that change under a snapshot in a map.) Read what you need
 from the holder before the change, or change first and read after. For
 the total alone, run compiled code or a built program (not `run

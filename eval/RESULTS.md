@@ -2028,3 +2028,20 @@ queue step, and others); filled in.
 The sharing threshold for maps was lowered from 512 entries to 128 after
 the untuned version-control program showed a 500-entry map still copied
 whole: its peak memory went from 0.62 GB to 0.43 GB.
+
+## Round twenty-eight: maps over maps
+
+About 170 hand scenarios and 947 generated programs (random operations on
+several maps with lists of snapshots, int and text keys, values that are
+ints, lists, structs or maps, sizes from 300 to 100,000 entries), each
+run seven ways and against a Python model: every one printed the same
+with sharing as with whole copies, and nothing was left unfreed. No bugs
+in the sharing or in the last-key hint. Nothing was more than 1.6 times
+slower shared (walking a map with many removed and re-added keys, in the
+interpreter); snapshot-heavy programs were 20 to 90 times quicker.
+
+One thing found that the change did not cause: a failed `expect a == b`
+whose sides are the same for as far as a value is written out (about
+2,000 characters) showed two identical windows and a position past the
+end. It now says that they agree as far as shown and to expect on
+smaller parts.
