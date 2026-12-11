@@ -3260,6 +3260,263 @@ static int tr_same(int64_t a, int64_t b) {
 
 API int64_t tr_eq(int64_t a, int64_t b) { return tr_same(a, b); }
 
+/* ---- any value as text: `str(x)` of a list, map, tuple, struct, enum,
+ * option or result, written as a program writes it. The checker gives the
+ * value's type as a description:
+ *   i b f g t u            int, bool, float, big, text, nothing
+ *   L T    M K V    O T    R T    ( T ... )
+ *   S full;leaf{name:T ...}       a struct, by its fields
+ *   E full;leaf{Name(T ...) ...}  an enum, by its variants
+ *   @full;                        a struct or enum described earlier */
+typedef struct { char *d; size_t n, cap; const char *name[64]; const char *at[64]; int names; } tr_show;
+
+static void tr_show_put(tr_show *o, const char *p, size_t n) {
+  if (o->n + n > o->cap) {
+    o->cap = (o->n + n) * 2 + 64;
+    o->d = realloc(o->d, o->cap);
+    if (!o->d) tr_die("out of memory");
+  }
+  memcpy(o->d + o->n, p, n);
+  o->n += n;
+}
+#define TR_PUTS(o, lit) tr_show_put(o, lit, sizeof(lit) - 1)
+
+static const char *tr_show_name_end(const char *p) {
+  while (*p != ';') p++;
+  return p;
+}
+
+/* Steps over one type's description, noting the structs and enums in it. */
+static const char *tr_show_skip(tr_show *o, const char *p) {
+  switch (*p++) {
+    case 'L': case 'O': case 'R': return tr_show_skip(o, p);
+    case 'M': return tr_show_skip(o, tr_show_skip(o, p));
+    case '(':
+      while (*p != ')') p = tr_show_skip(o, p);
+      return p + 1;
+    case '@': return tr_show_name_end(p) + 1;
+    case 'S': case 'E': {
+      int e = p[-1] == 'E';
+      int known = 0;
+      for (int i = 0; i < o->names && !known; i++) known = o->at[i] == p - 1;
+      if (!known && o->names < 64) { o->name[o->names] = p; o->at[o->names++] = p - 1; }
+      p = tr_show_name_end(p) + 1;
+      while (*p != '{') p++;
+      p++;
+      while (*p != '}') {
+        while (*p != (e ? '(' : ':')) p++;
+        p++;
+        if (e) {
+          while (*p != ')') p = tr_show_skip(o, p);
+          p++;
+        } else {
+          p = tr_show_skip(o, p);
+        }
+      }
+      return p + 1;
+    }
+    default: return p;
+  }
+}
+
+static void tr_show_text(tr_show *o, int64_t w) {
+  const tr_text *t = (const tr_text *)w;
+  const unsigned char *b = (const unsigned char *)t->d;
+  char buf[8];
+  TR_PUTS(o, "\"");
+  for (int64_t i = 0; i < t->len;) {
+    unsigned char c = b[i];
+    if (c < 0x80) {
+      if (c == '"') TR_PUTS(o, "\\\"");
+      else if (c == '\\') TR_PUTS(o, "\\\\");
+      else if (c == '\n') TR_PUTS(o, "\\n");
+      else if (c == '\t') TR_PUTS(o, "\\t");
+      else if (c == '\r') TR_PUTS(o, "\\r");
+      else if (c < 0x20 || c == 0x7f) tr_show_put(o, buf, (size_t)snprintf(buf, sizeof buf, "\\x%02x", c));
+      else tr_show_put(o, (const char *)&c, 1);
+      i++;
+      continue;
+    }
+    /* A whole UTF-8 character goes as it is; a byte that is not part of
+     * one is written as the byte. */
+    int n = c >= 0xf0 && c <= 0xf4 ? 4 : c >= 0xe0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0;
+    int ok = n && i + n <= t->len;
+    for (int k = 1; ok && k < n; k++) ok = (b[i + k] & 0xc0) == 0x80;
+    if (ok && n == 3) ok = !(c == 0xe0 && b[i + 1] < 0xa0) && !(c == 0xed && b[i + 1] >= 0xa0);
+    if (ok && n == 4) ok = !(c == 0xf0 && b[i + 1] < 0x90) && !(c == 0xf4 && b[i + 1] >= 0x90);
+    if (ok) {
+      tr_show_put(o, (const char *)b + i, (size_t)n);
+      i += n;
+    } else {
+      tr_show_put(o, buf, (size_t)snprintf(buf, sizeof buf, "\\x%02x", c));
+      i++;
+    }
+  }
+  TR_PUTS(o, "\"");
+}
+
+/* Writes the value `w` of the type described at p; gives where the
+ * description goes on. */
+static const char *tr_show_at(tr_show *o, const char *p, int64_t w) {
+  char buf[32];
+  switch (*p++) {
+    case 'i': tr_show_put(o, buf, (size_t)snprintf(buf, sizeof buf, "%lld", (long long)w)); return p;
+    case 'b': if (w) TR_PUTS(o, "true"); else TR_PUTS(o, "false"); return p;
+    case 'u': TR_PUTS(o, "()"); return p;
+    case 'f': case 'g': {
+      int64_t t = p[-1] == 'f' ? tr_float_to_text(w) : tr_big_to_text(w);
+      tr_show_put(o, ((tr_text *)t)->d, (size_t)((tr_text *)t)->len);
+      tr_drop(t);
+      return p;
+    }
+    case 't': tr_show_text(o, w); return p;
+    case 'L': {
+      const tr_list *l = (const tr_list *)w;
+      int64_t k = TR_H(w)->words;
+      const char *end = tr_show_skip(o, p);
+      TR_PUTS(o, "[");
+      for (int64_t i = 0; i < l->len; i++) {
+        if (i) TR_PUTS(o, ", ");
+        /* (Structs of numbers alone lie in the list itself.) */
+        tr_show_at(o, p, k ? (int64_t)(l->d + i * k) : l->d[i]);
+      }
+      TR_PUTS(o, "]");
+      return end;
+    }
+    case 'M': {
+      const char *vp = tr_show_skip(o, p), *end = tr_show_skip(o, vp);
+      int64_t plain = tr_map_plain(w);
+      const tr_map *m = (const tr_map *)plain;
+      int first = 1;
+      TR_PUTS(o, "{");
+      for (int64_t i = 0; i < m->used; i++) {
+        if (!m->e[i].live) continue;
+        if (!first) TR_PUTS(o, ", ");
+        first = 0;
+        tr_show_at(o, p, m->e[i].key);
+        TR_PUTS(o, ": ");
+        tr_show_at(o, vp, m->e[i].val);
+      }
+      TR_PUTS(o, "}");
+      tr_drop(plain);
+      return end;
+    }
+    case 'O':
+      if (TR_TAG(w) == 0) {
+        TR_PUTS(o, "some(");
+        p = tr_show_at(o, p, TR_PART(w, 1));
+        TR_PUTS(o, ")");
+        return p;
+      }
+      TR_PUTS(o, "none");
+      return tr_show_skip(o, p);
+    case 'R':
+      if (TR_TAG(w) == 0) {
+        TR_PUTS(o, "ok(");
+        if (*p == 'u') p++;
+        else p = tr_show_at(o, p, TR_PART(w, 1));
+        TR_PUTS(o, ")");
+        return p;
+      }
+      TR_PUTS(o, "err(");
+      tr_show_text(o, TR_PART(w, 1));
+      TR_PUTS(o, ")");
+      return tr_show_skip(o, p);
+    case '(': {
+      const int64_t *x = (const int64_t *)w;
+      TR_PUTS(o, "(");
+      for (int i = 0; *p != ')'; i++) {
+        if (i) TR_PUTS(o, ", ");
+        p = tr_show_at(o, p, x[i]);
+      }
+      TR_PUTS(o, ")");
+      return p + 1;
+    }
+    case '@': {
+      const char *end = tr_show_name_end(p);
+      for (int i = 0; i < o->names; i++) {
+        if (memcmp(o->name[i], p, (size_t)(end - p + 1)) == 0) {
+          tr_show_at(o, o->at[i], w);
+          return end + 1;
+        }
+      }
+      TR_PUTS(o, "?");
+      return end + 1;
+    }
+    case 'S': {
+      const int64_t *x = (const int64_t *)w;
+      const char *end = tr_show_skip(o, p - 1);
+      p = tr_show_name_end(p) + 1;
+      const char *leaf = p;
+      while (*p != '{') p++;
+      tr_show_put(o, leaf, (size_t)(p - leaf));
+      p++;
+      TR_PUTS(o, " { ");
+      for (int i = 0; *p != '}'; i++) {
+        const char *name = p;
+        while (*p != ':') p++;
+        if (i) TR_PUTS(o, ", ");
+        tr_show_put(o, name, (size_t)(p - name));
+        TR_PUTS(o, ": ");
+        p = tr_show_at(o, p + 1, x[i]);
+      }
+      TR_PUTS(o, " }");
+      return end;
+    }
+    case 'E': {
+      const char *end = tr_show_skip(o, p - 1);
+      int64_t tag = TR_TAG(w);
+      p = tr_show_name_end(p) + 1;
+      const char *leaf = p;
+      while (*p != '{') p++;
+      tr_show_put(o, leaf, (size_t)(p - leaf));
+      p++;
+      TR_PUTS(o, ".");
+      for (int64_t v = 0; *p != '}'; v++) {
+        const char *name = p;
+        while (*p != '(') p++;
+        if (v != tag) {
+          p++;
+          while (*p != ')') p = tr_show_skip(o, p);
+          p++;
+          continue;
+        }
+        tr_show_put(o, name, (size_t)(p - name));
+        p++;
+        if (*p != ')') {
+          TR_PUTS(o, "(");
+          for (int i = 1; *p != ')'; i++) {
+            if (i > 1) TR_PUTS(o, ", ");
+            p = tr_show_at(o, p, TR_PART(w, i));
+          }
+          TR_PUTS(o, ")");
+        }
+        break;
+      }
+      return end;
+    }
+    default: return p;
+  }
+}
+
+API int64_t tr_any_to_text(int64_t w, int64_t desc) {
+  tr_show o;
+  o.d = 0;
+  o.n = o.cap = 0;
+  o.names = 0;
+  /* (The description is a text; a copy with an end mark is walked.) */
+  const tr_text *t = (const tr_text *)desc;
+  char *d = malloc((size_t)t->len + 1);
+  if (!d) tr_die("out of memory");
+  memcpy(d, t->d, (size_t)t->len);
+  d[t->len] = 0;
+  tr_show_at(&o, d, w);
+  int64_t out = tr_text_new((int64_t)(o.d ? o.d : ""), (int64_t)o.n);
+  free(o.d);
+  free(d);
+  return out;
+}
+
 /* `a == b` for two values of a type parameter. */
 API int64_t tr_eq_any(int64_t a, int64_t b, int64_t counted) { return counted ? tr_same(a, b) : a == b; }
 

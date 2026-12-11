@@ -2155,3 +2155,14 @@ agrees in all seven ways of running with nothing left unfreed. A million
 `(int, int)` keys set and three million read: 0.23 s; the same with keys
 built as text 0.34 s, with int keys 0.14 s, Rust's `HashMap<(i64, i64),
 i64>` 0.17 s. Not yet attacked by a hunt.
+
+## `str` of any value
+
+`str(x)` now writes a list, map, tuple, struct, enum, option or result
+as a program writes it (`[P { x: 1, y: 2 }]`, `{"a": 1}`, `some(3)`),
+for looking at state while finding a fault; before, only numbers and
+bools were accepted and a developer wrote a printer per type. The
+checker gives the runtime a description of the type, worked out again
+whenever the definition is checked, so a field added later shows up. One
+program over every kind of value agrees in all seven ways of running.
+`print` of such a value is refused with `print(str(x))` named.

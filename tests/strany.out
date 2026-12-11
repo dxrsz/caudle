@@ -1,0 +1,18 @@
+[1, 2, 3] [1.5, -0.0, 2.0] [true, false]
+[]["a", "b\"c", "tab\tnl\n", "é", "\\"]
+(1, "x", 2.5, true)
+{"b": 2, "c": 3}
+{"b": 2, "c": 3, "d": 4} {"b": 2, "c": 3}
+{(1, 2): [P { x: 1, y: 2 }, P { x: 3, y: 4 }], (0, 0): []}
+P { x: -5, y: 9 } [P { x: 1, y: 1 }, P { x: 2, y: 2 }]
+Rec { name: "r", tags: ["t", "u"], at: P { x: 0, y: 1 }, w: 0.25, ok: true }
+[Shape.Dot, Shape.Circle(3), Shape.Rect(2, 5), Shape.Named("nm"), Shape.Scaled(1.5), Shape.Scaled(0.1), Shape.Of(Color.Blue), Shape.Circle(-1)]
+Color.Green [Color.Red, Color.Blue]
+Tree.Node(Tree.Node(Tree.Leaf, 1, Tree.Leaf), 2, Tree.Leaf)
+some(4) none [some("x"), none] some(some(1))
+ok(2) err("odd 3") ok() [ok(4), err("odd 9")]
+Maybe.Just("v") Maybe.Nothing Box { item: [1, 2], n: 2 } Box { item: Box { item: "in", n: 1 }, n: 0 }
+(P { x: 1, y: 2 }, P { x: 3, y: 4 }, [Tree.Node(Tree.Node(Tree.Leaf, 1, Tree.Leaf), 2, Tree.Leaf), Tree.Leaf])
+10000000000000000000000000 [7]
+{Color.Red: [some(P { x: 1, y: 1 }), none]}
+[[1, 2], [], [3]] {1: {2: "x"}}

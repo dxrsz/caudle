@@ -135,7 +135,7 @@ pub fn short_name(n: &str) -> Option<&'static str> {
     Some(match n {
         "print_int" | "print_text" | "print_bool" => "print",
         "list_len" | "text_len" | "map_len" => "len",
-        "int_to_text" | "bool_to_text" => "str",
+        "int_to_text" | "bool_to_text" | "any_to_text" => "str",
         "map_has" => "has",
         "map_get_or" => "get",
         "map_remove" => "remove",
@@ -334,6 +334,9 @@ impl<'a> Pr<'a> {
                     }
                     Some(_) => n.clone(),
                 };
+                // (`str` of a whole value: its second argument is the
+                // checker's, a description of the type.)
+                let args = if self.sugar && n == "@any_to_text" { &args[..1] } else { &args[..] };
                 let a: Vec<String> = args.iter().map(|a| self.expr(a, 1)).collect();
                 format!("{name}({})", a.join(", "))
             }

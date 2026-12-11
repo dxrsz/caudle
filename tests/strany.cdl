@@ -1,0 +1,50 @@
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(r: int), Rect(w: int, h: int), Named(n: text), Scaled(by: float), Of(c: Color) }
+enum Tree { Leaf, Node(left: Tree, v: int, right: Tree) }
+enum Maybe[T] { Nothing, Just(v: T) }
+struct P { x: int, y: int }
+struct Rec { name: text, tags: list[text], at: P, w: float, ok: bool }
+struct Box[T] { item: T, n: int }
+
+fn half(n: int) -> result[int] {
+  if n % 2 == 1 { return err("odd " + str(n)) }
+  return ok(n / 2)
+}
+
+fn done() -> result { return ok() }
+
+fn main() {
+  print(str([1, 2, 3]) + " " + str([1.5, -0.0, 2.0]) + " " + str([true, false]))
+  let e: list[int] = []
+  print(str(e) + str(["a", "b\"c", "tab\tnl\n", "é", "\\"]))
+  print(str((1, "x", 2.5, true)))
+  var m: map[text, int] = {"a": 1, "b": 2}
+  remove(m, "a")
+  m["c"] = 3
+  print(str(m))
+  let held = m
+  m["d"] = 4
+  print(str(m) + " " + str(held))
+  var g: map[(int, int), list[P]] = {}
+  g[(1, 2)] = [P { x: 1, y: 2 }, P { x: 3, y: 4 }]
+  g[(0, 0)] = []
+  print(str(g))
+  print(str(P { x: -5, y: 9 }) + " " + str([P { x: 1, y: 1 }, P { x: 2, y: 2 }]))
+  print(str(Rec { name: "r", tags: ["t", "u"], at: P { x: 0, y: 1 }, w: 0.25, ok: true }))
+  print(str([Shape.Dot, Shape.Circle(3), Shape.Rect(2, 5), Shape.Named("nm"), Shape.Scaled(1.5), Shape.Scaled(0.1), Shape.Of(Color.Blue), Shape.Circle(-1)]))
+  print(str(Color.Green) + " " + str([Color.Red, Color.Blue]))
+  let t = Tree.Node(Tree.Node(Tree.Leaf, 1, Tree.Leaf), 2, Tree.Leaf)
+  print(str(t))
+  let o: option[int] = none
+  print(str(some(4)) + " " + str(o) + " " + str([some("x"), none]) + " " + str(some(some(1))))
+  print(str(half(4)) + " " + str(half(3)) + " " + str(done()) + " " + str([half(8), half(9)]))
+  let j: Maybe[text] = Maybe.Just("v")
+  let n: Maybe[int] = Maybe.Nothing
+  print(str(j) + " " + str(n) + " " + str(Box { item: [1, 2], n: 2 }) + " " + str(Box { item: Box { item: "in", n: 1 }, n: 0 }))
+  print(str((P { x: 1, y: 2 }, P { x: 3, y: 4 }, [t, Tree.Leaf])))
+  print(str(big(10) * big(1000000000000) * big(1000000000000)) + " " + str([big(7)]))
+  var by: map[Color, list[option[P]]] = {}
+  by[Color.Red] = [some(P { x: 1, y: 1 }), none]
+  print(str(by))
+  print(str([[1, 2], [], [3]]) + " " + str({1: {2: "x"}}))
+}

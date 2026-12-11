@@ -169,6 +169,7 @@ pub const RT: &[(&str, usize)] = &[
     ("int_to_float", 1),
     ("float_to_int", 1),
     ("float_to_text", 1),
+    ("any_to_text", 2),
     ("print_float", 1),
     ("parse_float", 1),
     ("sqrt", 1),
@@ -2295,6 +2296,84 @@ impl<'a> Ck<'a> {
 
     /// What, in a value of this type, has no equality: a function, or a
     /// Rust value.
+    /// The description of a type that `tr_any_to_text` walks (see rt.c).
+    fn describe(&self, t: &Ty, seen: &mut Vec<String>, out: &mut String) -> Result<(), &'static str> {
+        match t {
+            Ty::Int => out.push('i'),
+            Ty::Bool => out.push('b'),
+            Ty::Float => out.push('f'),
+            Ty::Big => out.push('g'),
+            Ty::Text => out.push('t'),
+            Ty::Unit => out.push('u'),
+            Ty::List(t) => {
+                out.push('L');
+                self.describe(t, seen, out)?;
+            }
+            Ty::Opt(t) => {
+                out.push('O');
+                self.describe(t, seen, out)?;
+            }
+            Ty::Result(t) => {
+                out.push('R');
+                self.describe(t, seen, out)?;
+            }
+            Ty::Map(k, v) => {
+                out.push('M');
+                self.describe(k, seen, out)?;
+                self.describe(v, seen, out)?;
+            }
+            Ty::Tuple(ts) => {
+                out.push('(');
+                for t in ts {
+                    self.describe(t, seen, out)?;
+                }
+                out.push(')');
+            }
+            Ty::Struct(n) | Ty::Of(n, _) => {
+                let args: &[Ty] = if let Ty::Of(_, a) = t { a } else { &[] };
+                if self.env.opaque.contains(n) {
+                    return Err("a Rust value");
+                }
+                let full = t.to_string();
+                if seen.contains(&full) {
+                    out.push('@');
+                    out.push_str(&full);
+                    out.push(';');
+                    return Ok(());
+                }
+                seen.push(full.clone());
+                let leaf = crate::syntax::leaf(n);
+                if let Some((_, variants)) = self.env.enums.get(n) {
+                    let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
+                    out.push_str(&format!("E{full};{leaf}{{"));
+                    for v in variants.clone() {
+                        out.push_str(&v.0);
+                        out.push('(');
+                        for f in &v.1 {
+                            self.describe(&subst(&f.1, &chosen), seen, out)?;
+                        }
+                        out.push(')');
+                    }
+                    out.push('}');
+                } else if let Some((_, fields)) = self.env.structs.get(n) {
+                    out.push_str(&format!("S{full};{leaf}{{"));
+                    for f in fields_for(fields, args).iter() {
+                        out.push_str(&f.0);
+                        out.push(':');
+                        self.describe(&f.1, seen, out)?;
+                    }
+                    out.push('}');
+                } else {
+                    return Err("a value that cannot be written");
+                }
+            }
+            Ty::Fn(..) | Ty::Mut(_) => return Err("a function"),
+            Ty::Var(..) => return Err("a value of a type parameter, which is not known here"),
+            Ty::Error => return Err("a value that cannot be written"),
+        }
+        Ok(())
+    }
+
     /// Why a value of this type cannot be a map key, if it cannot: it holds
     /// something with no order-free hash (a map, a big) or that cannot be
     /// compared.
@@ -3890,6 +3969,21 @@ impl<'a> Ck<'a> {
             };
             self.expr(&mut args[i], elem.as_ref())?;
         }
+        // `str` of a list, map, tuple, struct, enum, option or result: the
+        // runtime writes it from a description of its type, given as a
+        // second argument (and worked out again whenever this is checked).
+        if matches!(name.as_str(), "str" | "any_to_text") && !args.is_empty() && matches!(args[0].ty, Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(_) | Ty::Struct(_) | Ty::Of(..)) && (args.len() == 1 || name == "any_to_text") {
+            let mut desc = String::new();
+            let ty = args[0].ty.clone();
+            if let Err(why) = self.describe(&ty, &mut Vec::new(), &mut desc) {
+                return e(line, format!("`str` cannot write a {ty}: it holds {why}"));
+            }
+            args.truncate(1);
+            args.push(Expr { kind: EK::Str(desc, std::cell::Cell::new(0)), ty: Ty::Text, line });
+            *name = "@any_to_text".into();
+            *callee = Callee::Rt(rt_id("any_to_text"));
+            return Ok(Ty::Text);
+        }
         let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
         use Ty::*;
         // (A stored call names the built-in by the types it was given. Where
@@ -4064,6 +4158,7 @@ impl<'a> Ck<'a> {
                 let hint = match (name, tys.as_slice()) {
                     ("int" | "to_int", [Text]) => ". For the int written in a text, use `parse_int(t)`, or `try_int(t)` for a result",
                     ("float", [Text]) => ". For the float written in a text, use `parse_float(t)`, or `try_float(t)` for a result",
+                    ("print", [List(_) | Map(..) | Tuple(_) | Opt(_) | Result(_) | Struct(_) | Of(..)]) => ". To print a whole value as a program writes it: `print(str(x))`",
                     _ => "",
                 };
                 return e(line, format!("`{name}` does not accept ({}); it is {}{hint}", got.join(", "), usage(name)));
@@ -4082,7 +4177,7 @@ impl<'a> Ck<'a> {
 fn usage(name: &str) -> &'static str {
     match name {
         "print" => "print(int | bool | text | float | big)",
-        "str" => "str(int | bool | float | big)",
+        "str" => "str(int | bool | float | big), or a list, map, tuple, struct, enum, option or result, written as a program writes it",
         "float" => "float(int) -> float",
         "int" => "int(float) -> int, dropping the fraction",
         "big" => "big(int) -> big",

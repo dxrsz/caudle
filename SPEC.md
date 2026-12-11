@@ -1094,7 +1094,7 @@ Text (positions count bytes, from 0):
 | Call | Result |
 |---|---|
 | `len(t)` | Number of bytes. |
-| `str(x)` | Text form of an int, bool, float or big. |
+| `str(x)` | Text form of an int, bool, float or big. Also of any list, map, tuple, struct, enum, option or result, written as a program writes it, with texts inside in quotes: `str([1, 2])` is `[1, 2]`, `str(p)` is `P { x: 1, y: 2 }`, `str(m)` is `{"a": 1}`, `str(some(3))` is `some(3)`. For looking at a value while finding a fault: `print(str(state))`. Not of a value that holds a function. |
 | `substr(t, from, to)` | Bytes `from` up to but not including `to`. Fault unless `0 <= from <= to <= len(t)`. |
 | `ord(t, i)` | The byte at position `i` as an int. Fault if out of range. |
 | `chr(n)` | A one-byte text, `n` from 0 to 255. |

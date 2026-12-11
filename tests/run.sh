@@ -215,6 +215,9 @@ CAUDLE_RC_CHECK=1 check fields2 /dev/null "$W/want" "two different fields of one
 load keys
 { cat tests/keys.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check keys /dev/null "$W/want" "maps keyed by tuples, enums, structs, options and lists"
+load strany
+{ cat tests/strany.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check strany /dev/null "$W/want" "str of lists, maps, tuples, structs, enums, options and results"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -1060,4 +1063,16 @@ reg $? "a key that holds a map is refused"
 printf 'enum Color { Red, Green }\nfn main() {\n  let c = Red\n  print(1)\n}\n' > "$W/kf.cdl"
 rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q 'written with its enum, `Color.Red`'
 reg $? "a bare variant with no fields names the form with its enum"
+r4 'struct P { x: int, y: int }\nfn show_all(ps: list[P]) -> text {\n  return str(ps)\n}\nfn main() {\n  print(show_all([P { x: 1, y: 2 }]))\n}\n' > /dev/null
+both "[P { x: 1, y: 2 }] "
+reg $? "str of a list of structs"
+"$T" --db "$W/r4.db" add-field P 'z: int' --default 7 > "$W/o" 2>&1
+[ "$("$T" --db "$W/r4.db" run 2>&1)" = "[P { x: 1, y: 2, z: 7 }]" ] && [ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1)" = "[P { x: 1, y: 2, z: 7 }]" ] && "$T" --db "$W/r4.db" show show_all | grep -q "return str(ps)"
+reg $? "str of a struct follows a field added later, and show prints it as written"
+printf 'fn main() {\n  print([1, 2])\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q 'print(str(x))'
+reg $? "print of a list names print(str(x))"
+printf 'fn main() {\n  let f = |x: int| x + 1\n  print(str([f]))\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q 'it holds a function'
+reg $? "str of a value holding a function is refused"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
