@@ -240,6 +240,15 @@ static void tr_copy_report(void) {
           tr_copies, tr_copied, (double)tr_copied * 8 / 1e6);
 }
 
+/* Said unasked when the copying is most of what a program did: it does
+ * not show in the source, and nothing else would say. */
+static void tr_copy_note(void) {
+  if (tr_copied < (size_t)50000000) return;
+  fflush(stdout);
+  fprintf(stderr, "[copies] note: %.0f MB was copied (%zu copies) because values about to be changed were held somewhere else too; `caudle run --lines` names the lines that did it (CAUDLE_COPY_STATS=0 turns this note off)\n",
+          (double)tr_copied * 8 / 1e6, tr_copies);
+}
+
 static void tr_mem_init(void) {
   tr_mem_ready = 1;
 #ifndef __wasm__
@@ -250,7 +259,9 @@ static void tr_mem_init(void) {
 #endif
   }
   if (getenv("CAUDLE_RC_STATS")) atexit(tr_mem_report);
-  if (getenv("CAUDLE_COPY_STATS")) atexit(tr_copy_report);
+  const char *copies = getenv("CAUDLE_COPY_STATS");
+  if (copies && strcmp(copies, "0") != 0) atexit(tr_copy_report);
+  else if (!copies) atexit(tr_copy_note);
 #endif
 }
 
