@@ -2594,6 +2594,16 @@ impl<'a> Ck<'a> {
     fn stmt(&mut self, s: &mut Stmt) -> R<()> {
         let line = s.line;
         self.at.set(line);
+        // `sort_by(xs, |a, b| ...)` with the function written in place is
+        // `xs = sorted_by(xs, |a, b| ...)`, which is what it becomes.
+        if let SK::Expr(Expr { kind: EK::Call(name, args, _), .. }) = &s.kind {
+            if name == "sort_by" && args.len() == 2 && matches!(args[1].kind, EK::Lambda(_)) && matches!(args[0].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) && self.env.fns.contains_key("std::sorted_by") && !self.env.fns.contains_key("sort_by") {
+                let SK::Expr(call) = std::mem::replace(&mut s.kind, SK::Break) else { unreachable!() };
+                let Expr { kind: EK::Call(_, args, _), ty, line: at } = call else { unreachable!() };
+                let target = args[0].clone();
+                s.kind = SK::Assign(target, Expr { kind: EK::Call("std::sorted_by".into(), args, Callee::Unresolved), ty, line: at });
+            }
+        }
         match &mut s.kind {
             SK::Let { name, mutable, ty, init, slot } => {
                 if let Some(t) = ty {

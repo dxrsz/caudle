@@ -1,0 +1,24 @@
+struct Row { name: text, n: int }
+struct Box { rows: list[Row], ids: list[int] }
+fn by_name(a: Row, b: Row) -> bool { return a.name < b.name }
+fn order(mut rows: list[Row]) {
+  sort_by(rows, |a, b| a.n > b.n)
+}
+fn main() {
+  var rows = [Row { name: "c", n: 2 }, Row { name: "a", n: 9 }, Row { name: "b", n: 5 }]
+  let held = rows
+  sort_by(rows, |a, b| a.n < b.n)
+  print(str(map(rows, |r| r.name)) + " " + str(map(held, |r| r.name)))
+  sort_by(rows, by_name)
+  print(str(map(rows, |r| r.name)))
+  order(rows)
+  print(str(map(rows, |r| r.n)))
+  var b = Box { rows: held, ids: [3, 1, 2] }
+  let k = 2
+  sort_by(b.ids, |x, y| (x + k) % 3 < (y + k) % 3)
+  sort_by(b.rows, |x, y| x.name > y.name)
+  var grid = [[3, 1, 2], [9, 8]]
+  sort_by(grid[0], |x, y| x > y)
+  sort_by(grid[1], |x, y| x < y)
+  print(str(b.ids) + " " + str(map(b.rows, |r| r.name)) + " " + str(grid))
+}

@@ -227,6 +227,9 @@ CAUDLE_RC_CHECK=1 check tageq /dev/null "$W/want" "== against a variant that hol
 load fnname
 { cat tests/fnname.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check fnname /dev/null "$W/want" "built-ins and functions with type parameters named where a function is wanted"
+load sortin
+{ cat tests/sortin.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check sortin /dev/null "$W/want" "sort_by with the function written in place, on variables, fields, items and mut parameters"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
