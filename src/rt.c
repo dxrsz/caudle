@@ -1863,7 +1863,7 @@ API int64_t tr_map_get_or(int64_t mw, int64_t k, int64_t d) {
 static NOINLINE void tr_map_none(int64_t mw, int64_t k) {
   char buf[160];
   if (((tr_map *)mw)->text == 2) {
-    snprintf(buf, sizeof buf, "map has no such key");
+    snprintf(buf, sizeof buf, "map has no such key (to see it, print the key with `str(k)` before the lookup, or ask `has(m, k)` first)");
   } else if (((tr_map *)mw)->text) {
     tr_text *t = (tr_text *)k;
     snprintf(buf, sizeof buf, "map has no key \"%.*s\"", (int)(t->len > 100 ? 100 : t->len), t->d);

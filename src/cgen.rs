@@ -1797,7 +1797,7 @@ impl<'a> Gen<'a> {
                         match (k, known) {
                             (Some(k), Some(n)) => format!("tr_wide_{n}({}, {k})", codes.join(", ")),
                             // (A map holds each of its values as a block.)
-                            (Some(k), None) if name == "map_values" => format!("tr_widen(tr_{name}({}), {k})", codes.join(", ")),
+                            (Some(k), None) if name == "map_values" || name == "map_keys" => format!("tr_widen(tr_{name}({}), {k})", codes.join(", ")),
                             _ => format!("tr_{name}({})", codes.join(", ")),
                         }
                     }

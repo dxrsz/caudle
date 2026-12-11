@@ -1912,14 +1912,16 @@ impl<'a> Ck<'a> {
                     let whole = matches!(**k, Ty::Tuple(_) | Ty::Struct(_) | Ty::Of(..) | Ty::Opt(_) | Ty::List(_));
                     let why = match &**k {
                         Ty::Float => Some("a float (for a key that is one float, use its bits: `float_bits(x)`)"),
-                        Ty::Var(..) => Some("a type parameter (a function cannot be written for maps of any key type)"),
+                        Ty::Var(..) => Some("a type parameter (the key type of a map is written out: nothing can be written for maps of any key type)"),
+                        Ty::Result(_) => Some("a result (a key can be an option)"),
                         _ if !whole || !plain(k) => self.key_fault(k, &mut Vec::new()).or(Some("something that cannot be a key")),
                         _ => self.key_fault(k, &mut Vec::new()),
                     };
                     if let Some(why) = why {
-                        return e(line, format!("a map key is an int, a text, a bool, or a tuple, struct, enum, option or list of such things; {k} is or holds {why}"));
+                        return e(line, format!("a map key is an int, a text or a bool, or a tuple, struct, enum, option or list whose parts are those or floats; {k} is or holds {why}"));
                     }
                 }
+                self.ty(k, line)?;
                 self.ty(v, line)
             }
             Ty::Opt(t) if **t == Ty::Unit => e(line, "an option holds a value; for yes or no, use bool".into()),
@@ -3460,7 +3462,10 @@ impl<'a> Ck<'a> {
                         self.want(&mut given[i].1, &ft, &format!("field `{fname}`"))?;
                         continue;
                     }
-                    if vague(&given[i].1) == 2 {
+                    // (A variant with no fields of an enum that takes no
+                    // types says its type after all.)
+                    let plain = matches!(&given[i].1.kind, EK::Variant(en, _, xs, _) if xs.is_empty() && self.env.enums.get(en).is_some_and(|(_, vs)| enum_count(vs) == 0));
+                    if vague(&given[i].1) == 2 && !plain {
                         let short = crate::syntax::leaf(name);
                         let t = open_var(&fields[pos].1, &chosen).unwrap_or_default();
                         return e(given[i].1.line, format!("nothing here says what `{t}` is for this `{short}`: field `{fname}` is the one that would, and its value does not. Say the type where the value goes, like `let x: {short}[{}] = {short} {{ ... }}`", vec!["int"; count].join(", ")));

@@ -1075,4 +1075,14 @@ reg $? "print of a list names print(str(x))"
 printf 'fn main() {\n  let f = |x: int| x + 1\n  print(str([f]))\n}\n' > "$W/kf.cdl"
 rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q 'it holds a function'
 reg $? "str of a value holding a function is refused"
+r4 'struct S { a: int, b: float }\nenum E { X(v: int, w: int), Y }\nfn main() {\n  var m: map[S, int] = {}\n  for i in 0..40 { m[S { a: i, b: 0.5 }] = i }\n  var n: map[E, int] = {E.X(1, 2): 3, E.Y: 4, E.X(5, 6): 7}\n  var t = 0\n  for k in keys(m) { t += k.a + m[k] }\n  var u = 0\n  for k in keys(n) { u += n[k] }\n  print(str(t) + " " + str(u) + " " + str(keys(m)[3]) + " " + str(keys(n)))\n}\n' > /dev/null
+both "1560 14 S { a: 3, b: 0.5 } [E.X(1, 2), E.Y, E.X(5, 6)] "
+reg $? "keys of a map keyed by structs of numbers alone"
+r4 'enum Tag { Plain, Num(n: int) }\nstruct Key { t: Tag, name: text }\nfn count(m: map[Key, int]) -> int { return len(m) }\nfn main() {\n  let m: map[Key, int] = {}\n  print(count(m))\n}\n' > /dev/null
+r4x 'enum Tag { Plain, Num(n: big) }\n' > "$W/o" 2>&1
+grep -q "error in fn .count." "$W/o" && grep -q "nothing was changed" "$W/o" && "$T" --db "$W/r4.db" check 2>&1 | grep -q "^ok"
+reg $? "a type inside a map key changed into what cannot be a key is refused, naming the users of the map"
+r4 'enum E1 { N, I(v: int) }\nstruct Box[T] { v: T }\nfn main() {\n  let b = Box { v: E1.N }\n  print(b == Box { v: E1.I(1) })\n}\n' > /dev/null
+both "false "
+reg $? "a variant with no fields of a plain enum says the type of a struct's field"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

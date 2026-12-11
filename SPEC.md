@@ -346,7 +346,7 @@ fn main() {
 | `bool` | `true`, `false`. |
 | `text` | A sequence of bytes. Cannot be changed in place. |
 | `list[T]` | Growable, zero-based. |
-| `map[K, V]` | K is `int`, `text` or `bool`, or a tuple, struct, enum, option or list made of such things (floats inside are allowed and compared bit for bit): `map[(int, int), Cell]`, `map[Color, int]`, `grid[(x, y)] = c`. Two keys are the same key when `==` says so. Not a key: a float on its own (use `float_bits(x)`), a big, a map, a function, a type parameter. Remembers the order keys were first added. |
+| `map[K, V]` | K is `int`, `text` or `bool`, or a tuple, struct, enum, option or list made of such things (floats inside are allowed and compared bit for bit): `map[(int, int), Cell]`, `map[Color, int]`, `grid[(x, y)] = c`. Two keys are the same key when `==` says so. Not a key: a float on its own (use `float_bits(x)`), a big, a map, a result, a function, a type parameter (so nothing is written for maps of any key type; the library's `entries`, `lookup` and the like take `int` or `text` keys). Floats inside a key are compared bit for bit: `0.0` and `-0.0` are different keys, and so can two nans be. `keys(m)` gives the keys as values. Remembers the order keys were first added. |
 | `(A, B)` | A tuple of two or more values, possibly of different types. |
 | `result[T]` | Either a `T` or an error message (see "Results"). |
 | `option[T]` | Either a `T` or nothing (see "Options"). |

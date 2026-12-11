@@ -2166,3 +2166,29 @@ checker gives the runtime a description of the type, worked out again
 whenever the definition is checked, so a field added later shows up. One
 program over every kind of value agrees in all seven ways of running.
 `print` of such a value is refused with `print(str(x))` named.
+
+## Round thirty-one: a hunt on map keys of any plain value
+
+About 100 hand-written programs, 70 accept-or-refuse snippets and 1,439
+generated programs against a Python dict, in eight ways of running.
+Three faults, all fixed with tests:
+
+- In built programs `keys(m)` gave garbage where the key was a struct of
+  numbers alone (or an enum variant with two or more number fields):
+  such items lie flat in a list, and the keys came as blocks. Lookups by
+  those keys then failed. The interpreter was right. This was a wrong
+  answer shipped for one commit.
+- A map's key type was not recorded as something the definition uses, so
+  changing a type inside a key into one that cannot be a key was
+  accepted and left a database that `check` then called inconsistent.
+  It is now refused, naming the users of the map.
+- `Box { v: E1.N }` was refused ("nothing here says what `T` is") though
+  `E1` takes no types.
+
+Held: equality of keys however they were made, between the interpreter
+and built programs (which keep some small values in one word); order of
+keys; held copies; 200,000 keys added and removed; nothing left unfreed.
+
+Not acted on: `m[some(1)] += 1` refused as containing a call; the fault
+for a missing composite key does not show the key; `rm-field`'s note
+does not mention that map keys may merge.
