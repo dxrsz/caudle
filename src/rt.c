@@ -2225,6 +2225,9 @@ API int64_t tr_float_min(int64_t a, int64_t b) { return tr_f(a) != tr_f(a) ? a :
 API int64_t tr_float_max(int64_t a, int64_t b) { return tr_f(a) != tr_f(a) ? a : tr_f(b) != tr_f(b) ? b : tr_f(a) > tr_f(b) ? a : b; }
 API int64_t tr_int_to_float(int64_t n) { return tr_w((double)n); }
 API int64_t tr_sqrt(int64_t a) { return tr_w(sqrt(tr_f(a))); }
+/* (A float is kept as its 64 bits: these only change what the word is taken for.) */
+API int64_t tr_float_bits(int64_t a) { return a; }
+API int64_t tr_bits_float(int64_t a) { return a; }
 static void tr_need_items(const tr_list *l, const char *what) {
   if (l->len == 0) tr_die(what);
 }

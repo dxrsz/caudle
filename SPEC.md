@@ -476,6 +476,7 @@ let small = to_int(total % 1000)
 |---|---|
 | `float(n)`, `int(x)`, `round(x)` | int to float; float to int dropping the fraction; float to the nearest int (halves away from zero). `int` and `round` fault if the value does not fit. |
 | `sqrt(x)`, `floor(x)`, `pow(x, y)`, `abs(x)`, `min(x, y)`, `max(x, y)` | On floats. `min` and `max` give `nan` if either is `nan`. Arithmetic is done as written: no multiply and add are fused, so results are the same on every machine and way of running. |
+| `float_bits(x)`, `bits_float(n)` | A float's 64 bits as an int, and back: for hashing a float, writing it in a binary format, or keeping floats where ints go. |
 | `parse_float(t)` | The float written in `t`. Fault if it is not a number. |
 | `big(n)`, `to_int(b)` | int to big; big to int (fault if it does not fit). |
 | `parse_big(t)` | The integer written in `t`: an optional sign, then digits. Fault otherwise. |
