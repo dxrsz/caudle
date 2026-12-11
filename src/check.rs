@@ -278,6 +278,16 @@ pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
 pub const HIDDEN: usize = 25;
 pub const RT_MAP_NEW: usize = 7;
+
+/// How the runtime treats a map's keys: 0 for words compared as they are
+/// (int, bool), 1 for text, 2 for whole values compared part by part.
+pub fn key_kind(k: &Ty) -> i64 {
+    match k {
+        Ty::Int | Ty::Bool => 0,
+        Ty::Text => 1,
+        _ => 2,
+    }
+}
 pub const RT_DIV: usize = 0;
 pub const RT_MOD: usize = 1;
 pub const RT_ALLOC: usize = 2;
@@ -1889,8 +1899,25 @@ impl<'a> Ck<'a> {
         match t {
             Ty::List(t) => self.ty(t, line),
             Ty::Map(k, v) => {
-                if !matches!(**k, Ty::Int | Ty::Text) {
-                    return e(line, format!("map keys must be int or text, not {k}"));
+                if !matches!(**k, Ty::Int | Ty::Text | Ty::Bool) {
+                    fn plain(t: &Ty) -> bool {
+                        match t {
+                            Ty::Map(..) | Ty::Big | Ty::Fn(..) | Ty::Mut(_) | Ty::Var(..) | Ty::Unit | Ty::Error => false,
+                            Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => plain(t),
+                            Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().all(plain),
+                            _ => true,
+                        }
+                    }
+                    let whole = matches!(**k, Ty::Tuple(_) | Ty::Struct(_) | Ty::Of(..) | Ty::Opt(_) | Ty::List(_));
+                    let why = match &**k {
+                        Ty::Float => Some("a float (for a key that is one float, use its bits: `float_bits(x)`)"),
+                        Ty::Var(..) => Some("a type parameter (a function cannot be written for maps of any key type)"),
+                        _ if !whole || !plain(k) => self.key_fault(k, &mut Vec::new()).or(Some("something that cannot be a key")),
+                        _ => self.key_fault(k, &mut Vec::new()),
+                    };
+                    if let Some(why) = why {
+                        return e(line, format!("a map key is an int, a text, a bool, or a tuple, struct, enum, option or list of such things; {k} is or holds {why}"));
+                    }
                 }
                 self.ty(v, line)
             }
@@ -2268,6 +2295,52 @@ impl<'a> Ck<'a> {
 
     /// What, in a value of this type, has no equality: a function, or a
     /// Rust value.
+    /// Why a value of this type cannot be a map key, if it cannot: it holds
+    /// something with no order-free hash (a map, a big) or that cannot be
+    /// compared.
+    fn key_fault(&self, t: &Ty, seen: &mut Vec<String>) -> Option<&'static str> {
+        match t {
+            Ty::Map(..) => Some("a map"),
+            Ty::Big => Some("a big"),
+            Ty::Fn(..) | Ty::Mut(_) => Some("a function"),
+            Ty::Var(..) => Some("a type parameter"),
+            Ty::List(t) | Ty::Result(t) | Ty::Opt(t) => self.key_fault(t, seen),
+            Ty::Tuple(ts) => ts.iter().find_map(|t| self.key_fault(t, seen)),
+            Ty::Of(n, args) => {
+                if n == "std::sorted::Map" || n == "std::sorted_text::Map" {
+                    return Some("a sorted map");
+                }
+                if seen.contains(n) {
+                    return None;
+                }
+                seen.push(n.clone());
+                if let Some((_, variants)) = self.env.enums.get(n) {
+                    let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
+                    return variants.iter().flat_map(|v| &v.1).find_map(|f| self.key_fault(&subst(&f.1, &chosen), seen));
+                }
+                let (_, fields) = self.env.structs.get(n)?;
+                fields_for(fields, args).iter().find_map(|f| self.key_fault(&f.1, seen))
+            }
+            Ty::Struct(n) => {
+                if seen.contains(n) {
+                    return None;
+                }
+                seen.push(n.clone());
+                if self.env.opaque.contains(n) {
+                    return Some("a Rust value");
+                }
+                if let Some((_, variants)) = self.env.enums.get(n) {
+                    return variants.iter().flat_map(|v| &v.1).find_map(|f| self.key_fault(&f.1, seen));
+                }
+                if let Some((_, fields)) = self.env.structs.get(n) {
+                    return fields.iter().find_map(|f| self.key_fault(&f.1, seen));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     fn incomparable(&self, t: &Ty, seen: &mut Vec<String>) -> Option<&'static str> {
         match t {
             // (A float inside something else is compared exactly, bit for
@@ -3185,7 +3258,16 @@ impl<'a> Ck<'a> {
                     None if RT[..RT.len() - HIDDEN].iter().any(|r| r.0 == name.as_str()) || SUGAR.contains(&name.as_str()) => {
                         return e(line, format!("`{name}` is built in, and a built-in can be called but is not a value to pass: wrap it where it is used, `|x| {name}(x)`"))
                     }
-                    None => return e(line, format!("unknown variable `{name}`")),
+                    None => {
+                        // (A variant with no fields is written with its enum.)
+                        let mut of: Vec<&String> = self.env.enums.iter().filter(|(_, (_, vs))| vs.iter().any(|v| v.0 == *name && v.1.is_empty())).map(|(n, _)| n).collect();
+                        of.sort();
+                        let hint = match of.first() {
+                            Some(en) => format!(": a variant with no fields is written with its enum, `{}.{name}`", en.rsplit("::").next().unwrap_or(en)),
+                            None => String::new(),
+                        };
+                        return e(line, format!("unknown variable `{name}`{hint}"));
+                    }
                 },
             },
             EK::Context(name, id, default) => match self.env.contexts.get(name.as_str()) {

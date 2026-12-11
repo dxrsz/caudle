@@ -1522,8 +1522,57 @@ API int64_t tr_map_new(int64_t text) {
   return (int64_t)m;
 }
 
+static int tr_same(int64_t a, int64_t b);
+
+/* A hash of a whole value, for a key that is a tuple, a struct, an enum, an
+ * option or a list: two values that `tr_same` calls equal hash alike. (A
+ * value kept in its word hashes as the two-word block it stands for.) */
+#define TR_MIX(h, x) (((h) ^ (uint64_t)(x)) * 0x9e3779b97f4a7c15ull)
+static uint64_t tr_hash_any(int64_t w, uint64_t h) {
+  if (w == 0) return TR_MIX(h, 0x51);
+  if (TR_SMALL(w)) {
+    h = TR_MIX(h, TR_SMALL_TAG(w));
+    h ^= h >> 29;
+    return TR_MIX(h, TR_SMALL_VAL(w));
+  }
+  tr_head *hd = TR_H(w);
+  switch (hd->kind) {
+    case TR_RAW: {
+      const tr_text *t = (const tr_text *)w;
+      for (int64_t i = 0; i < t->len; i++) h = (h ^ (unsigned char)t->d[i]) * 0x100000001b3ull;
+      return TR_MIX(h, t->len);
+    }
+    case TR_REC: {
+      const int64_t *x = (const int64_t *)w;
+      for (int i = 0; i < (int)hd->words; i++) {
+        if (i < 64 && ((hd->mask >> i) & 1)) h = tr_hash_any(x[i], h);
+        else h = TR_MIX(h, x[i]);
+        h ^= h >> 29;
+      }
+      return h;
+    }
+    case TR_LIST: {
+      const tr_list *l = (const tr_list *)w;
+      int64_t n = hd->words ? l->len * hd->words : l->len;
+      h = TR_MIX(h, l->len);
+      for (int64_t i = 0; i < n; i++) {
+        if (!hd->words && hd->refs) h = tr_hash_any(l->d[i], h);
+        else h = TR_MIX(h, l->d[i]);
+        h ^= h >> 29;
+      }
+      return h;
+    }
+    default:
+      return h;
+  }
+}
+
 #define TR_MAP_TAG 0xffffffff00000000ull
 static uint64_t tr_hash(const tr_map *m, int64_t k) {
+  if (m->text == 2) {
+    uint64_t x = tr_hash_any(k, 0x243f6a8885a308d3ull);
+    return x ^ (x >> 32);
+  }
   if (!m->text) {
     /* One multiplication, with the high half folded into the low: the
      * table takes its slot from the low bits and its tag from the high. */
@@ -1541,7 +1590,7 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
   if (!m->idx) {
     for (int64_t i = 0; i < m->used; i++) {
       const tr_ent *e = &m->e[i];
-      if (e->live && e->hash == h && (m->text ? tr_text_eq(e->key, k) : e->key == k)) return i;
+      if (e->live && e->hash == h && (!m->text ? e->key == k : m->text == 1 ? tr_text_eq(e->key, k) : (int64_t)tr_same(e->key, k))) return i;
     }
     return -1;
   }
@@ -1554,7 +1603,7 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
     if ((at & TR_MAP_TAG) != tag) continue;
     int64_t pos = (int64_t)(uint32_t)at - 1;
     const tr_ent *e = &m->e[pos];
-    if (e->live && e->hash == h && (m->text ? tr_text_eq(e->key, k) : e->key == k)) return pos;
+    if (e->live && e->hash == h && (!m->text ? e->key == k : m->text == 1 ? tr_text_eq(e->key, k) : (int64_t)tr_same(e->key, k))) return pos;
   }
 }
 
@@ -1813,7 +1862,9 @@ API int64_t tr_map_get_or(int64_t mw, int64_t k, int64_t d) {
 
 static NOINLINE void tr_map_none(int64_t mw, int64_t k) {
   char buf[160];
-  if (((tr_map *)mw)->text) {
+  if (((tr_map *)mw)->text == 2) {
+    snprintf(buf, sizeof buf, "map has no such key");
+  } else if (((tr_map *)mw)->text) {
     tr_text *t = (tr_text *)k;
     snprintf(buf, sizeof buf, "map has no key \"%.*s\"", (int)(t->len > 100 ? 100 : t->len), t->d);
   } else {

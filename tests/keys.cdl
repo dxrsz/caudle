@@ -1,0 +1,66 @@
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(r: int), Rect(w: int, h: int), Named(n: text) }
+struct P { x: int, y: int }
+struct Rec { name: text, tags: list[text], at: P }
+
+fn main() {
+  var grid: map[(int, int), int] = {}
+  for i in 0..300 {
+    for j in 0..300 { grid[(i, j)] = i * 1000 + j }
+  }
+  var s = 0
+  for i in 0..300 { s += grid[(i, 299 - i)] }
+  print(str(len(grid)) + " " + str(s) + " " + str(has(grid, (5, 5))) + str(has(grid, (300, 0))) + " " + str(get(grid, (-1, -1), 7)))
+  remove(grid, (0, 0))
+  grid[(1, 1)] += 5
+  let held = grid
+  grid[(0, 0)] = -3
+  print(str(len(grid)) + " " + str(len(held)) + " " + str(grid[(1, 1)]) + " " + str(keys(grid)[0].1) + " " + str(has(held, (0, 0))))
+
+  var by: map[Color, int] = {}
+  let cs = [Color.Red, Color.Blue, Color.Blue, Color.Green, Color.Blue, Color.Red]
+  for c in cs { by[c] = get(by, c, 0) + 1 }
+  print(str(by[Color.Red]) + str(by[Color.Green]) + str(by[Color.Blue]) + " " + str(len(by)))
+
+  var sh: map[Shape, text] = {Shape.Dot: "dot", Shape.Circle(3): "c3", Shape.Rect(2, 5): "r", Shape.Named("a"): "na"}
+  sh[Shape.Circle(4)] = "c4"
+  sh[Shape.Circle(3)] = sh[Shape.Circle(3)] + "!"
+  sh[Shape.Named("a" + "")] = "again"
+  print(sh[Shape.Dot] + " " + sh[Shape.Circle(3)] + " " + sh[Shape.Circle(4)] + " " + sh[Shape.Rect(2, 5)] + " " + sh[Shape.Named("a")] + " " + str(len(sh)) + " " + str(has(sh, Shape.Rect(5, 2))))
+
+  var ps: map[P, text] = {}
+  for i in 0..50 { ps[P { x: i % 7, y: i % 3 }] = "p" + str(i) }
+  print(str(len(ps)) + " " + ps[P { x: 0, y: 0 }])
+
+  var rs: map[Rec, int] = {}
+  for i in 0..40 {
+    let r = Rec { name: "n" + str(i % 4), tags: ["t" + str(i % 2), "u"], at: P { x: i % 2, y: 0 } }
+    rs[r] = get(rs, r, 0) + i
+  }
+  print(str(len(rs)) + " " + str(rs[Rec { name: "n1", tags: ["t1", "u"], at: P { x: 1, y: 0 } }]))
+
+  var os: map[option[int], int] = {}
+  os[none] = 1
+  os[some(0)] = 2
+  os[some(5)] = 3
+  os[none] += 10
+  print(str(os[none]) + " " + str(os[some(0)]) + " " + str(os[some(5)]) + " " + str(len(os)))
+
+  var ls: map[list[int], int] = {}
+  ls[[]] = 1
+  ls[[1, 2]] = 2
+  ls[[2, 1]] = 3
+  ls[[1, 2]] += 40
+  print(str(ls[[]]) + " " + str(ls[[1, 2]]) + " " + str(ls[[2, 1]]) + " " + str(len(ls)))
+
+  var tt: map[(text, int), list[int]] = {}
+  for i in 0..100 {
+    let k = ("k" + str(i % 5), i % 3)
+    if !has(tt, k) { tt[k] = [] }
+    push(tt[k], i)
+  }
+  print(str(len(tt)) + " " + str(len(tt[("k0", 0)])) + " " + str(sum(tt[("k4", 2)])))
+  var bm: map[bool, int] = {true: 1}
+  bm[false] = 2
+  print(str(bm[true] + bm[false]))
+}

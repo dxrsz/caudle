@@ -2144,3 +2144,14 @@ ending a value arm; spec gaps both reports listed.
 Not acted on: a warning at `put` for a snapshot held while changed;
 scratch buffers without passing `mut` parameters down; a sorted map's
 fields are open to user code (the language has no private fields).
+
+## Map keys of any plain value
+
+Asked for by the developers of rounds 24, 29 and others, who built text
+keys by hand: a map key may now be a tuple, struct, enum, option or list
+(and a bool), compared as `==` compares. Not a float on its own, a big,
+a map, a function or a type parameter. One program over each kind of key
+agrees in all seven ways of running with nothing left unfreed. A million
+`(int, int)` keys set and three million read: 0.23 s; the same with keys
+built as text 0.34 s, with int keys 0.14 s, Rust's `HashMap<(i64, i64),
+i64>` 0.17 s. Not yet attacked by a hunt.

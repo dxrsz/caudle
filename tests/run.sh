@@ -212,6 +212,9 @@ CAUDLE_RC_CHECK=1 check layers /dev/null "$W/want" "long maps held by a list of 
 load fields2
 { cat tests/fields2.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check fields2 /dev/null "$W/want" "two different fields of one variable as two mut arguments, with copies of the whole held meanwhile"
+load keys
+{ cat tests/keys.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check keys /dev/null "$W/want" "maps keyed by tuples, enums, structs, options and lists"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -1048,4 +1051,13 @@ reg $? "replace pairs that undo each other say so and change nothing"
 "$T" --db "$W/r4.db" replace 'zzz1' 'a' 'zzz2' 'b' > "$W/o" 2>&1
 grep -q "pair 1 of 2; no pair matched anything" "$W/o"
 reg $? "replace with no pair matching says so"
+printf 'fn main() {\n  var m: map[float, int] = {}\n  print(len(m))\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q "float_bits(x)"
+reg $? "a float as a map key is refused, naming float_bits"
+printf 'fn main() {\n  var m: map[(int, map[int, int]), int] = {}\n  print(len(m))\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q "is or holds a map"
+reg $? "a key that holds a map is refused"
+printf 'enum Color { Red, Green }\nfn main() {\n  let c = Red\n  print(1)\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q 'written with its enum, `Color.Red`'
+reg $? "a bare variant with no fields names the form with its enum"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

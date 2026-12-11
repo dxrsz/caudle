@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-63";
+pub const VERSION: &str = "cgen-64";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1341,7 +1341,7 @@ impl<'a> Gen<'a> {
                 made
             }
             EK::MapLit(entries) => {
-                let text = matches!(&e.ty, Ty::Map(k, _) if **k == Ty::Text) as i64;
+                let text = match &e.ty { Ty::Map(k, _) => key_kind(k), _ => 0 };
                 let t = self.temp(&format!("tr_map_new({text})"));
                 let holds = self.holds(&e.ty);
                 if holds != "0" && holds != "1" {
