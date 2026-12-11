@@ -1934,7 +1934,9 @@ fn log(dir: &Path, args: &[String], outcome: &str) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let first = outcome.lines().next().unwrap_or("");
     if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(dir.join("log")) {
-        let _ = writeln!(f, "{secs}\t{}\t{first}", args.join(" "));
+        // (An argument of several lines stays on the command's one line.)
+        let flat: Vec<String> = args.iter().map(|a| a.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t")).collect();
+        let _ = writeln!(f, "{secs}\t{}\t{first}", flat.join(" "));
     }
 }
 

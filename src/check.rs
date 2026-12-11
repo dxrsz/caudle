@@ -10,6 +10,70 @@ use std::collections::{BTreeSet, HashMap};
 
 /// Runtime functions, all `int64_t f(int64_t, ...)`. The C symbol is `tr_`
 /// plus the name. The first `INTERNAL` are not callable from source.
+/// Names other languages give to what is here under another name.
+const OTHER_NAMES: &[(&str, &str)] = &[
+    ("trim_end", "`trim_right(t)`"),
+    ("rstrip", "`trim_right(t)`"),
+    ("trim_start", "`trim_left(t)`"),
+    ("lstrip", "`trim_left(t)`"),
+    ("strip", "`trim(t)`"),
+    ("to_upper", "`upper(t)`"),
+    ("uppercase", "`upper(t)`"),
+    ("to_upper_case", "`upper(t)`"),
+    ("to_lower", "`lower(t)`"),
+    ("lowercase", "`lower(t)`"),
+    ("to_lower_case", "`lower(t)`"),
+    ("substring", "`substr(t, from, to)`"),
+    ("length", "`len(x)`"),
+    ("size", "`len(x)`"),
+    ("count_of", "`len(x)`"),
+    ("append", "`push(xs, x)` for one item, `extend(xs, ys)` for a list of them"),
+    ("push_back", "`push(xs, x)`"),
+    ("add", "`push(xs, x)` for a list; a map is written `m[k] = v`"),
+    ("char_at", "`substr(t, i, i + 1)` for the text, `ord(t, i)` for the byte"),
+    ("chars", "`bytes(t)` for the bytes as numbers; for each letter as a text, `substr(t, i, i + 1)` over `0..len(t)`"),
+    ("to_string", "`str(x)`"),
+    ("to_text", "`str(x)`"),
+    ("string", "`str(x)`"),
+    ("to_str", "`str(x)`"),
+    ("startswith", "`starts_with(t, p)`"),
+    ("has_prefix", "`starts_with(t, p)`"),
+    ("endswith", "`ends_with(t, p)`"),
+    ("has_suffix", "`ends_with(t, p)`"),
+    ("concat", "`a + b`, for two texts or two lists"),
+    ("contains_key", "`has(m, k)`"),
+    ("has_key", "`has(m, k)`"),
+    ("remove_key", "`remove(m, k)`"),
+    ("delete", "`remove(m, k)` for a map, `remove_at(xs, i)` for a list"),
+    ("println", "`print(x)`, which ends the line"),
+    ("printf", "`print(a + str(n))`: there is no format text"),
+    ("format", "`a + str(n) + b`: there is no format text (`pad_left`, `pad_right` and `round_to` shape the pieces)"),
+    ("sprintf", "`a + str(n) + b`: there is no format text (`pad_left`, `pad_right` and `round_to` shape the pieces)"),
+    ("to_int", "`parse_int(t)`, or `try_int(t)` for a result"),
+    ("atoi", "`parse_int(t)`, or `try_int(t)` for a result"),
+    ("to_float", "`float(n)` for an int, `parse_float(t)` for a text"),
+    ("index", "`index_of(xs, x)` for a list, `find(t, part)` for a text"),
+    ("indexof", "`index_of(xs, x)` for a list, `find(t, part)` for a text"),
+    ("is_empty", "`len(x) == 0`"),
+    ("empty", "`len(x) == 0`"),
+    ("foreach", "`for x in xs { ... }`"),
+    ("for_each", "`for x in xs { ... }`"),
+    ("fold", "`reduce(xs, start, f)`"),
+    ("collect", "nothing: `map` and `filter` give lists already"),
+    ("iter", "nothing: `map`, `filter` and `for` take the list itself"),
+    ("clone", "nothing: `let b = a` is already a value of its own"),
+    ("copy", "nothing: `let b = a` is already a value of its own"),
+    ("unwrap", "`match`, `?`, or `get(m, k, default)`; there is no unwrap"),
+    ("is_some", "`match o { some(v) { ... } none { ... } }`"),
+    ("is_none", "`match o { some(v) { ... } none { ... } }`"),
+    ("panic", "`fault(message)`"),
+    ("assert", "`expect condition`, in a test; elsewhere `if !c { fault(message) }`"),
+    ("exit_with", "`exit(code)`"),
+    ("ceil", "`-floor(-x)`"),
+    ("sort_by_key", "`xs = sorted_by(xs, |a, b| key(a) < key(b))`"),
+    ("slice_from", "`slice(xs, from, len(xs))`"),
+];
+
 pub const RT: &[(&str, usize)] = &[
     ("div", 2),
     ("mod", 2),
@@ -1796,6 +1860,46 @@ impl<'a> Ck<'a> {
         Ok(slot)
     }
 
+    /// For a function name that is not one: what is called that here, when
+    /// the name is one used elsewhere for something this language has, or
+    /// is a letter or two from a name that exists.
+    fn instead(&self, name: &str) -> String {
+        let leaf = crate::syntax::leaf(name);
+        if let Some((_, hint)) = OTHER_NAMES.iter().find(|(n, _)| *n == leaf) {
+            return format!("; here that is {hint}");
+        }
+        if leaf.len() < 4 {
+            return String::new();
+        }
+        // (One edit away, or the same letters with the `_` elsewhere.)
+        let close = |other: &str| {
+            let (a, b): (Vec<char>, Vec<char>) = (leaf.chars().collect(), other.chars().collect());
+            if a.iter().filter(|c| **c != '_').eq(b.iter().filter(|c| **c != '_')) {
+                return true;
+            }
+            if a.len().abs_diff(b.len()) > 1 {
+                return false;
+            }
+            let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            let post = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
+            a.len().max(b.len()) - pre - post <= 1
+        };
+        let mut near: Vec<String> = self.env.fns.keys().filter(|n| close(crate::syntax::leaf(n))).map(|n| n.strip_prefix("std::").unwrap_or(n).to_string()).collect();
+        near.extend(RT.iter().map(|r| r.0).filter(|n| !n.starts_with('@') && is_builtin(n) && close(n)).map(str::to_string));
+        near.sort();
+        near.dedup();
+        // (Written with a scope: a name in that scope is the likelier one.)
+        let scope = crate::syntax::scope_of(name);
+        if !scope.is_empty() && near.iter().any(|n| crate::syntax::scope_of(n).ends_with(scope)) {
+            near.retain(|n| crate::syntax::scope_of(n).ends_with(scope));
+        }
+        match near.as_slice() {
+            [] => String::new(),
+            [one] => format!("; did you mean `{one}`?"),
+            many => format!("; did you mean one of {}?", many.iter().take(4).map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")),
+        }
+    }
+
     fn lookup(&self, name: &str) -> Option<&(String, usize, Ty, bool)> {
         let v = self.scopes.iter().flatten().find(|v| v.0 == name);
         if let Some(v) = v {
@@ -3545,7 +3649,7 @@ impl<'a> Ck<'a> {
             return Ok(ret.clone());
         }
         if !is_builtin(name) {
-            return e(line, format!("unknown function `{name}`"));
+            return e(line, format!("unknown function `{name}`{}", self.instead(name)));
         }
         if name == "sort_by" {
             // sort_by(xs, before): `before` names a function (T, T) -> bool.

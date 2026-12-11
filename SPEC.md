@@ -1335,7 +1335,11 @@ did it:
     100.0%     1259400  graph::add, line 3: g.indexes[name].entries[key] = [id]
 ```
 
-The line named is the change; the holder is above it. Read what you need
+The line named is the change; the holder is above it. A holder that is
+meant to last, such as a copy of the whole state kept for undo, makes
+every later change copy each list and map on the way to what it changes,
+whole: keep what changed (the command, or the old item) rather than the
+state, or keep a copy only every so often. Read what you need
 from the holder before the change, or change first and read after. For
 the total alone, run compiled code or a built program (not `run
 --interp`) with `CAUDLE_COPY_STATS=1`:

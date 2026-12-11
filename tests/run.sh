@@ -951,4 +951,8 @@ r4 'struct P { n: int, s: text }\nfn main() {\n  var t = 0\n  var p = P { n: 1, 
 "$T" --db "$W/r4.db" replace 'var t = 0' 'var t = 1' > "$W/o" 2>&1; a=$?; "$T" --db "$W/r4.db" replace 'zzz' 'y' > "$W/o2" 2>&1
 [ "$a $?" = "1 1" ] && grep -q 'the line most like it is in `main`' "$W/o" && grep -q '^    var t: int = 0$' "$W/o" && ! grep -q 'most like' "$W/o2" && "$T" --db "$W/r4.db" replace 't += x' 't += x * 1' | grep -q '+ t += x \* 1'; reg $? "replace that finds nothing fails and shows the nearest line as show prints it"
 
+r4 'fn helper_one(x: int) -> int { return x }\nfn main() {\n  print(helper_on(2))\n}\n' > "$W/o" 2>&1; r4 'fn main() { print(trim_end("a ") + fmt::fixd(1.5, 1)) }\n' > "$W/o2" 2>&1; r4 'fn main() { print(zzzz(1)) }\n' > "$W/o3" 2>&1
+grep -q 'unknown function `helper_on`; did you mean `helper_one`?' "$W/o" && grep -q 'unknown function `trim_end`; here that is `trim_right(t)`' "$W/o2" && grep -q 'unknown function `zzzz`$' "$W/o3"; reg $? "an unknown function is answered with the name it has here, or one a letter away"
+r4 'fn main() { print(fmt::fixd(1.5, 1)) }\n' | grep -q 'unknown function `fmt::fixd`; did you mean `fmt::fixed`?'; reg $? "a near name in the library is offered as it is written"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
