@@ -45,6 +45,9 @@ Rules for `put`:
 - Editing only a function's body never affects any other definition.
 - Resubmitting a definition that is identical to the stored one does nothing,
   so it is safe to `put` a whole file again after changing part of it.
+  (The file must be current: one written before a `replace` or `add-field`
+  puts back what those changed. `put` says so in a note when it has set a
+  definition back to what it was before such an edit.)
 
 `show` prints what you would write, with one difference: every `let` and `var`
 of one name carries its type (`let (a, b) = ...` does not). The database itself keeps a more explicit form

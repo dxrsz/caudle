@@ -1108,4 +1108,9 @@ reg $? "str of a type that grows inside itself is refused, not followed for ever
 r4 'scope geo\nstruct P { x: int }\nenum S { Dot, At(p: P) }\nscope\nfn main() {\n  print(str([geo::S.At(geo::P { x: 1 }), geo::S.Dot]) + " " + str([from_bytes([65, 245, 128, 128, 1, 195])]))\n}\n' > /dev/null
 both '[geo::S.At(geo::P { x: 1 }), geo::S.Dot] ["A\xf5\x80\x80\x01\xc3"] '
 reg $? "str names scoped types in full and writes bytes that are not UTF-8 as escapes"
+r4 'fn f(x: int) -> int {\n  return x + 1\n}\nfn main() {\n  print(f(1))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" replace 'x + 1' 'x + 10' > /dev/null 2>&1
+r4x 'fn f(x: int) -> int {\n  return x + 1\n}\nfn main() {\n  print(f(1))\n}\n' > "$W/o" 2>&1
+grep -q 'note: this put set `f` back' "$W/o" && ! r4x 'fn f(x: int) -> int {\n  return x + 1\n}\n' | grep -q "note: this put"
+reg $? "put says when it sets a definition back to what it was before a replace, once"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

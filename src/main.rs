@@ -1442,8 +1442,10 @@ fn real_main() -> R<()> {
     if fresh {
         caudle::stdlib::ensure(&mut db)?;
     }
+    let before: std::collections::HashMap<usize, String> = if writes { db.defs.iter().map(|(id, d)| (*id, d.own.clone())).collect() } else { Default::default() };
     let mut result = command(&mut db, &cmd, rest);
     if result.is_ok() && writes && !rest.iter().any(|a| a == "--dry-run") {
+        undone_edits(&db, &cmd, &before);
         result = refresh_bundles(&mut db, false);
         // Every write ends by saying where the tests now stand: those the
         // change could affect are rerun, for a few seconds at most.
@@ -1522,6 +1524,53 @@ fn bundle_command(db: &mut Db, rest: &[String]) -> R<()> {
     let text: String = all.iter().map(|(f, n)| format!("{}\t{}\n", f.display(), n.join(" "))).collect();
     std::fs::write(db.dir.join("bundles"), text).map_err(|e| e.to_string())?;
     refresh_bundles(db, true)
+}
+
+/// Says when a `put` sets a definition back to what it was before an
+/// editing command (`replace`, `add-field`, ...) changed it: the sign of a
+/// file written before those edits being put again whole. What each
+/// definition was before its last such edit is kept in the database
+/// directory, in `edited`.
+fn undone_edits(db: &Db, cmd: &str, before: &std::collections::HashMap<usize, String>) {
+    let path = db.dir.join("edited");
+    let mut was: std::collections::BTreeMap<usize, String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' ').and_then(|(id, h)| Some((id.parse().ok()?, h.to_string()))))
+        .collect();
+    let start = was.clone();
+    let mut undone: Vec<&str> = Vec::new();
+    for (id, old) in before {
+        let Some(d) = db.defs.get(id) else {
+            was.remove(id);
+            continue;
+        };
+        if d.own == *old || old.is_empty() {
+            continue;
+        }
+        if cmd == "put" {
+            if was.remove(id).is_some_and(|h| h == d.own) {
+                undone.push(&d.item.name);
+            }
+        } else if cmd != "mv" {
+            was.insert(*id, old.clone());
+        }
+    }
+    if !undone.is_empty() {
+        undone.sort();
+        let names: Vec<String> = undone.iter().take(6).map(|n| format!("`{n}`")).collect();
+        let more = if undone.len() > 6 { format!(" and {} more", undone.len() - 6) } else { String::new() };
+        println!(
+            "note: this put set {}{more} back to what {} before a later `replace`, `add-field` or the like changed {}. If the text put was written before those edits, they are now undone: `caudle show` what is stored before putting a whole file again, or put only what changed",
+            names.join(", "),
+            if undone.len() == 1 { "it was" } else { "they were" },
+            if undone.len() == 1 { "it" } else { "them" }
+        );
+    }
+    if was != start {
+        let text: String = was.iter().map(|(id, h)| format!("{id} {h}\n")).collect();
+        let _ = std::fs::write(&path, text);
+    }
 }
 
 fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
