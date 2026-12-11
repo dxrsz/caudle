@@ -261,8 +261,8 @@ fn sorted_by[T](xs: list[T], before: fn(T, T) -> bool) -> list[T] {
 }
 
 // The items by what `key` gives for each, keys in the order first met.
-fn group_by[T](xs: list[T], key: fn(T) -> text) -> map[text, list[T]] {
-  var out: map[text, list[T]] = {}
+fn group_by[T, K](xs: list[T], key: fn(T) -> K) -> map[K, list[T]] {
+  var out: map[K, list[T]] = {}
   for x in xs {
     let k = key(x)
     if !has(out, k) { out[k] = [] }
@@ -272,8 +272,8 @@ fn group_by[T](xs: list[T], key: fn(T) -> text) -> map[text, list[T]] {
 }
 
 // How many items give each key.
-fn count_by[T](xs: list[T], key: fn(T) -> text) -> map[text, int] {
-  var out: map[text, int] = {}
+fn count_by[T, K](xs: list[T], key: fn(T) -> K) -> map[K, int] {
+  var out: map[K, int] = {}
   for x in xs {
     let k = key(x)
     out[k] = get(out, k, 0) + 1
@@ -292,8 +292,8 @@ fn partition[T](xs: list[T], f: fn(T) -> bool) -> (list[T], list[T]) {
 }
 
 // A map's keys and values as pairs, in the order the keys were added.
-fn entries[V](m: map[text, V]) -> list[(text, V)] {
-  var out: list[(text, V)] = []
+fn entries[K, V](m: map[K, V]) -> list[(K, V)] {
+  var out: list[(K, V)] = []
   for k in keys(m) { push(out, (k, m[k])) }
   return out
 }
@@ -445,7 +445,7 @@ fn find_first[T](xs: list[T], f: fn(T) -> bool) -> option[T] {
 }
 
 // The value for `key`, or `none` if the map does not have it.
-fn lookup[V](m: map[text, V], key: text) -> option[V] {
+fn lookup[K, V](m: map[K, V], key: K) -> option[V] {
   if has(m, key) { return some(m[key]) }
   return none
 }

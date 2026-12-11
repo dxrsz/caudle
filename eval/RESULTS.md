@@ -2284,3 +2284,17 @@ faults:
 
 Held: keys of numbers alone in every position tried; `str` after every
 kind of type change, in compiled code after `warm` too; the cursor.
+
+## Functions and structs written for any map key type
+
+`fn tally[K](xs: list[K]) -> map[K, int]` and `struct Bag[K] { m:
+map[K, int] }` are accepted, and the library's `group_by`, `count_by`,
+`entries` and `lookup` take any key (before: text, or int for
+`int_entries`). A map made where the key's type is a type parameter
+decides how to hash on the first key it sees. One program over ints,
+texts, bools, tuples, enums, structs, options and lists as the key
+agrees in all seven ways of running with nothing left unfreed. The rule
+for what may be a key is not checked for the type such a function is
+used with (a float, a map or a big as `K` works, compared as `==`
+compares, maps and bigs slowly); the spec says to keep to it. Not yet
+attacked by a hunt.

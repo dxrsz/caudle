@@ -349,7 +349,7 @@ fn main() {
 | `bool` | `true`, `false`. |
 | `text` | A sequence of bytes. Cannot be changed in place. |
 | `list[T]` | Growable, zero-based. |
-| `map[K, V]` | K is `int`, `text` or `bool`, or a tuple, struct, enum, option or list made of such things (floats inside are allowed and compared bit for bit): `map[(int, int), Cell]`, `map[Color, int]`, `grid[(x, y)] = c`. Two keys are the same key when `==` says so. Not a key: a float on its own (use `float_bits(x)`), a big, a map, a result, a function, a type parameter (so nothing is written for maps of any key type; the library's `entries`, `lookup` and the like take `int` or `text` keys). Floats inside a key are compared bit for bit: `0.0` and `-0.0` are different keys, and so can two nans be. `keys(m)` gives the keys as values. Remembers the order keys were first added. |
+| `map[K, V]` | K is `int`, `text` or `bool`, or a tuple, struct, enum, option or list made of such things (floats inside are allowed and compared bit for bit): `map[(int, int), Cell]`, `map[Color, int]`, `grid[(x, y)] = c`. Two keys are the same key when `==` says so. Not a key: a float on its own (use `float_bits(x)`), a big, a map, a result, a function. A function or struct may be written for any key type, `fn tally[K](xs: list[K]) -> map[K, int]`, `struct Bag[K] { m: map[K, int] }`; the rule above is then not checked for the type it is used with, so keep to it. Floats inside a key are compared bit for bit: `0.0` and `-0.0` are different keys, and so can two nans be. `keys(m)` gives the keys as values. Remembers the order keys were first added. |
 | `(A, B)` | A tuple of two or more values, possibly of different types. |
 | `result[T]` | Either a `T` or an error message (see "Results"). |
 | `option[T]` | Either a `T` or nothing (see "Options"). |
@@ -602,7 +602,7 @@ let age = value_or(u.age, 0)
   `found == none`.
 - From the library: `is_some(o)`, `is_none(o)`, `value_or(o, default)`,
   `find_first(xs, f)` (the first item `f` is true for) and
-  `lookup(m, key)` for a `map[text, V]`.
+  `lookup(m, key)` for a map.
 - `expr?` on an option gives the value of a `some`, and for `none` returns
   `none` from the function, which must itself return an `option[...]`:
   `let boss = find_user(users, u.boss?)?`. (Not in a test, nor inside
@@ -1220,9 +1220,9 @@ written in place (`|x| ...`).
 | `range(from, to)` | The ints from `from` up to, not including, `to`. |
 | `range_step(from, to, step)` | The same in steps of `step`, which may be negative: `range_step(0, 10, 3)` is `[0, 3, 6, 9]`, `range_step(5, 0, -2)` is `[5, 3, 1]`. Fault if `step` is 0. `for i in range_step(a, b, 2)` with the step written as a number counts, and makes no list. |
 | `swap(xs, i, j)` | Exchanges two items of a list, where it is. |
-| `group_by(xs, key)`, `count_by(xs, key)` | A map from `key(x)` (text) to the items, or to how many. |
+| `group_by(xs, key)`, `count_by(xs, key)` | A map from `key(x)` (anything that can be a map key: `|w| len(w)`, `|p| (p.x, p.y)`) to the items, or to how many. |
 | `partition(xs, f)` | `(those f holds for, the rest)`. |
-| `entries(m)` | A text-keyed map as a list of `(key, value)`. |
+| `entries(m)` | A map as a list of `(key, value)`, in the order the keys were added. |
 | `lower_bound(xs, x)` | In a sorted `list[int]`, where `x` would go. |
 
 **Numbers and text.** `clamp(x, lo, hi)`, `gcd(a, b)`, `pow_int(base, n)`,
@@ -1246,7 +1246,7 @@ function cannot):
 | `split_once(t, sep)` | The parts of `t` before and after the first `sep`, as a pair; `(t, "")` if there is none. |
 | `ok_or(r, default)` | A result's value, or `default` if it is an error. |
 | `round_to(x, places)` | A float rounded to `places` decimals. |
-| `int_entries(m)` | Like `entries`, for a map with int keys. |
+| `int_entries(m)` | The same as `entries` (which takes a map with any keys), kept for maps with int keys. |
 | `sum_by_float(xs, f)` | Like `sum_by`, where `f` gives a float. |
 | `mean(xs)`, `median(xs)`, `percentile(xs, p)` | Of a `list[float]`; `p` from 0 to 100. Fault on an empty list. |
 | `percentiles(xs, ps)` | `percentile(xs, p)` for each `p` in `ps`, sorting once: use it for several of the same list. |

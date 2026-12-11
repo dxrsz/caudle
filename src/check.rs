@@ -282,6 +282,7 @@ pub const RT_MAP_NEW: usize = 7;
 
 /// How the runtime treats a map's keys: 0 for words compared as they are
 /// (int, bool), 1 for text, 2 for whole values compared part by part.
+/// (For a type parameter, see where maps are made: 0 or 3.)
 pub fn key_kind(k: &Ty) -> i64 {
     match k {
         Ty::Int | Ty::Bool => 0,
@@ -1900,10 +1901,12 @@ impl<'a> Ck<'a> {
         match t {
             Ty::List(t) => self.ty(t, line),
             Ty::Map(k, v) => {
-                if !matches!(**k, Ty::Int | Ty::Text | Ty::Bool) {
+                // (A type parameter: whatever the caller's type is. The rule
+                // below is for types written out.)
+                if !matches!(**k, Ty::Int | Ty::Text | Ty::Bool | Ty::Var(..)) {
                     fn plain(t: &Ty) -> bool {
                         match t {
-                            Ty::Map(..) | Ty::Big | Ty::Fn(..) | Ty::Mut(_) | Ty::Var(..) | Ty::Unit | Ty::Error => false,
+                            Ty::Map(..) | Ty::Big | Ty::Fn(..) | Ty::Mut(_) | Ty::Unit | Ty::Error => false,
                             Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => plain(t),
                             Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().all(plain),
                             _ => true,
@@ -1912,7 +1915,6 @@ impl<'a> Ck<'a> {
                     let whole = matches!(**k, Ty::Tuple(_) | Ty::Struct(_) | Ty::Of(..) | Ty::Opt(_) | Ty::List(_));
                     let why = match &**k {
                         Ty::Float => Some("a float (for a key that is one float, use its bits: `float_bits(x)`)"),
-                        Ty::Var(..) => Some("a type parameter (the key type of a map is written out: nothing can be written for maps of any key type)"),
                         Ty::Result(_) => Some("a result (a key can be an option)"),
                         _ if !whole || !plain(k) => self.key_fault(k, &mut Vec::new()).or(Some("something that cannot be a key")),
                         _ => self.key_fault(k, &mut Vec::new()),
@@ -2394,7 +2396,6 @@ impl<'a> Ck<'a> {
             Ty::Map(..) => Some("a map"),
             Ty::Big => Some("a big"),
             Ty::Fn(..) | Ty::Mut(_) => Some("a function"),
-            Ty::Var(..) => Some("a type parameter"),
             Ty::List(t) | Ty::Result(t) | Ty::Opt(t) => self.key_fault(t, seen),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.key_fault(t, seen)),
             Ty::Of(n, args) => {

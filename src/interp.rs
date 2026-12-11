@@ -1512,7 +1512,7 @@ impl<'a> Machine<'a> {
             }
             EK::MapLit(entries) => {
                 let Ty::Map(kt, vt) = &e.ty else { unreachable!() };
-                let m = self.rt(RT_MAP_NEW, &[crate::check::key_kind(kt)]);
+                let m = self.rt(RT_MAP_NEW, &[if let Ty::Var(..) = &**kt { if self.counted(kt) { 3 } else { 0 } } else { crate::check::key_kind(kt) }]);
                 let (keys, values) = (self.counted(kt), self.counted(vt));
                 if values {
                     self.rt(self.retain + 3, &[m, 2]);

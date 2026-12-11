@@ -889,9 +889,12 @@ impl<'a> Gen<'a> {
                     c = format!("(v{v} != 0)");
                 }
             }
-            Ty::Map(_, value) => {
+            Ty::Map(key, value) => {
                 if let Ty::Var(_, v) = &**value {
                     c = format!("({c} | ((v{v} != 0) << 1))");
+                }
+                if let Ty::Var(_, v) = &**key {
+                    c = format!("({c} | (v{v} != 0))");
                 }
             }
             _ => {}
@@ -1357,7 +1360,14 @@ impl<'a> Gen<'a> {
                 made
             }
             EK::MapLit(entries) => {
-                let text = match &e.ty { Ty::Map(k, _) => key_kind(k), _ => 0 };
+                let text = match &e.ty {
+                    // (A type parameter: counted or not is known as the code runs.)
+                    Ty::Map(k, _) => match &**k {
+                        Ty::Var(_, v) => format!("(v{v} != 0 ? 3 : 0)"),
+                        k => key_kind(k).to_string(),
+                    },
+                    _ => "0".to_string(),
+                };
                 let t = self.temp(&format!("tr_map_new({text})"));
                 let holds = self.holds(&e.ty);
                 if holds != "0" && holds != "1" {

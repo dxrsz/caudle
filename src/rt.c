@@ -1538,6 +1538,8 @@ static uint64_t tr_hash_any(int64_t w, uint64_t h) {
   tr_head *hd = TR_H(w);
   switch (hd->kind) {
     case TR_RAW: {
+      /* (A big: equal ones may be held differently, so all hash alike.) */
+      if (hd->refs) return TR_MIX(h, 0x62);
       const tr_text *t = (const tr_text *)w;
       for (int64_t i = 0; i < t->len; i++) h = (h ^ (unsigned char)t->d[i]) * 0x100000001b3ull;
       return TR_MIX(h, t->len);
@@ -1577,6 +1579,11 @@ static uint64_t tr_hash_any(int64_t w, uint64_t h) {
 
 #define TR_MAP_TAG 0xffffffff00000000ull
 static uint64_t tr_hash(const tr_map *m, int64_t k) {
+  if (m->text == 3) {
+    /* Made where the key's type was a type parameter, known then only to
+     * be counted: the first key looked at says whether keys are texts. */
+    ((tr_map *)m)->text = k && !TR_SMALL(k) && TR_H(k)->kind == TR_RAW && !TR_H(k)->refs ? 1 : 2;
+  }
   if (m->text == 2) {
     uint64_t x = tr_hash_any(k, 0x243f6a8885a308d3ull);
     return x ^ (x >> 32);

@@ -218,6 +218,9 @@ CAUDLE_RC_CHECK=1 check keys /dev/null "$W/want" "maps keyed by tuples, enums, s
 load strany
 { cat tests/strany.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check strany /dev/null "$W/want" "str of lists, maps, tuples, structs, enums, options and results"
+load genkeys
+{ cat tests/genkeys.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check genkeys /dev/null "$W/want" "functions and structs written for any map key type; group_by, count_by, entries, lookup with any key"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
