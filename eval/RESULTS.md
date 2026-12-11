@@ -2255,3 +2255,32 @@ a million deep, more than 64 types in one value, maps sharing with held
 copies, the refusals, and the memory checker. The earlier fixes to map
 keys held, and every change of a type inside a key was refused naming
 the users.
+
+## Round thirty-three: a hunt on the fixes
+
+About 110 hand-written cases, 806 generated programs on lookups by keys
+of numbers alone, 206 sequences of type changes (1,038 changes) under
+functions that call `str`, 180 sorted-map programs. No crash, no stale
+compiled code, no leak, no difference between ways of running. Five
+faults:
+
+- Reading a stored definition again after a type change (added in round
+  thirty) read the form `show` prints, which holds number conversions
+  the checker worked out. After `a: int` became `float` and then `int`
+  again, `s.a / 2` was left as `float(s.a) / float(2)` and gave 3.5 for
+  3, with no edit to that function. Reading again is now done only for
+  the fault it was made for (`m[k]` on what was a map and is now a
+  list), and never where the text holds a number conversion; anything
+  else is refused as before, naming the definition.
+- `contains`, `index_of` and `unique` on lists of sorted maps compared
+  how they are arranged. Now refused, like `==`. A user's own generic
+  function with `==` given a sorted map is not caught; the spec warns.
+- The stored form of `str` of a whole value dropped a second argument
+  silently, a call there never running. Now refused.
+- `rm-field` refused a dropped value of `-0.0` as holding a call.
+- A definition holding the changed value in a `let` is refused where the
+  text as written would check (`show` gives each `let` its type). Left:
+  the refusal changes nothing.
+
+Held: keys of numbers alone in every position tried; `str` after every
+kind of type change, in compiled code after `warm` too; the cursor.

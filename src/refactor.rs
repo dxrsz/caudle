@@ -520,6 +520,10 @@ fn acts(e: &Expr) -> bool {
     let mut holder = vec![Stmt { kind: SK::Expr(e.clone()), line: 0 }];
     let mut found = false;
     each_expr(&mut holder, &mut |k| {
+        // (A negative float is stored as a call that only works out a number.)
+        if matches!(&k.kind, EK::Call(n, ..) if matches!(n.as_str(), "@float_neg" | "@float" | "@int_to_float")) {
+            return;
+        }
         if matches!(k.kind, EK::Call(..) | EK::Index(..) | EK::Try(_) | EK::Leave(_) | EK::Bin(Op::Div | Op::Mod, _, _)) {
             found = true;
         }

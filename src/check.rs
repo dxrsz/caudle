@@ -3932,6 +3932,9 @@ impl<'a> Ck<'a> {
             // (For numbers and texts the runtime does this with a table, in one pass.)
             if name == "std::unique" && args.len() == 1 {
                 if let Ty::List(t) = &args[0].ty {
+                    if let Some(why) = self.incomparable(t, &mut Vec::new()).filter(|w| w.starts_with("a sorted map")) {
+                        return e(line, format!("`unique` compares items with `==`, and a {t} cannot be compared that way: it holds {why}"));
+                    }
                     if matches!(**t, Ty::Int | Ty::Text) {
                         let rt = if **t == Ty::Int { "unique_ints" } else { "unique_texts" };
                         *name = format!("@{rt}");
@@ -3988,6 +3991,9 @@ impl<'a> Ck<'a> {
         // runtime writes it from a description of its type, given as a
         // second argument (and worked out again whenever this is checked).
         if matches!(name.as_str(), "str" | "any_to_text") && !args.is_empty() && matches!(args[0].ty, Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(_) | Ty::Struct(_) | Ty::Of(..)) && (args.len() == 1 || name == "any_to_text") {
+            if args.len() > 2 || args.get(1).is_some_and(|d| !matches!(d.kind, EK::Str(..))) {
+                return e(line, "`@any_to_text` is the stored form of `str(x)`; its second argument is the checker's own, a text it writes: write `str(x)`".into());
+            }
             let mut desc = String::new();
             let ty = args[0].ty.clone();
             if let Err(why) = self.describe(&ty, &mut Vec::new(), &mut desc) {
@@ -4180,6 +4186,12 @@ impl<'a> Ck<'a> {
                 return e(line, format!("`{name}` does not accept ({}); it is {}{hint}", got.join(", "), usage(name)));
             }
                } };
+        // (These compare items as `==` does.)
+        if matches!(stored, "list_contains" | "list_index_of") {
+            if let Some(why) = self.incomparable(&tys[1], &mut Vec::new()).filter(|w| w.starts_with("a sorted map")) {
+                return e(line, format!("`{}` compares items with `==`, and a {} cannot be compared that way: it holds {why}", crate::print::short_name(stored).unwrap_or(stored), tys[1]));
+            }
+        }
         if MUTATORS.contains(&stored) {
             self.changeable(&args[0], &format!("`{}` changes its first argument, so it", leaf(name).trim_start_matches('@')))?;
         }

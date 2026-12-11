@@ -563,7 +563,14 @@ impl Db {
                     d.resolved = true;
                 }
                 Err(e) => {
-                    let again = written.get(id).and_then(|text| parse_items(text).ok()).filter(|v| v.len() == 1).and_then(|mut v| {
+                    // (Only where the fault is in how an item is reached,
+                    // `m[k]` on what is now a list or the reverse, and the
+                    // text holds no conversion of numbers: `caudle show`
+                    // writes those out where they were worked out, and read
+                    // again after a second change they would stay, changing
+                    // what the definition means.)
+                    let index = ["`map_get`", "`map_set`", "`list_get`", "`list_set`", "`get`", "`set`"].iter().any(|n| e.contains(n));
+                    let again = written.get(id).filter(|text| index && !text.contains("float(") && !text.contains("int(") && !text.contains("big(")).and_then(|text| parse_items(text).ok()).filter(|v| v.len() == 1).and_then(|mut v| {
                         let mut item = v.pop().unwrap();
                         if item.name != d.item.name || item.kind_word() != d.item.kind_word() {
                             return None;

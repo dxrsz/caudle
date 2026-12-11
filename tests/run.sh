@@ -1113,4 +1113,15 @@ r4 'fn f(x: int) -> int {\n  return x + 1\n}\nfn main() {\n  print(f(1))\n}\n' >
 r4x 'fn f(x: int) -> int {\n  return x + 1\n}\nfn main() {\n  print(f(1))\n}\n' > "$W/o" 2>&1
 grep -q 'note: this put set `f` back' "$W/o" && ! r4x 'fn f(x: int) -> int {\n  return x + 1\n}\n' | grep -q "note: this put"
 reg $? "put says when it sets a definition back to what it was before a replace, once"
+printf 'fn main() {\n  var a: sorted::Map[int] = sorted::new()\n  print(contains([a], a))\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q "contains. compares items with"
+reg $? "contains on a list of sorted maps is refused"
+r4 'struct S { a: int }\nfn half(s: S) -> text { return str(s.a / 2) }\nfn main() { print(half(S { a: 7 })) }\n' > /dev/null
+"$T" --db "$W/r4.db" replace 'a: int' 'a: float' 'S { a: 7 }' 'S { a: 7.0 }' > /dev/null 2>&1
+"$T" --db "$W/r4.db" replace 'a: float' 'a: int' 'S { a: 7.0 }' 'S { a: 7 }' > "$W/o" 2>&1
+grep -q "error in fn .half." "$W/o" && [ "$("$T" --db "$W/r4.db" run 2>&1)" = "3.5" ]
+reg $? "a definition with a number conversion worked out for it is not silently read again when the type changes back"
+r4 'struct S { a: int, b: float }\nfn main() {\n  let s = S { a: 1, b: -0.0 }\n  print(s.a)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" rm-field S b > "$W/o" 2>&1; [ "$("$T" --db "$W/r4.db" run 2>&1)" = "1" ]
+reg $? "rm-field where a dropped value is a negative float"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
