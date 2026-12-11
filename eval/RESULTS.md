@@ -1913,9 +1913,9 @@ text).
 | sort 500k structs with a comparison function | 113 | 91 | 10 | |
 | sort 500k structs by a key | | 11 | 10 | |
 | unique of 2M ints (50k distinct) | 11,600 | 12 | 15 | |
-| unique of 1M texts | minutes | 53 | 65 | |
+| unique of 1M texts | not run (quadratic) | 53 | 65 | |
 | heap: push and pop 1M | 78 | 78 | 47 | |
-| queue: 4M taken from the front of 1M | minutes | 10 | 5 | |
+| queue: 4M taken from the front of 1M | not run (quadratic) | 10 | 5 | |
 | list: push 10M and sum | 32 | 23 | 9 | |
 | list: 2M random reads | 6 | 6 | 7 | |
 | binary search, 2M in 2M | | 115 | 52 | |
@@ -1957,5 +1957,5 @@ What it showed:
 
 So: the reference implementations were worth measuring against, and worth
 taking algorithms from, but not worth linking. The two places they were
-far ahead were fixed in the C runtime in an afternoon, and the cases that
+far ahead were fixed in the C runtime, and the cases that
 were pathological (unique, a queue) were not about Rust at all.
