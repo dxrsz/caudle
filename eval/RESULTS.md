@@ -2045,3 +2045,9 @@ whose sides are the same for as far as a value is written out (about
 2,000 characters) showed two identical windows and a position past the
 end. It now says that they agree as far as shown and to expect on
 smaller parts.
+
+Two more things tried and taken out, having measured no better: a
+comparison sort written without recursion so that the compiler could put
+a known comparison into its loops (two to three times slower on 500,000
+structs, in two forms), and hashing text keys eight bytes at a time (no
+difference on short keys).
