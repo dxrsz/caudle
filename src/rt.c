@@ -88,7 +88,9 @@ static uint64_t tr_line_take(tr_line *tab, int64_t at) {
 #endif
 
 typedef struct { int64_t len; char d[]; } tr_text;
-typedef struct { int64_t len, cap; int64_t *d; } tr_list;
+/* (`off`: items taken from the front of a list are stepped over, not moved
+ * down: how far `d` now is into its block.) */
+typedef struct { int64_t len, cap; int64_t *d; int64_t off; } tr_list;
 
 static int tr_dying_of_fault;
 static void tr_die(const char *msg) {
@@ -581,7 +583,7 @@ static void tr_bury(int64_t w) {
     tr_list *l = (tr_list *)w;
     if (h->refs)
       for (int64_t i = 0; i < l->len; i++) tr_drop(l->d[i]);
-    if (l->d != (int64_t *)(l + 1)) tr_free_block(l->d);
+    if (l->d != (int64_t *)(l + 1)) tr_free_block(l->d - l->off);
   } else if (h->kind == TR_MAP) {
     tr_map *m = (tr_map *)w;
     if (h->refs)
@@ -778,6 +780,7 @@ API int64_t tr_list_new(int64_t cap) {
   }
   l->len = 0;
   l->cap = cap;
+  l->off = 0;
   return (int64_t)l;
 }
 
@@ -829,7 +832,24 @@ HOT int64_t tr_list_set(int64_t lw, int64_t i, int64_t v) {
 }
 
 /* Adds a value, taking over the caller's reference if it is one. */
+/* Moves a list whose front has been taken from back to the start of its
+ * block, which gives the room back. */
+static void tr_list_front(tr_list *l) {
+  if (!l->off) return;
+  memmove(l->d - l->off, l->d, (size_t)l->len * 8);
+  l->d -= l->off;
+  l->cap += l->off;
+  l->off = 0;
+}
+
 static void tr_list_more(tr_list *l) {
+  /* (A queue, pushed at one end and taken from the other, goes round in
+   * the room it has.) */
+  if (l->off >= l->len && l->off > 0) {
+    tr_list_front(l);
+    return;
+  }
+  tr_list_front(l);
   l->cap *= 2;
   if (l->d == tr_list_own(l)) {
     int64_t *d = tr_mem_bytes((size_t)l->cap * 8);
@@ -1204,6 +1224,15 @@ API int64_t tr_remove_at(int64_t lw, int64_t i) {
   tr_list *l = (tr_list *)lw;
   if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
   int64_t v = l->d[i];
+  /* The first item of a long list: the list starts one further on. (So a
+   * list used as a queue costs nothing per item taken.) */
+  if (i == 0 && l->len > 16 && l->d != (int64_t *)(l + 1) && TR_H(lw)->words == 0) {
+    l->d++;
+    l->off++;
+    l->cap--;
+    l->len--;
+    return v;
+  }
   memmove(l->d + i, l->d + i + 1, (size_t)(l->len - 1 - i) * 8);
   l->len--;
   return v;
@@ -1237,6 +1266,8 @@ API int64_t tr_reserve(int64_t lw, int64_t n) {
   tr_list *l = (tr_list *)lw;
   if (n < 0 || n > (INT64_C(1) << 40)) tr_die("reserve: the room asked for is negative or too large");
   int64_t want = l->len + n;
+  if (want <= l->cap) return 0;
+  tr_list_front(l);
   if (want <= l->cap) return 0;
   /* (Stores of its own to share with a list this code may only read.) */
   if (l->d == tr_list_own(l)) {
@@ -1288,37 +1319,175 @@ static int tr_before(int64_t a, int64_t b, int text) {
   return text ? tr_text_cmp(a, b) < 0 : a < b;
 }
 
-static void tr_msort(int64_t *idx, int64_t *tmp, int64_t n, const int64_t *vals, int text) {
-  if (n < 2) return;
-  int64_t h = n / 2;
-  tr_msort(idx, tmp, h, vals, text);
-  tr_msort(idx + h, tmp, n - h, vals, text);
-  int64_t a = 0, b = h, k = 0;
-  while (a < h && b < n) tmp[k++] = tr_before(vals[idx[b]], vals[idx[a]], text) ? idx[b++] : idx[a++];
-  while (a < h) tmp[k++] = idx[a++];
-  while (b < n) tmp[k++] = idx[b++];
-  memcpy(idx, tmp, (size_t)n * 8);
+/* Numbers are sorted a byte at a time, lowest first, each pass keeping the
+ * order of the one before (so equal keys stay in the order they came):
+ * eight passes at most, and none for a byte that is the same in every key.
+ * `p`, when given, is carried along with the keys. */
+static void tr_radix(uint64_t *k, int64_t *p, int64_t n) {
+  static _Thread_local size_t cnt[8][256];
+  memset(cnt, 0, sizeof cnt);
+  for (int64_t i = 0; i < n; i++) {
+    uint64_t x = k[i];
+    for (int b = 0; b < 8; b++) cnt[b][(x >> (8 * b)) & 255]++;
+  }
+  uint64_t *tk = tr_mem_bytes((size_t)n * 8), *src = k, *dst = tk;
+  int64_t *tp = p ? tr_mem_bytes((size_t)n * 8) : 0, *ps = p, *pd = tp;
+  for (int b = 0; b < 8; b++) {
+    size_t *c = cnt[b], pos[256], at = 0;
+    if (c[(src[0] >> (8 * b)) & 255] == (size_t)n) continue;
+    for (int d = 0; d < 256; d++) {
+      pos[d] = at;
+      at += c[d];
+    }
+    if (p) {
+      for (int64_t i = 0; i < n; i++) {
+        size_t to = pos[(src[i] >> (8 * b)) & 255]++;
+        dst[to] = src[i];
+        pd[to] = ps[i];
+      }
+      int64_t *t = ps;
+      ps = pd;
+      pd = t;
+    } else {
+      for (int64_t i = 0; i < n; i++) dst[pos[(src[i] >> (8 * b)) & 255]++] = src[i];
+    }
+    uint64_t *t = src;
+    src = dst;
+    dst = t;
+  }
+  if (src != k) {
+    memcpy(k, src, (size_t)n * 8);
+    if (p) memcpy(p, ps, (size_t)n * 8);
+  }
+  tr_free_block(tk);
+  if (tp) tr_free_block(tp);
+}
+
+/* The key a number is sorted by: its order as an unsigned number is the
+ * order wanted. (Both zeros are one key; what is not a number is the last.) */
+static uint64_t tr_sort_key(int64_t v, int text) {
+  if (text == 2) {
+    double x;
+    memcpy(&x, &v, 8);
+    if (x != x) return UINT64_MAX;
+    if (x == 0) return UINT64_C(1) << 63;
+    return v < 0 ? ~(uint64_t)v : (uint64_t)v ^ (UINT64_C(1) << 63);
+  }
+  return (uint64_t)v ^ (UINT64_C(1) << 63);
+}
+
+/* Texts are sorted as pairs: the first eight bytes as a number, which
+ * settles most comparisons without going to the text, and the text (or,
+ * for `order`, its position). A stable merge sort, on runs made by
+ * insertion, with nothing merged where two runs are already in order. */
+typedef struct { uint64_t pre; int64_t v; } tr_tpair;
+static uint64_t tr_text_pre(int64_t w) {
+  const tr_text *t = (const tr_text *)w;
+  uint64_t x = 0;
+  int64_t n = t->len < 8 ? t->len : 8;
+  for (int64_t i = 0; i < n; i++) x |= (uint64_t)(unsigned char)t->d[i] << (56 - 8 * i);
+  return x;
+}
+static inline int tr_tpair_before(const tr_tpair *a, const tr_tpair *b, const int64_t *vals) {
+  if (a->pre != b->pre) return a->pre < b->pre;
+  return vals ? tr_text_cmp(vals[a->v], vals[b->v]) < 0 : tr_text_cmp(a->v, b->v) < 0;
+}
+static void tr_tpair_sort(tr_tpair *v, int64_t n, const int64_t *vals) {
+  enum { RUN = 16 };
+  for (int64_t lo = 0; lo < n; lo += RUN) {
+    int64_t hi = lo + RUN < n ? lo + RUN : n;
+    for (int64_t i = lo + 1; i < hi; i++) {
+      tr_tpair x = v[i];
+      int64_t j = i;
+      while (j > lo && tr_tpair_before(&x, &v[j - 1], vals)) {
+        v[j] = v[j - 1];
+        j--;
+      }
+      v[j] = x;
+    }
+  }
+  if (n <= RUN) return;
+  tr_tpair *tmp = tr_mem_bytes((size_t)n * sizeof(tr_tpair)), *src = v, *dst = tmp;
+  for (int64_t w = RUN; w < n; w *= 2) {
+    for (int64_t lo = 0; lo < n; lo += 2 * w) {
+      int64_t mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
+      if (mid == hi || !tr_tpair_before(&src[mid], &src[mid - 1], vals)) {
+        memcpy(dst + lo, src + lo, (size_t)(hi - lo) * sizeof(tr_tpair));
+        continue;
+      }
+      int64_t a = lo, b = mid, k = lo;
+      while (a < mid && b < hi) dst[k++] = tr_tpair_before(&src[b], &src[a], vals) ? src[b++] : src[a++];
+      while (a < mid) dst[k++] = src[a++];
+      while (b < hi) dst[k++] = src[b++];
+    }
+    tr_tpair *t = src;
+    src = dst;
+    dst = t;
+  }
+  if (src != v) memcpy(v, src, (size_t)n * sizeof(tr_tpair));
+  tr_free_block(tmp);
 }
 
 static int64_t tr_order(int64_t lw, int text) {
   tr_list *l = (tr_list *)lw;
-  int64_t out = tr_list_new(l->len);
+  int64_t n = l->len, out = tr_list_new(n);
   tr_list *o = (tr_list *)out;
-  int64_t *tmp = tr_mem_bytes((size_t)l->len * 8);
-  for (int64_t i = 0; i < l->len; i++) o->d[i] = i;
-  o->len = l->len;
-  tr_msort(o->d, tmp, l->len, l->d, text);
-  tr_free_block(tmp);
+  o->len = n;
+  if (text == 1) {
+    tr_tpair *v = tr_mem_bytes((size_t)(n ? n : 1) * sizeof(tr_tpair));
+    for (int64_t i = 0; i < n; i++) v[i] = (tr_tpair){tr_text_pre(l->d[i]), i};
+    tr_tpair_sort(v, n, l->d);
+    for (int64_t i = 0; i < n; i++) o->d[i] = v[i].v;
+    tr_free_block(v);
+    return out;
+  }
+  for (int64_t i = 0; i < n; i++) o->d[i] = i;
+  if (n < 2) return out;
+  uint64_t *k = tr_mem_bytes((size_t)n * 8);
+  for (int64_t i = 0; i < n; i++) k[i] = tr_sort_key(l->d[i], text);
+  tr_radix(k, o->d, n);
+  tr_free_block(k);
   return out;
 }
 API int64_t tr_order_ints(int64_t l) { return tr_order(l, 0); }
 API int64_t tr_order_texts(int64_t l) { return tr_order(l, 1); }
 
 static int64_t tr_sort(int64_t lw, int text) {
-  tr_list *l = (tr_list *)lw, *o = (tr_list *)tr_order(lw, text);
-  for (int64_t i = 0; i < l->len; i++) o->d[i] = l->d[o->d[i]];
-  memcpy(l->d, o->d, (size_t)l->len * 8);
-  tr_drop((int64_t)o);
+  tr_list *l = (tr_list *)lw;
+  int64_t n = l->len, *d = l->d;
+  /* Nothing to do for what is in order already, which is common. */
+  int64_t sorted = 1;
+  for (int64_t i = 1; i < n && sorted; i++) sorted = !tr_before(d[i], d[i - 1], text);
+  if (sorted) return 0;
+  if (text == 1) {
+    tr_tpair *v = tr_mem_bytes((size_t)n * sizeof(tr_tpair));
+    for (int64_t i = 0; i < n; i++) v[i] = (tr_tpair){tr_text_pre(d[i]), d[i]};
+    tr_tpair_sort(v, n, 0);
+    for (int64_t i = 0; i < n; i++) d[i] = v[i].v;
+    tr_free_block(v);
+    return 0;
+  }
+  if (n <= 48) {
+    for (int64_t i = 1; i < n; i++) {
+      int64_t x = d[i], j = i;
+      while (j > 0 && tr_before(x, d[j - 1], text)) {
+        d[j] = d[j - 1];
+        j--;
+      }
+      d[j] = x;
+    }
+    return 0;
+  }
+  if (text == 2) {
+    uint64_t *k = tr_mem_bytes((size_t)n * 8);
+    for (int64_t i = 0; i < n; i++) k[i] = tr_sort_key(d[i], 2);
+    tr_radix(k, d, n);
+    tr_free_block(k);
+    return 0;
+  }
+  for (int64_t i = 0; i < n; i++) d[i] ^= INT64_MIN;
+  tr_radix((uint64_t *)d, 0, n);
+  for (int64_t i = 0; i < n; i++) d[i] ^= INT64_MIN;
   return 0;
 }
 API int64_t tr_sort_ints(int64_t l) { return tr_sort(l, 0); }
@@ -1627,15 +1796,26 @@ API int64_t tr_is_space(int64_t c) { return c == ' ' || c == '\t' || c == '\r' |
 typedef int64_t (*tr_before_fn)(int64_t, int64_t);
 
 static void tr_msort_by(int64_t *v, int64_t *tmp, int64_t n, tr_before_fn before) {
-  if (n < 2) return;
+  if (n <= 12) {
+    for (int64_t i = 1; i < n; i++) {
+      int64_t x = v[i], j = i;
+      while (j > 0 && before(x, v[j - 1])) {
+        v[j] = v[j - 1];
+        j--;
+      }
+      v[j] = x;
+    }
+    return;
+  }
   int64_t h = n / 2;
   tr_msort_by(v, tmp, h, before);
   tr_msort_by(v + h, tmp, n - h, before);
+  /* (Two halves already in order are left as they are.) */
+  if (!before(v[h], v[h - 1])) return;
+  memcpy(tmp, v, (size_t)h * 8);
   int64_t a = 0, b = h, k = 0;
-  while (a < h && b < n) tmp[k++] = before(v[b], v[a]) ? v[b++] : v[a++];
-  while (a < h) tmp[k++] = v[a++];
-  while (b < n) tmp[k++] = v[b++];
-  memcpy(v, tmp, (size_t)n * 8);
+  while (a < h && b < n) v[k++] = before(v[b], tmp[a]) ? v[b++] : tmp[a++];
+  while (a < h) v[k++] = tmp[a++];
 }
 
 API int64_t tr_sort_by(int64_t lw, int64_t before) {
@@ -2456,6 +2636,18 @@ API int64_t tr_map_values(int64_t mw) {
 }
 
 static int64_t tr_sort(int64_t lw, int text);
+
+/* The items without later repeats, in order: a map's keys are that. */
+static int64_t tr_unique(int64_t lw, int text) {
+  tr_list *l = (tr_list *)lw;
+  int64_t m = tr_map_new(text);
+  for (int64_t i = 0; i < l->len; i++) tr_map_set(m, l->d[i], 0);
+  int64_t out = tr_map_keys(m);
+  tr_drop(m);
+  return out;
+}
+API int64_t tr_unique_ints(int64_t lw) { return tr_unique(lw, 0); }
+API int64_t tr_unique_texts(int64_t lw) { return tr_unique(lw, 1); }
 
 /* A sorted copy. */
 API int64_t tr_sorted_ints(int64_t lw) {

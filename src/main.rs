@@ -1085,7 +1085,7 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
     for id in ids {
         let item = db.shown(id);
         let scope = syntax::scope_of(&item.name).to_string();
-        let user = |n: &str| db.lookup(&scope, n).is_some();
+        let user = |n: &str| db.lookup(&scope, n).is_some_and(|f| f != "std::unique");
         let shown = print::Pr { user: &user, ..print::short() }.item(&item);
         if !shown.contains(old.as_str()) {
             if defs == 0 {
@@ -1281,7 +1281,7 @@ fn find(db: &mut Db, rest: &[String]) -> R<()> {
             let id = db.names[n];
             let item = db.shown(id);
             let scope = syntax::scope_of(&item.name).to_string();
-            let user = |n: &str| db.lookup(&scope, n).is_some();
+            let user = |n: &str| db.lookup(&scope, n).is_some_and(|f| f != "std::unique");
             let shown = print::Pr { user: &user, ..print::short() }.item(&item);
             // The body only: not the comment above the definition, and not
             // its first line, which `--name` and `--sig` search.
@@ -1847,7 +1847,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                     db.shown(id)
                 };
                 let scope = syntax::scope_of(&item.name).to_string();
-                let user = |n: &str| db.lookup(&scope, n).is_some();
+                let user = |n: &str| db.lookup(&scope, n).is_some_and(|f| f != "std::unique");
                 let base = match (cmd, stored) {
                     ("view", _) => print::reading(),
                     (_, true) => print::stored(),

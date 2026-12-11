@@ -1,0 +1,46 @@
+fn show(xs: list[int]) -> text { return join(map(xs, |x| str(x)), ",") }
+fn showf(xs: list[float]) -> text { return join(map(xs, |x| str(x)), ",") }
+fn main() {
+  print(show(unique([3, 1, 3, 2, 1])) + " " + join(unique(["b", "a", "b"]), ",") + " " + showf(unique([1.5, 1.5, 2.0])) + " " + str(len(unique([[1], [1], [2]]))))
+  var e: list[int] = []
+  print(show(unique(e)) + str(len(order(e))))
+  var fs = [2.5, -0.0, 0.0, -1.0, 0.0 / 0.0, 1.0, -3.5]
+  sort(fs)
+  print(showf(fs))
+  print(show(order([2.5, -0.0, 0.0, -1.0, 0.0 / 0.0, 1.0, -3.5])))
+  var ts = ["b", "", "ab", "a", "abcdefgh1", "abcdefgh0", "abcdefgh", "B"]
+  print(show(order(ts)))
+  sort(ts)
+  print(join(ts, ","))
+  var xs = [5, -9223372036854775807 - 1, 9223372036854775807, 0, -1, 3]
+  sort(xs)
+  print(show(xs))
+  print(show(order([3, 1, 2, 1, 3])))
+  var ps = [(2, "b"), (1, "z"), (2, "a"), (1, "y")]
+  sort_by_key(ps, |p| p.0)
+  print(join(map(ps, |p| str(p.0) + p.1), ","))
+  sort_by_key_text(ps, |p| p.1)
+  print(join(map(ps, |p| str(p.0) + p.1), ","))
+  var big: list[int] = []
+  var x = 7
+  for i in 0..5000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    push(big, x % 2001 - 1000)
+  }
+  let o = order(big)
+  var srt = big
+  sort(srt)
+  var ok = true
+  for i in 1..5000 { if srt[i - 1] > srt[i] || big[o[i]] != srt[i] || (big[o[i - 1]] == big[o[i]] && o[i - 1] > o[i]) { ok = false } }
+  var bf: list[float] = []
+  for v in big { push(bf, float(v) / 7.0) }
+  let of = order(bf)
+  for i in 1..5000 { if bf[of[i - 1]] > bf[of[i]] || of[i] != o[i] { ok = false } }
+  var bt: list[text] = []
+  for v in big { push(bt, "item-number-" + str(v + 1000)) }
+  let ot = order(bt)
+  var st = bt
+  sort(st)
+  for i in 1..5000 { if st[i - 1] > st[i] || bt[ot[i]] != st[i] || (bt[ot[i - 1]] == bt[ot[i]] && ot[i - 1] > ot[i]) { ok = false } }
+  print(ok)
+}

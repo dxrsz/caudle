@@ -1,0 +1,33 @@
+fn main() {
+  var q: list[int] = []
+  var total = 0
+  var x = 1
+  let t0 = clock()
+  for i in 0..300000 { push(q, i) }
+  for round in 0..20 {
+    for i in 0..100000 {
+      let v = remove_at(q, 0)
+      total += v % 7
+      x = (x * 1103515245 + 12345) % 2147483648
+      push(q, x % 1000)
+      if x % 5 == 0 { push(q, v) }
+      if x % 5 == 1 && len(q) > 10 { total += remove_at(q, 0) }
+    }
+  }
+  var ts: list[text] = []
+  for i in 0..40 { push(ts, "t" + str(i)) }
+  var seen = ""
+  while len(ts) > 0 {
+    let t = remove_at(ts, 0)
+    if len(ts) % 7 == 0 {
+      seen = seen + t
+      push(ts, t + "x")
+      if len(seen) > 60 { ts = [] }
+    }
+  }
+  let held = q
+  let first = remove_at(q, 0)
+  insert(q, 0, first)
+  print(str(total) + " " + str(len(q)) + " " + seen + " " + str(held == q) + " " + str(sum(q)))
+  if len(args()) > 0 { print(round_to(clock() - t0, 3)) }
+}

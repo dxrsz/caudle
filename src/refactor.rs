@@ -408,7 +408,7 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
         }
         let item = relative(&all, &item);
         let scope = scope_of(&item.name).to_string();
-        let user = |n: &str| db.lookup(&scope, n).is_some();
+        let user = |n: &str| db.lookup(&scope, n).is_some_and(|f| f != "std::unique");
         text.push_str(&Pr { user: &user, ..short() }.item(&item));
         text.push('\n');
     }
@@ -464,7 +464,7 @@ pub fn add_field(db: &mut Db, target: &str, field: &Param, default: Option<&str>
     let show = |item: &Item| {
         let item = relative(&all, item);
         let scope = scope_of(&item.name).to_string();
-        let user = |n: &str| db.lookup(&scope, n).is_some();
+        let user = |n: &str| db.lookup(&scope, n).is_some_and(|f| f != "std::unique");
         Pr { user: &user, ..short() }.item(&item)
     };
     let mut text = show(&item) + "\n";
@@ -563,7 +563,7 @@ pub fn rm_field(db: &mut Db, target: &str, name: &str) -> R<(String, usize, usiz
     let show = |item: &Item| {
         let item = relative(&all, item);
         let scope = scope_of(&item.name).to_string();
-        let user = |n: &str| db.lookup(&scope, n).is_some();
+        let user = |n: &str| db.lookup(&scope, n).is_some_and(|f| f != "std::unique");
         Pr { user: &user, ..short() }.item(&item)
     };
     let mut text = show(&item) + "\n";
@@ -707,7 +707,7 @@ pub fn rm_param(db: &mut Db, target: &str, name: &str) -> R<(String, usize)> {
             calls += here;
             let it = relative(&all, &it);
             let scope = scope_of(&it.name).to_string();
-            let user = |n: &str| db.lookup(&scope, n).is_some();
+            let user = |n: &str| db.lookup(&scope, n).is_some_and(|f| f != "std::unique");
             text.push_str(&Pr { user: &user, ..short() }.item(&it));
             text.push('\n');
         }

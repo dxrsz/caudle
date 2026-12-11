@@ -120,6 +120,34 @@ fn unique[T](xs: list[T]) -> list[T] {
   return out
 }
 
+// Sorts by a number worked out for each item, smallest first; items with
+// the same number stay in the order they were. Much quicker than `sort_by`
+// on a long list: the numbers are worked out once and sorted as numbers.
+fn sort_by_key[T](mut xs: list[T], key: fn(T) -> int) {
+  var keys: list[int] = []
+  for x in xs { push(keys, key(x)) }
+  var out: list[T] = []
+  for i in order(keys) { push(out, xs[i]) }
+  xs = out
+}
+
+// The same by a float, and by a text (in byte order).
+fn sort_by_key_float[T](mut xs: list[T], key: fn(T) -> float) {
+  var keys: list[float] = []
+  for x in xs { push(keys, key(x)) }
+  var out: list[T] = []
+  for i in order(keys) { push(out, xs[i]) }
+  xs = out
+}
+
+fn sort_by_key_text[T](mut xs: list[T], key: fn(T) -> text) {
+  var keys: list[text] = []
+  for x in xs { push(keys, key(x)) }
+  var out: list[T] = []
+  for i in order(keys) { push(out, xs[i]) }
+  xs = out
+}
+
 // One list of all the items of the lists, in order.
 fn flatten[T](xss: list[list[T]]) -> list[T] {
   var out: list[T] = []

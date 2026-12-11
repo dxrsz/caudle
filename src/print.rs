@@ -145,6 +145,7 @@ pub fn short_name(n: &str) -> Option<&'static str> {
         "list_index_of" => "index_of",
         "sum_ints" | "sum_floats" => "sum",
         "sorted_ints" | "sorted_texts" | "sorted_floats" => "sorted",
+        "unique_ints" | "unique_texts" => "unique",
         "min_ints" | "min_floats" => "min",
         "max_ints" | "max_floats" => "max",
         "sort_ints" | "sort_texts" | "sort_floats" => "sort",

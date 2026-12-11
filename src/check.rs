@@ -70,7 +70,6 @@ const OTHER_NAMES: &[(&str, &str)] = &[
     ("assert", "`expect condition`, in a test; elsewhere `if !c { fault(message) }`"),
     ("exit_with", "`exit(code)`"),
     ("ceil", "`-floor(-x)`"),
-    ("sort_by_key", "`xs = sorted_by(xs, |a, b| key(a) < key(b))`"),
     ("slice_from", "`slice(xs, from, len(xs))`"),
 ];
 
@@ -219,6 +218,8 @@ pub const RT: &[(&str, usize)] = &[
     ("min_floats", 1),
     ("max_floats", 1),
     ("map_values", 1),
+    ("unique_ints", 1),
+    ("unique_texts", 1),
     ("sorted_ints", 1),
     ("sorted_texts", 1),
     ("sorted_floats", 1),
@@ -3643,6 +3644,17 @@ impl<'a> Ck<'a> {
                     Expr { kind: EK::Flag(Box::new(Expr { kind, ty: Ty::Int, line })), ty: Ty::Int, line }
                 })
                 .collect();
+            // (For numbers and texts the runtime does this with a table, in one pass.)
+            if name == "std::unique" && args.len() == 1 {
+                if let Ty::List(t) = &args[0].ty {
+                    if matches!(**t, Ty::Int | Ty::Text) {
+                        let rt = if **t == Ty::Int { "unique_ints" } else { "unique_texts" };
+                        *name = format!("@{rt}");
+                        *callee = Callee::Rt(rt_id(rt));
+                        return Ok(args[0].ty.clone());
+                    }
+                }
+            }
             args.splice(0..0, flags);
             *callee = Callee::Fn(*id);
             self.deps.insert(name.clone());
@@ -3731,6 +3743,8 @@ impl<'a> Ck<'a> {
             ("min" | "min_floats", [List(t)]) if **t == Float => ("min_floats", Float),
             ("max" | "max_floats", [List(t)]) if **t == Float => ("max_floats", Float),
             ("values" | "map_values", [Map(_, v)]) => ("map_values", List(v.clone())),
+            ("unique" | "unique_ints", [List(t)]) if **t == Int => ("unique_ints", List(t.clone())),
+            ("unique" | "unique_texts", [List(t)]) if **t == Text => ("unique_texts", List(t.clone())),
             ("sorted" | "sorted_ints", [List(t)]) if **t == Int => ("sorted_ints", List(t.clone())),
             ("sorted" | "sorted_texts", [List(t)]) if **t == Text => ("sorted_texts", List(t.clone())),
             ("sorted" | "sorted_floats", [List(t)]) if **t == Float => ("sorted_floats", List(t.clone())),

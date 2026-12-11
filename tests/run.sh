@@ -200,6 +200,12 @@ CAUDLE_RC_CHECK=1 check floatenum /dev/null "$W/want" "floats in enum values: ro
 load ownfacts
 { cat tests/ownfacts.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check ownfacts /dev/null "$W/want" "a block made this code's own is not asked about again, until something else could hold it"
+load sorts
+{ cat tests/sorts.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check sorts /dev/null "$W/want" "sort, order, unique and sort_by_key: order kept among equals, zeros, not-a-number, the ends of the int range, long equal starts of texts"
+load queue
+{ cat tests/queue.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check queue /dev/null "$W/want" "a list taken from at the front and pushed at the back: the same in every way of running"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
