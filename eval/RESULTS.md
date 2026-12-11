@@ -2338,3 +2338,20 @@ fault: a float on its own as the key type crashed built programs (the
 interpreter and compiled-after-`warm` code were right). Fixed. All else
 held, including maps made in such code and first filled elsewhere,
 200,000 keys, and type changes after `warm`.
+
+## Many small maps
+
+600,000 maps of text to int, each read twice three times over (built
+program against Rust's `HashMap<&str, i64>`):
+
+| entries per map | before | after | Rust |
+|---|---|---|---|
+| 4 | 0.05 to 0.14 s, 250 MB | the same | 0.09 s, 168 MB |
+| 8 | 0.08 s, 250 MB | 0.07 s, 250 MB | 0.17 s, 307 MB |
+| 10 | 0.33 to 0.35 s, 1,467 MB | 0.20 s, 645 MB | 0.18 s, 307 MB |
+
+A ninth entry used to take room for 18 and a 64-slot table. Now a map
+doubles its room only when more than three quarters of it is live, and
+has no table up to 16 entries. Still twice Rust's memory at 10 entries
+(each entry keeps its hash and a state word: 32 bytes against 24).
+Large maps and add-and-remove churn are unchanged in time.

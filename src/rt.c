@@ -1693,8 +1693,10 @@ static inline void tr_map_add(tr_map *m, int refs, int64_t k, int64_t v, uint64_
     for (int64_t i = 0; i < m->used; i++)
       if (m->e[i].live) m->e[n++] = m->e[i];
     m->used = n;
-    if (m->cap < (n + 1) * 2) {
-      while (m->cap < (n + 1) * 2) m->cap *= 2;
+    /* (More than three quarters still live: twice the room. With fewer,
+     * the removed ones' room is enough for a while.) */
+    if (n * 4 > m->cap * 3) {
+      m->cap *= 2;
       if (m->e == (tr_ent *)(m + 1)) {
         tr_ent *e = tr_mem_bytes((size_t)m->cap * sizeof(tr_ent));
         memcpy(e, m->e, (size_t)n * sizeof(tr_ent));
@@ -1703,7 +1705,8 @@ static inline void tr_map_add(tr_map *m, int refs, int64_t k, int64_t v, uint64_
         m->e = tr_grow(m->e, (size_t)m->cap * sizeof(tr_ent));
       }
     }
-    if (m->cap > TR_MAP_ROOM) {
+    /* (Up to 16 entries are found by looking through them: no table.) */
+    if (m->idx || m->cap > 16) {
       if (m->slots == 0) m->slots = 16;
       while (m->slots < m->cap * 2) m->slots *= 2;
       if (m->idx) tr_free_block(m->idx);
