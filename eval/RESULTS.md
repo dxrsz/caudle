@@ -2563,6 +2563,31 @@ which no Rust or Python agent did. Not the compiler: five of the six
 Caudle programs were accepted at the first `put` (the sixth needed a
 type on one empty list).
 
+Read again, the "half as long again" is lines, not text: in characters
+the Caudle programs were the size of the Rust ones or smaller (ledger
+5.9-6.1k against 6.4-6.6k; scheduler 4.8-5.6k against 5.2-5.4k), with
+lines half the length. What was real: two of three scheduler programs
+held a hand-written heap (the library's took ints only) and the ledger
+ones a hand-made queue.
+
+Then tuples were given an order (`<` part by part), the library
+`heap_push_by`/`heap_pop_by` and `pop_front`, and the prompt, for every
+language, a line against writing a second implementation to check with.
+Run again, fresh agents, three each:
+
+| | hidden tests | seconds | tokens | tool calls | lines |
+|---|---|---|---|---|---|
+| scheduler, Caudle | 17/17 ×3 | 95 (was 134) | 100k | 6.3 | 248 |
+| scheduler, Rust | 17/17 ×3 | 57 | 61k | 3.3 | 158 |
+| scheduler, Python | 17/17 ×3 | 55 | 61k | 4.7 | 179 |
+| ledger, Caudle | 9/9 ×3 | 95 (was 89) | 102k | 7.0 | 260 |
+
+All three scheduler programs used the new queue and all three ledger
+ones `pop_front`. The scheduler gap to Rust fell from 2.3 times to 1.7;
+which of the two changes did it is not separated. The ledger did not
+move. What is left, about 40 seconds and 40k tokens, is the spec being
+read and more lines being written.
+
 ## Round forty-one: hunt on the repacked maps and line-at-a-time input
 
 1,850 generated map programs (twelve key types, four value types, 1.67
