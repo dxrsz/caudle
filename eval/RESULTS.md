@@ -2428,3 +2428,27 @@ mine from the day before:
 - Left: `contains(fs, len)`, a generic struct's field given a bare
   built-in, and `some` as a value are still refused with the older
   message; two namings of one built-in are not `==` (now in the spec).
+
+## Round thirty-seven: a text editor's core with collaborative editing
+
+Chunked line buffer, undo tree, marks, multi-cursor edits, a regular
+expression engine, incremental tokenizer, a sequence CRDT over a
+shuffling network; 216 definitions, 155 tests, 32 minutes and about 75
+tool calls. No compiler, runtime or library bug; six ways of running
+agreed and C matched byte for byte at three sizes.
+
+| `bench 150000` | time | peak memory |
+|---|---|---|
+| first design | 4.10 s | 70 MB |
+| tuned | 2.42 s | 71 MB |
+| C | 1.91 s | 48 MB |
+
+The first design was 2.1 times C; tuned, about 1.3 times with 1.5 times
+the memory. One step gave nearly all of it and Caudle forced it: per
+chunk counts kept as plain lists of ints beside the chunks, because a
+list of structs holding lists is a list of separate blocks (4.14 to
+2.52 s). This is the third builder in a row whose largest cost was
+that; the spec now says it where it describes blocks. Not fixed.
+Wanted: byte access without a bounds check in a checked loop, structs
+laid side by side in lists, comparing part of a text without making
+one, a time limit for `run`.

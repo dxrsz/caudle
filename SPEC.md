@@ -1342,7 +1342,10 @@ is made for each list, map and text built, and for each struct, enum
 value with fields and tuple that is not all numbers; one that is all
 numbers makes a block only when it is put in a field, a map or an option
 (or, for a tuple, a list). A line that makes one per item of a long loop
-is where to look first. `run --interp --lines` measures the interpreter
+is where to look first. So a list of structs that hold a text or a list
+is a list of separate blocks, and a loop that reads one number from each
+pays for reaching each block: where such a loop is hot, keep that number
+in a list of its own beside (`sizes: list[int]`). `run --interp --lines` measures the interpreter
 instead, where every such value is a block.
 
 A value held in two places is copied when one of them is changed. That is
