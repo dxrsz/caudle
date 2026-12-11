@@ -1349,14 +1349,14 @@ some thirty times slower on tight loops, and not evenly. A line is charged for t
 what it lets go of (`xs = []` pays for the old list; a `return` pays for
 the variables the function still holds), and a function's own
 lines for the time in it, not the line that called it. A block
-is made for each list, map and text built, and for each tuple and enum
-value with fields that is not all numbers. A struct of up to sixteen
-fields makes none while it is in a variable, a parameter or a list: it is
-kept as its fields, and a list of them holds the fields of every item
-side by side, so `rows[i].n` in a loop reads straight out of the list. It
-becomes a block when it is put in a field of another struct, a map, an
-option or a tuple (so does a tuple or enum value that is all numbers; a
-tuple also in a list). A line that makes a block per item of a long loop
+is made for each list, map and text built, and for each enum
+value with fields that is not all numbers. A struct or a tuple of up to
+sixteen parts makes none while it is in a variable, a parameter or a
+list: it is kept as its parts, and a list of them holds the parts of
+every item side by side, so `rows[i].n` in a loop reads straight out of
+the list, and `push(out, (k, v))` makes no block. It becomes a block
+when it is put in a field of a struct, a map, an option or another tuple
+(so does an enum value that is all numbers). A line that makes a block per item of a long loop
 is where to look first. Copying such a struct that holds texts or lists
 (`var a = rows[i]`, passing it on to be kept) takes hold of each of
 those, which is quick but not free; the item of `for r in rows`, and a

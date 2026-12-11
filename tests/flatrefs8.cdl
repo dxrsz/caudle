@@ -1,0 +1,30 @@
+fn pairs(n: int) -> list[(int, int)] {
+  var out: list[(int, int)] = []
+  for i in 0..n { push(out, (i, i * i % 7)) }
+  return out
+}
+
+fn main() {
+  var ps = pairs(10)
+  var s = 0
+  for (a, b) in ps { s += a * b }
+  print(s)
+  print(str(ps[0]) + str(ps[9]))
+  sort_by(ps, |x, y| x.1 < y.1 || (x.1 == y.1 && x.0 > y.0))
+  print(str(ps))
+  let e = enumerate([5, 6, 7])
+  print(str(e) + str(zip([1, 2], [3, 4])))
+  var m: map[int, int] = {}
+  m[3] = 4
+  m[1] = 2
+  for (k, v) in entries(m) { print(k + v) }
+  print(str(contains(ps, (2, 4))) + str(index_of(ps, (3, 2))) + str(ps == pairs(10)))
+  let (x, y) = ps[1]
+  ps[0] = (y, x)
+  ps[2].0 = 99
+  print(str(slice(ps, 0, 3)) + str(pop(ps)))
+  var mm: map[(int, int), int] = {}
+  for p in ps { mm[p] = p.0 }
+  print(len(mm))
+  print(str(reversed(ps)) + str(unique(ps + ps) == unique(ps)))
+}

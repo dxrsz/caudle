@@ -1,0 +1,63 @@
+struct Level { qty: int, ids: list[int] }
+struct Big { a: int, b: text, c: list[int], d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int, q: int }
+
+fn pairs(n: int) -> list[(text, list[int])] {
+  var out: list[(text, list[int])] = []
+  for i in 0..n { push(out, ("k" + str(i), [i, i + 1])) }
+  return out
+}
+
+fn bump(mut p: (text, list[int]), by: int) {
+  p.0 = p.0 + "!"
+  push(p.1, by)
+}
+
+fn first_name(ps: list[(text, list[int])]) -> text {
+  let p = ps[0]
+  let (n, l) = ps[1]
+  return p.0 + n + str(len(l))
+}
+
+fn main() {
+  var ps = pairs(5)
+  var s = 0
+  for (name, xs) in ps { s += len(name) + xs[1] }
+  print(s)
+  bump(ps[2], 7)
+  var q = ps[2]
+  bump(q, 8)
+  print(str(ps[2]) + str(q))
+  sort_by(ps, |x, y| x.0 > y.0)
+  print(str(ps))
+  print(first_name(ps))
+  var lv: list[(int, Level)] = []
+  for i in 0..4 { push(lv, (i, Level { qty: i, ids: [i] })) }
+  lv[1].1.qty += 10
+  push(lv[2].1.ids, 5)
+  let (k, l) = lv[2]
+  print(str(k) + str(l) + str(lv))
+  var m: map[text, (int, text)] = {}
+  m["a"] = (1, "x")
+  m["b"] = (2, "y")
+  var es = entries(m)
+  es[0].1.1 = "changed"
+  print(str(es) + str(m["a"]))
+  let z = zip(["a", "b"], [[1], [2, 3]])
+  let en = enumerate(["p", "q"])
+  print(str(z) + str(en) + str(contains(en, (1, "q"))) + str(index_of(z, ("b", [2, 3]))))
+  var o: option[(text, int)] = some(("s", 1))
+  var held: list[option[(text, int)]] = [o, none]
+  match o { some(t) { print(t.0 + str(t.1)) } none { print("-") } }
+  var big: list[(int, Big)] = [(1, Big { a: 1, b: "b", c: [1], d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 0, k: 0, l: 0, m: 0, n: 0, o: 0, p: 0, q: 0 })]
+  big[0].1.c = [2, 3]
+  print(str(big[0].1.c) + str(len(held)) + str(pop(ps)) + str(slice(ps, 1, 3)) + str(ps + ps == ps))
+  var t3: list[(text, text, list[text])] = [("a", "b", ["c"])]
+  let cp = t3
+  push(t3[0].2, "d")
+  t3[0].0 = t3[0].1
+  print(str(t3) + str(cp) + str(reversed(lv)[0]))
+  var tm: map[(text, int), list[(int, text)]] = {}
+  tm[("k", 1)] = [(1, "one")]
+  push(tm[("k", 1)], (2, "two"))
+  for (key, vals) in entries(tm) { print(key.0 + str(vals)) }
+}

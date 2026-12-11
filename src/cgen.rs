@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-71";
+pub const VERSION: &str = "cgen-72";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -367,6 +367,9 @@ thread_local! {
     /// held as its words (see `nums`).
     static REFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static UNTYPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether tuples that hold references, and lists of tuples, are held
+    /// as their words.
+    static TUPLES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// For a struct whose fields are all numbers (up to sixteen), in a program
@@ -375,10 +378,14 @@ fn nums(db: &Db, t: &Ty) -> Option<usize> {
     if !WIDE.with(|w| w.get()) {
         return None;
     }
-    // A tuple of numbers is held the same way. (A list of them still holds
-    // a block for each: the runtime makes and reads such lists itself.)
+    // A tuple is held the same way: of numbers, or (as a struct is, see
+    // below) of numbers and references. CAUDLE_TUPLES=0 keeps to numbers,
+    // and keeps a list of tuples a block for each, to measure against.
     if let Ty::Tuple(ts) = t {
-        return (ts.len() <= 16 && ts.iter().all(|t| matches!(t, Ty::Int | Ty::Float | Ty::Bool))).then_some(ts.len());
+        let old = TUPLES.with(|t| !t.get());
+        let h = handle(db);
+        let fits = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Bool) || (!old && ts.len() <= REFS.with(|r| r.get()) && !matches!(t, Ty::Var(..)) && is_ref(t, &h));
+        return (!ts.is_empty() && ts.len() <= 16 && ts.iter().all(fits)).then_some(ts.len());
     }
     // (One with type parameters: by what its fields are for these types.)
     let (n, of): (&String, &[Ty]) = match t {
@@ -420,6 +427,10 @@ fn nums(db: &Db, t: &Ty) -> Option<usize> {
 
 /// For a type held as its words: which of them are references.
 fn refs(db: &Db, t: &Ty) -> u16 {
+    if let Ty::Tuple(ts) = t {
+        let h = handle(db);
+        return ts.iter().enumerate().take(16).fold(0, |m, (i, t)| m | ((is_ref(t, &h) as u16) << i));
+    }
     let (n, of): (&String, &[Ty]) = match t {
         Ty::Struct(n) => (n, &[]),
         Ty::Of(n, of) => (n, of),
@@ -448,7 +459,7 @@ fn wide_repr(db: &Db, list: &Ty) -> Repr {
 /// For a list of such structs, which holds their fields: how many fields.
 fn wide(db: &Db, list: &Ty) -> Option<usize> {
     let Ty::List(item) = list else { return None };
-    if matches!(**item, Ty::Tuple(_)) {
+    if matches!(**item, Ty::Tuple(_)) && TUPLES.with(|t| !t.get()) {
         return None;
     }
     nums(db, item)
@@ -1349,6 +1360,28 @@ impl<'a> Gen<'a> {
                     self.fresh(t, r, true)
                 }
             },
+            // (One that holds references: each is this code's own, handed
+            // to the tuple, as with a struct below.)
+            EK::Tuple(parts) if matches!(self.repr(&e.ty), Repr::St(_, m) if m != 0) => {
+                let r = self.repr(&e.ty);
+                let mut list = Vec::new();
+                for x in parts {
+                    list.push(if self.counted(&x.ty) {
+                        self.held_word(x)
+                    } else {
+                        let v = self.word(x);
+                        debug_assert!(!v.owned);
+                        self.temp(&v.c)
+                    });
+                }
+                for (x, c) in parts.iter().zip(&list) {
+                    if self.counted(&x.ty) {
+                        self.moved(c);
+                    }
+                }
+                let t = self.temp_as(r, &format!("{{ {{ {} }} }}", list.join(", ")));
+                self.fresh(t, r, true)
+            }
             EK::Tuple(parts) if matches!(self.repr(&e.ty), Repr::St(..)) => {
                 let r = self.repr(&e.ty);
                 let mut vals = Vec::new();
@@ -2900,10 +2933,12 @@ impl<'a> Gen<'a> {
                 let Ty::Tuple(ts) = &init.ty else { unreachable!() };
                 for (i, (name, slot)) in names.iter().enumerate() {
                     if name != "_" {
-                        let part = self.temp(&format!("{}.f[{i}]", v.c));
+                        let part = self.kept(&ts[i], &format!("{}.f[{i}]", v.c));
+                        let part = self.temp(&part);
                         self.init_word(*slot, part, &ts[i]);
                     }
                 }
+                self.done(&v);
             }
             SK::LetTuple { names, init, .. } => {
                 let v = self.word(init);
@@ -3337,6 +3372,7 @@ pub fn release_unit(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize],
     // gives every build blocks, to tell the two apart when measuring.)
     WIDE.with(|w| w.set(!visible && rust.is_empty() && std::env::var_os("CAUDLE_NARROW").is_none()));
     REFS.with(|r| r.set(std::env::var("CAUDLE_REFS").ok().and_then(|v| v.parse().ok()).unwrap_or(16)));
+    TUPLES.with(|t| t.set(std::env::var("CAUDLE_TUPLES").map_or(true, |v| v != "0")));
     UNTYPED.with(|u| u.set(false));
     let mut c = release_unit_once(db, main, runtime, rust, only, visible);
     if UNTYPED.with(|u| u.get()) && WIDE.with(|w| w.get()) {

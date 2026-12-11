@@ -2583,6 +2583,14 @@ a value (take it out with a stand-in, change it, put it back: no copy
 of a list inside it), and a test can compare `printed()`, what it has
 printed so far. Not done: a set type.
 
+Last, from the same profile: two thirds of the first design's blocks
+were `(key, value)` tuples pushed on a list, one block each. A tuple of
+up to sixteen parts, numbers or references, is now held as its parts in
+a variable and in a list, as a struct is. The first design, not edited:
+117.3 G instructions to 95.9 G (18% less), same output; the six other
+measured programs within half a percent. 97 hand-written, 58 reduced
+and 240 generated programs agree every way with it on.
+
 ## Round thirty-nine, generated: the same fault, and one more
 
 Six hundred and nine generated programs of two to five structs (one to
