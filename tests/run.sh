@@ -1241,4 +1241,6 @@ reg $? "put --rm refuses the library, and takes a name given twice as once"
 r4 'fn main() {\n  var m: map[int, int] = {}\n  for i in 0..65536 {\n    m[i << 48] = i\n  }\n  var n = 0\n  for i in 0..65536 {\n    if has(m, i << 48) { n += 1 }\n    if has(m, (i << 48) + 1) { n += 1 }\n  }\n  print(n)\n}\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" run --interp --no-warm --limit 5 2>&1)" = 65536 ]
 reg $? "int keys that differ only in their high bits do not all land in one place"
+r4 'fn main() { print(1) }\ntest in_place {\n  let f = || printed()\n  print("z")\n  expect f() == "z\\n"\n}\n' | grep -q "1 pass"
+reg $? "printed() inside a function written in place in a test"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

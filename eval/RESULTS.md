@@ -2533,6 +2533,36 @@ six measured programs executed the same instructions as before the fix.
 The reference-count check did not see this use after free; it reported
 nothing never freed. Everything else aimed at held.
 
+## Development speed against Rust and Python
+
+Two tasks written for this (a stock ledger with lots, reservations and
+history; a job scheduler with error checks, a simulation and a critical
+chain), each with a reference, hidden tests (8 and 16, plus one large)
+and three visible examples. Eighteen fresh Opus agents, three per
+language per task, same prompt but for the language; the Caudle agents
+also got the compiler and SPEC.md, having never seen the language.
+
+| | hidden tests | seconds (mean of 3) | tokens | tool calls | lines | large input |
+|---|---|---|---|---|---|---|
+| ledger, Caudle | 9/9 ×3 | 89 | 104k | 6.7 | 280 | 0.09 s |
+| ledger, Rust | 9/9 ×3 | 55 | 72k | 3.3 | 186 | 0.07 s |
+| ledger, Python | 9/9 ×3 | 52 | 71k | 4.3 | 192 | 0.34 s |
+| scheduler, Caudle | 17/17 ×3 | 134 | 105k | 9.0 | 297 | 0.06 s |
+| scheduler, Rust | 17/17 ×3 | 58 | 62k | 4.3 | 170 | 0.04 s |
+| scheduler, Python | 17/17 ×3 | 54 | 62k | 4.7 | 158 | 0.30 s |
+
+Caudle was the slowest to a finished program, by 1.6 times on one task
+and 2.4 on the other, and cost about 40k more tokens. Every run in
+every language passed every hidden test, so these tasks say nothing
+about correctness: they are too easy for that, and a harder comparison
+is still owed. Where the Caudle time went, from the transcripts: reading
+an 80 KB spec (one more turn and most of the extra tokens); programs
+half as long again as the Rust ones; and on the scheduler all three
+Caudle agents wrote a second implementation in Python to check against,
+which no Rust or Python agent did. Not the compiler: five of the six
+Caudle programs were accepted at the first `put` (the sixth needed a
+type on one empty list).
+
 ## Round forty-one: hunt on the repacked maps and line-at-a-time input
 
 1,850 generated map programs (twelve key types, four value types, 1.67

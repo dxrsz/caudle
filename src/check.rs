@@ -1420,6 +1420,8 @@ struct Ck<'a> {
     deps: BTreeSet<String>,
     loops: usize,
     in_test: bool,
+    /// As `in_test`, but still set inside a function written in place there.
+    test_def: bool,
     /// Errors found beyond the ones listed.
     dropped: usize,
     /// Variables made with `let` or `var`: slot, name, line. And the slots
@@ -1587,6 +1589,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         deps: BTreeSet::new(),
         loops: 0,
         in_test: false,
+        test_def: false,
         dropped: 0,
         lets: Vec::new(),
         fixed: Vec::new(),
@@ -1747,6 +1750,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
                 return e(line, format!("test names start with a lowercase letter: `{}`", item.name));
             }
             ck.in_test = true;
+            ck.test_def = true;
             ck.ret = Ty::Unit;
             ck.scopes.push(Vec::new());
             ck.stmts(&mut f.body)?;
@@ -4266,7 +4270,7 @@ impl<'a> Ck<'a> {
             ("has_line", []) => ("has_line", Bool),
             ("read_line", []) => ("read_line", Text),
             ("write", [Text]) => ("write", Unit),
-            ("printed", []) if !self.in_test => {
+            ("printed", []) if !self.test_def => {
                 return e(line, "`printed()` is only for tests: it is what the test has printed since it began, or since it last asked".into());
             }
             ("printed", []) => ("printed", Text),
