@@ -2909,6 +2909,15 @@ API int64_t tr_list_index_of(int64_t lw, int64_t x) {
   tr_list *l = (tr_list *)lw;
   TR_USE(lw);
   if (TR_H(lw)->refs) {
+    /* (A list of texts: compared here, without the general comparison.) */
+    if (x && !TR_SMALL(x) && TR_H(x)->kind == TR_RAW && !TR_H(x)->refs) {
+      const tr_text *t = (const tr_text *)x;
+      for (int64_t i = 0; i < l->len; i++) {
+        const tr_text *u = (const tr_text *)l->d[i];
+        if (u == t || (u->len == t->len && memcmp(u->d, t->d, (size_t)t->len) == 0)) return i;
+      }
+      return -1;
+    }
     for (int64_t i = 0; i < l->len; i++)
       if (tr_same(l->d[i], x)) return i;
   } else {

@@ -1136,4 +1136,7 @@ reg $? "calling a library function hidden by a parameter of its name says so"
 r4 'struct U {}\nfn one[K](k: K) -> int {\n  var m: map[K, int] = {}\n  let before = has(m, k)\n  m[k] = 1\n  m[k] += 1\n  return m[k] + len(m)\n}\nfn main() {\n  print(str(one(1.5)) + " " + str(one(-0.0)) + " " + str(one(7)) + " " + str(one("t")) + " " + str(U {}))\n}\n' > /dev/null
 both "3 3 3 3 U {} "
 reg $? "a function written for any key type used with a float; str of a struct with no fields"
+r4 'fn main() {\n  let ws = ["pear", "", "fig", "figs", "fig"]\n  let part = "fi" + "g"\n  let bs = [big(3), big(4)]\n  print(str(index_of(ws, part)) + " " + str(index_of(ws, "")) + " " + str(index_of(ws, "figs")) + " " + str(contains(ws, "pea")) + str(contains(ws, "pear")) + " " + str(index_of(bs, big(2) + big(2))) + " " + str(index_of([[1], [2]], [2])) + " " + str(index_of([some("a"), none], none)))\n}\n' > /dev/null
+both "2 1 3 falsetrue 1 1 1 "
+reg $? "index_of and contains on lists of texts, bigs, lists and options"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
