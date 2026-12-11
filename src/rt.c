@@ -62,17 +62,28 @@ static volatile int64_t tr_at;
 API int64_t tr_lines;
 #define TR_LINE_SLOTS (1 << 15)
 typedef struct { int64_t at; uint64_t n; } tr_line;
-static tr_line tr_line_blocks[TR_LINE_SLOTS], tr_line_ticks[TR_LINE_SLOTS];
-static void tr_line_hit(tr_line *tab, int64_t at) {
+static tr_line tr_line_blocks[TR_LINE_SLOTS], tr_line_ticks[TR_LINE_SLOTS], tr_line_copied[TR_LINE_SLOTS];
+static void tr_line_add(tr_line *tab, int64_t at, uint64_t n) {
   if (!at) return;
   uint64_t i = ((uint64_t)at * UINT64_C(0x9E3779B97F4A7C15)) >> 49;
   for (int tries = 0; tries < TR_LINE_SLOTS; tries++, i = (i + 1) & (TR_LINE_SLOTS - 1)) {
     if (tab[i].at == at || !tab[i].at) {
       tab[i].at = at;
-      tab[i].n++;
+      tab[i].n += n;
       return;
     }
   }
+}
+static void tr_line_hit(tr_line *tab, int64_t at) { tr_line_add(tab, at, 1); }
+static uint64_t tr_line_take(tr_line *tab, int64_t at) {
+  for (int j = 0; j < TR_LINE_SLOTS; j++) {
+    if (tab[j].at == at) {
+      uint64_t n = tab[j].n;
+      tab[j].n = 0;
+      return n;
+    }
+  }
+  return 0;
 }
 #endif
 
@@ -119,29 +130,24 @@ API void tr_lines_start(void) {
   pthread_create(&tr_line_thread, 0, tr_line_watch, 0);
 }
 /* Stops looking and hands over each line's counts. */
-API void tr_lines_dump(void (*f)(int64_t at, int64_t blocks, int64_t ticks)) {
+API void tr_lines_dump(void (*f)(int64_t at, int64_t blocks, int64_t ticks, int64_t copied)) {
   tr_line_stop = 1;
   pthread_join(tr_line_thread, 0);
   tr_lines = 0;
-  for (int i = 0; i < TR_LINE_SLOTS; i++) {
-    if (!tr_line_blocks[i].at) continue;
-    uint64_t ticks = 0;
-    for (int j = 0; j < TR_LINE_SLOTS; j++) {
-      if (tr_line_ticks[j].at == tr_line_blocks[i].at) {
-        ticks = tr_line_ticks[j].n;
-        tr_line_ticks[j].n = 0;
-      }
+  tr_line *tabs[3] = {tr_line_blocks, tr_line_ticks, tr_line_copied};
+  for (int t = 0; t < 3; t++) {
+    for (int i = 0; i < TR_LINE_SLOTS; i++) {
+      int64_t at = tabs[t][i].at;
+      if (!at || !tabs[t][i].n) continue;
+      uint64_t blocks = tr_line_take(tr_line_blocks, at), ticks = tr_line_take(tr_line_ticks, at);
+      f(at, (int64_t)blocks, (int64_t)ticks, (int64_t)tr_line_take(tr_line_copied, at));
     }
-    f(tr_line_blocks[i].at, (int64_t)tr_line_blocks[i].n, (int64_t)ticks);
-  }
-  for (int j = 0; j < TR_LINE_SLOTS; j++) {
-    if (tr_line_ticks[j].at && tr_line_ticks[j].n) f(tr_line_ticks[j].at, 0, (int64_t)tr_line_ticks[j].n);
   }
 }
 #ifdef TR_PROFILE
 static FILE *tr_profile_file;
-static void tr_profile_line(int64_t at, int64_t blocks, int64_t ticks) {
-  fprintf(tr_profile_file, "%lld %lld %lld\n", (long long)at, (long long)blocks, (long long)ticks);
+static void tr_profile_line(int64_t at, int64_t blocks, int64_t ticks, int64_t copied) {
+  fprintf(tr_profile_file, "%lld %lld %lld %lld\n", (long long)at, (long long)blocks, (long long)ticks, (long long)copied);
 }
 static void tr_profile_out(void) {
   const char *to = getenv("CAUDLE_LINES_OUT");
@@ -1540,8 +1546,12 @@ HOT int64_t tr_own(int64_t at) {
   }
   if (TR_H(w)->rc == 1) return w;
   int64_t c = tr_clone(w);
+  size_t items = TR_H(w)->kind == TR_LIST ? (size_t)((tr_list *)w)->len : TR_H(w)->kind == TR_REC ? TR_H(w)->words : TR_H(w)->kind == TR_MAP ? (size_t)((tr_map *)w)->used * 2 : 2;
   tr_copies++;
-  tr_copied += TR_H(w)->kind == TR_LIST ? (size_t)((tr_list *)w)->len : TR_H(w)->kind == TR_REC ? TR_H(w)->words : TR_H(w)->kind == TR_MAP ? (size_t)((tr_map *)w)->used * 2 : 2;
+  tr_copied += items;
+#ifdef TR_LINES
+  if (tr_lines) tr_line_add(tr_line_copied, tr_at, items);
+#endif
   tr_drop(w);
   *slot = c;
   return c;

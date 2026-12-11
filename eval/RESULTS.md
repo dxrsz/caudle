@@ -1813,3 +1813,75 @@ with and without the optimisation were identical on the 154 programs
 compared, which would show a wrongly skipped check even where nothing
 printed the value. Two sentences of the spec about copies were misleading
 and are fixed.
+
+## Depot and Quiver again, with the standard library
+
+The timed comparisons with Rust above were run before most of the standard
+library existed (json, csv, date, fmt, random, and many list and text
+functions). To see whether the library made development quicker, both
+queues were run again with the current tool: a fresh Claude Opus 5.5
+agent each, the same tickets, reference outputs, hidden variants and
+brief. Only the Caudle arm was run; the Rust figures are those above.
+
+| | time | lines | tool calls | new work | earlier still passing |
+|---|---|---|---|---|---|
+| Depot, this run | about 70 min | 10,951 | 468 | 71/72 | 2503/2556 |
+| Depot, first Caudle run | 66 min | 11,778 | 338 | 69/72 | 2500/2556 |
+| Depot, Rust | 94 min | 14,810 | 383 | 71/72 | 2503/2556 |
+| Quiver, this run | about 63 min | 9,715 | 336 | 55/55 | 1485/1485 |
+| Quiver, earlier Caudle runs | 53 and 57 min | 12,466 and 12,211 | 251 and 353 | 55/55 | 1485/1485 |
+| Quiver, Rust | 64 min | 12,074 | 293 | 55/55 | 1485/1485 |
+
+The library did not make development measurably quicker. Both runs
+finished within a few minutes of the earlier ones, and slightly behind
+them. Against Rust, Depot is still about a quarter quicker; Quiver, this
+time, is level. The programs are smaller (7% and about 20%), which is
+where the library shows.
+
+How far to trust the times: one run each; the two developers shared the
+machine, which the earlier runs did not; and the machine slept for two
+hours during each run's speed ticket (Quiver 55, Depot 70), so those two
+tickets are counted as the time the machine was awake (about 4 and 6
+minutes) and the totals are approximate. `results-library/` holds the raw
+per-ticket figures, in which those two tickets include the sleep. Token
+counts were not reported in a comparable form this time.
+
+Where the time went is clearer than the totals. Up to ticket 69 the Depot
+run was ahead of the earlier Caudle run throughout (41 minutes against 47
+at ticket 54, with Rust at 60). Both runs then lost minutes at the speed
+ticket, to copies the developer had written without seeing them:
+
+- Quiver: `let ix = g.indexes[name]`, then a change to
+  `g.indexes[name]`, copied the whole index on every node added: 23
+  seconds for the ticket's script. Found with the system's profiler, not
+  Caudle's.
+- Depot: undo kept a copy of the whole state before each command, and
+  the command's first change then copied it in full. `run --lines` and
+  `CAUDLE_COPY_STATS` found it; the developer rewrote undo as a history
+  of commands with a few saved states.
+
+Two changes followed. Compiled code now lets a local go after the last
+statement of its block that names it, so a holder that was only read from
+(Quiver's case) no longer causes a copy at all: 175 million items copied
+and 0.75 s become none and under 0.01 s on a small program of that
+shape. And `run --lines` ends with the lines that copied the most, when a
+worthwhile amount was copied, so the other kind (Depot's) is named
+without a second tool.
+
+The Quiver program is also slower than its predecessors on the hidden
+variant of the speed ticket (5.2 s, against 1.4 s on the example it was
+tuned on; the earlier run takes 0.8 s). That is the program, not the
+language: its shortest-path procedure looks through every node to find
+the nearest, and the variant asks for a longer path. `run --lines` puts
+71% of the time on three lines of that loop.
+
+What the developers found awkward, beyond the copies: names may not
+shadow; `var` and `for` cannot be field names; `return` and `?` are not
+allowed inside `with`; a constant or a context default must be a literal;
+an arm of a `match` on numbers used as a value is one expression;
+`replace` matches only text in the form `show` prints, and was said to
+say nothing sometimes when it did not match; `mv` renames every caller,
+which is not what is wanted when a name is being freed for a new function.
+What helped: contexts for request-wide settings, the errors naming every
+`match` a new variant must be added to, `add-field` and `add-param`,
+`find --uses`, and tests re-run only where a change could reach.

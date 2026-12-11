@@ -276,7 +276,11 @@ caudle replace 'to_text(t, "UTC")' 'to_text(t, zone)' --in report --dry-run
 ```
 
 It prints the lines it changes. The result is checked like any `put`, so an
-edit that breaks something changes nothing.
+edit that breaks something changes nothing. OLD is matched against what
+`show` prints, which is not always what was typed (`var t = 0` is shown as
+`var t: int = 0`, a long list one item to a line). When OLD is found
+nowhere the command fails (exit status 1) and prints the line most like
+it, as shown, to copy from.
 
 ### Scopes
 
@@ -1000,9 +1004,9 @@ continue
   calls. A recursion that never ends and keeps nothing for after each
   call may, in a release build, run for ever instead of faulting: the C
   compiler makes a loop of it.
-- `x += e` is stored, and shown by `caudle show`, as `x = x + e`. Because that
-  reads the left side twice, the left side may not contain a call: write
-  `let i = next(c)` and then `xs[i] += 5`.
+- `x += e` means `x = x + e`, and `caudle show` prints either as `x += e`.
+  Because that reads the left side twice, the left side may not contain a
+  call: write `let i = next(c)` and then `xs[i] += 5`.
 - `let _ = f()` discards a value. `_` may be used any number of times and
   cannot be read.
 
@@ -1316,16 +1320,26 @@ instead, where every such value is a block.
 
 A value held in two places is copied when one of them is changed. That is
 what makes `let before = table` safe, and it is also the usual cause of a
-program that is unexpectedly slow: a loop that takes a copy of a large
-list on each pass (`let before = table`, a struct that keeps it in a
-field) and then adds to the original copies the whole list each time. (One
-copy taken before the loop costs one copy.) Run compiled code or a built
-program (not `run --interp`) with `CAUDLE_COPY_STATS=1` to see how much
-was copied:
+program that is unexpectedly slow: a function that takes hold of a large
+list or map (`let before = table`, `let ix = g.indexes[name]`, a struct
+that keeps it in a field), then changes the original while the other name
+is still needed, copies the whole of it, on every call. A name stops
+holding its value after the last statement of its block that uses it, so
+one that was only read from earlier costs nothing; what copies is a holder
+used again after the change (or kept in a struct or a list). When any
+amount worth noticing was copied, `run --lines` ends with the lines that
+did it:
+
+```
+  items copied because a value about to be changed was held somewhere else too (1259400 in all):
+    100.0%     1259400  graph::add, line 3: g.indexes[name].entries[key] = [id]
+```
+
+The line named is the change; the holder is above it. Read what you need
+from the holder before the change, or change first and read after. For
+the total alone, run compiled code or a built program (not `run
+--interp`) with `CAUDLE_COPY_STATS=1`:
 `[copies] 600 values were copied ... 180000000 items in all (1440.0 MB)`.
-If the number is large, find the second holder (a `let` of the whole
-value, a struct that still has it in a field) and drop it, or read what you
-need from it first.
 
 `CAUDLE_RC_STATS=1` prints, as the program ends, how many blocks of memory
 it made and how many were never freed (none, unless the tool has a bug);

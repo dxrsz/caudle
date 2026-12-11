@@ -487,6 +487,23 @@ impl<'a> Pr<'a> {
     /// The right-hand side of a statement. A list too long for one line is
     /// written one item to a line, so that a table of data can be read, and
     /// changed a line at a time.
+    /// For `target = target OP more`: the operator and `more`.
+    fn compound<'e>(&self, target: &Expr, v: &'e Expr) -> Option<(&'static str, &'e Expr)> {
+        let (l, r) = match &v.kind {
+            EK::Bin(_, l, r) => (&**l, &**r),
+            EK::Call(_, args, _) if args.len() == 2 => (&args[0], &args[1]),
+            _ => return None,
+        };
+        let t = self.expr(target, 1);
+        if self.expr(l, 20) != t {
+            return None;
+        }
+        let whole = self.expr(v, 1);
+        let rest = whole.strip_prefix(&t)?.strip_prefix(' ')?;
+        let sym = ["+", "-", "*", "/", "%", "|", "&", "^"].into_iter().find(|s| rest.strip_prefix(s).is_some_and(|x| x.starts_with(' ')))?;
+        Some((sym, r))
+    }
+
     fn rhs(&self, e: &Expr, pad: &str, before: usize) -> String {
         let flat = self.expr(e, 1);
         let EK::ListLit(items) = &e.kind else { return flat };
@@ -541,6 +558,12 @@ impl<'a> Pr<'a> {
                     let t = ty.as_ref().map(|t| format!(": {}", self.ty(t))).unwrap_or_default();
                     out.push_str(&format!("{pad}{kw} {name}{t} = {v}\n"));
                 }
+            }
+            // `a = a + b` is how `a += b` is kept, and is shown as that again.
+            SK::Assign(target, v) if !py && self.sugar && !has_call(target) && self.compound(target, v).is_some() => {
+                let (sym, more) = self.compound(target, v).unwrap();
+                let t = self.expr(target, 1);
+                out.push_str(&format!("{pad}{t} {sym}= {}\n", self.rhs(more, &pad, t.len() + 4)));
             }
             SK::Assign(t, v) => {
                 let t = self.expr(t, 1);

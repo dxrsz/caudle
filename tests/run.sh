@@ -412,7 +412,7 @@ st index | grep -q '^  sort::    (3 definitions)$' && st index geo::sort | grep 
 [ "$(st find --reaches area | wc -l | tr -d ' ')" = 5 ] && st find --reaches geo::area | grep -q 'fn main()' && st find --in geo --text 'area(' | grep -q 'return ::area(w, h)'; reg $? "find by what is reached and by text"
 st show geo:: > "$W/geo.cdl" && [ "$(grep -c '^fn \|^enum ' "$W/geo.cdl")" = 6 ] && st put "$W/geo.cdl" | grep -q '6 definition(s) submitted are the same as stored'; reg $? "a scope shown and put back is unchanged"
 cp -R "$SD/defs" "$W/defs.before"
-st mv geo::sort:: ranking:: > /dev/null && [ "$(diff -r "$W/defs.before" "$SD/defs" | grep -c '^diff')" = 3 ] && [ "$(st run --interp --no-warm | head -1)" = "lens 4 of 3" ] && st show ranking::biggest | grep -q 'area + len(s)'; reg $? "moving a scope rewrites only the moved definitions"
+st mv geo::sort:: ranking:: > /dev/null && [ "$(diff -r "$W/defs.before" "$SD/defs" | grep -c '^diff')" = 3 ] && [ "$(st run --interp --no-warm | head -1)" = "lens 4 of 3" ] && st show ranking::biggest | grep -q 'area += len(s)'; reg $? "moving a scope rewrites only the moved definitions"
 st show ranking::before | grep -q 'geo::area(a) > geo::area(b)'; reg $? "after the move, names are written as the new scope needs"
 st show --all | st put | grep -q '11 definition(s) submitted are the same as stored'; reg $? "everything shown and put back is unchanged after the move"
 st mv ranking:: :: 2>&1 | grep -q 'is taken'; reg $? "a scope move that would collide is refused"
@@ -937,5 +937,18 @@ r4 'fn pick(n: int) -> int {\n  if n > 0 {\n    return n * 2\n  }\n  print("bad"
 
 r4 'fn rep(n: int) -> text {\n  var s = ""\n  for i in 0..n { s = s + "ab" }\n  return s\n}\ntest long { expect rep(400) + "x" + rep(300) == rep(400) + "y" + rep(300) }\ntest short { expect [1, 2] == [1, 3] }\n' > "$W/o" 2>&1
 grep -q 'they first differ at character 802' "$W/o" && grep -q 'bababx.*(1403 characters in all)' "$W/o" && grep -q 'left:  \[1, 2\]' "$W/o" && [ "$(grep 'left:' "$W/o" | wc -c)" -lt 600 ]; reg $? "a failed expect shows long values around where they first differ"
+
+r4 'struct Ix { entries: map[text, list[int]] }\nstruct G { ixs: map[text, Ix], n: int, seen: int }\nfn add(mut g: G, name: text, key: text, id: int) {\n  let ix = g.ixs[name]\n  let old = get(ix.entries, key, [])\n  g.ixs[name].entries[key] = old + [id]\n  g.n += 1\n}\nfn add_held(mut g: G, name: text, key: text, id: int) {\n  let ix = g.ixs[name]\n  g.ixs[name].entries[key] = [id]\n  g.seen += len(ix.entries)\n}\nfn main() {\n  var g = G { ixs: {"a": Ix { entries: {} }}, n: 0, seen: 0 }\n  for i in 0..3000 { add(g, "a", "k" + str(i % 1000), i) }\n  let f = |x: int| x + g.n\n  let h = f\n  print(str(g.n) + " " + str(f(1)) + " " + str(len(g.ixs["a"].entries["k7"])))\n  if args() == ["held"] {\n    for i in 0..600 { add_held(g, "a", "h" + str(i), i) }\n    print(g.seen)\n  }\n  print(h(2))\n}\n' > /dev/null
+both "3000 3001 3 3002 "; a=$?
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/early" > /dev/null 2>&1; "$T" --db "$W/r4.db" warm > /dev/null 2>&1
+CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 CAUDLE_COPY_STATS=1 "$W/early" > "$W/o" 2>&1; CAUDLE_COPY_STATS=1 "$T" --db "$W/r4.db" run > "$W/o2" 2>&1
+[ $a = 0 ] && grep -q '^\[copies\] 0 values' "$W/o" && grep -q ' 0 never freed' "$W/o" && grep -q '^\[copies\] 0 values' "$W/o2"; reg $? "a local is let go after the last line that names it: a leftover one copies nothing"
+"$T" --db "$W/r4.db" run --lines -- held > "$W/o" 2>&1
+grep -q 'items copied because a value about to be changed was held somewhere else too' "$W/o" && sed -n '/items copied/,$p' "$W/o" | sed -n 2p | grep -q 'add_held, line 3: g.ixs\[name\].entries\[key\] = \[id\]'; reg $? "run --lines names the line that copied the most"
+
+r4 'struct P { n: int, s: text }\nfn main() {\n  var t = 0\n  var p = P { n: 1, s: "" }\n  var m = 5\n  var xs = [4, 5]\n  for x in xs {\n    t += x\n    t = t - x - 1\n    t = x + t\n    p.n *= x + 1\n    p.s += "a"\n    m |= 8\n    m = m % 3\n    t = t - (x - 1)\n  }\n  xs[0] -= 2\n  print(str(t) + " " + str(p.n) + p.s + " " + str(m) + " " + str(xs[0]))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show main > "$W/o"; both "0 30aa 0 2 " && grep -q '^    t += x$' "$W/o" && grep -q '^    t = t - x - 1$' "$W/o" && grep -q '^    t = x + t$' "$W/o" && grep -q '^    p.n \*= x + 1$' "$W/o" && grep -q '^    p.s += "a"$' "$W/o" && grep -q '^    m |= 8$' "$W/o" && grep -q '^    m %= 3$' "$W/o" && grep -q '^    t -= x - 1$' "$W/o" && grep -q '^  xs\[0\] -= 2$' "$W/o"; reg $? "a compound assignment is shown as one, and only what is one"
+"$T" --db "$W/r4.db" replace 'var t = 0' 'var t = 1' > "$W/o" 2>&1; a=$?; "$T" --db "$W/r4.db" replace 'zzz' 'y' > "$W/o2" 2>&1
+[ "$a $?" = "1 1" ] && grep -q 'the line most like it is in `main`' "$W/o" && grep -q '^    var t: int = 0$' "$W/o" && ! grep -q 'most like' "$W/o2" && "$T" --db "$W/r4.db" replace 't += x' 't += x * 1' | grep -q '+ t += x \* 1'; reg $? "replace that finds nothing fails and shows the nearest line as show prints it"
 
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

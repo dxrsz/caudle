@@ -235,13 +235,13 @@ unsafe extern "C" fn where_hook(at: i64) {
 }
 
 /// What `run --lines` counted for each line: where, blocks made, timer ticks.
-static mut LINES: Vec<(i64, i64, i64)> = Vec::new();
+static mut LINES: Vec<(i64, i64, i64, i64)> = Vec::new();
 
-unsafe extern "C" fn line_hook(at: i64, blocks: i64, ticks: i64) {
-    (*(&raw mut LINES)).push((at, blocks, ticks));
+unsafe extern "C" fn line_hook(at: i64, blocks: i64, ticks: i64, copied: i64) {
+    (*(&raw mut LINES)).push((at, blocks, ticks, copied));
 }
 
-static mut LINES_DUMP: Option<unsafe extern "C" fn(unsafe extern "C" fn(i64, i64, i64))> = None;
+static mut LINES_DUMP: Option<unsafe extern "C" fn(unsafe extern "C" fn(i64, i64, i64, i64))> = None;
 
 extern "C" fn lines_at_exit() {
     unsafe {
@@ -276,9 +276,9 @@ fn line_at(dir: &std::path::Path, names: &[String], at: i64) -> Option<(String, 
 /// those that made the most blocks.
 fn report_lines(dir: &std::path::Path, names: &[String]) {
     let counts = unsafe { std::mem::take(&mut *(&raw mut LINES)) };
-    let (blocks, ticks): (i64, i64) = counts.iter().fold((0, 0), |a, c| (a.0 + c.1, a.1 + c.2));
-    let show = |title: String, key: &dyn Fn(&(i64, i64, i64)) -> i64, total: i64| {
-        let mut top: Vec<&(i64, i64, i64)> = counts.iter().filter(|c| key(c) > 0).collect();
+    let (blocks, ticks, copied): (i64, i64, i64) = counts.iter().fold((0, 0, 0), |a, c| (a.0 + c.1, a.1 + c.2, a.2 + c.3));
+    let show = |title: String, key: &dyn Fn(&(i64, i64, i64, i64)) -> i64, total: i64| {
+        let mut top: Vec<&(i64, i64, i64, i64)> = counts.iter().filter(|c| key(c) > 0).collect();
         top.sort_by_key(|c| (-key(c), c.0));
         eprintln!("{title}");
         for c in top.iter().take(12) {
@@ -292,6 +292,11 @@ fn report_lines(dir: &std::path::Path, names: &[String]) {
     eprintln!("[lines] where the program was, {ticks} times looked at 1 ms apart (a line is charged for the built-ins it calls and for what it frees):");
     show("  time:".into(), &|c| c.2, ticks);
     show(format!("  blocks made ({blocks} in all):"), &|c| c.1, blocks);
+    // Worth a section only when it is a real share of the work: a program
+    // makes many small copies in the ordinary way.
+    if copied >= 100_000 {
+        show(format!("  items copied because a value about to be changed was held somewhere else too ({copied} in all):"), &|c| c.3, copied);
+    }
 }
 
 fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Option<usize>, lines: bool) -> R<()> {
@@ -381,7 +386,7 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     if lines {
         // (Reported however the program ends: by returning, `exit` or a fault.)
         unsafe {
-            LINES_DUMP = Some(std::mem::transmute::<_, unsafe extern "C" fn(unsafe extern "C" fn(i64, i64, i64))>(native::sym(rt_lib, "tr_lines_dump")?));
+            LINES_DUMP = Some(std::mem::transmute::<_, unsafe extern "C" fn(unsafe extern "C" fn(i64, i64, i64, i64))>(native::sym(rt_lib, "tr_lines_dump")?));
             *(native::sym(rt_lib, "tr_ending")? as *mut extern "C" fn()) = lines_at_exit;
         }
     }
@@ -731,8 +736,8 @@ fn run_lines(db: &mut Db, given: &[String]) -> R<()> {
     let text = std::fs::read_to_string(&counts).unwrap_or_default();
     for l in text.lines() {
         let v: Vec<i64> = l.split(' ').filter_map(|x| x.parse().ok()).collect();
-        if let [at, blocks, ticks] = v[..] {
-            unsafe { (*(&raw mut LINES)).push((at, blocks, ticks)) };
+        if let [at, blocks, ticks, copied] = v[..] {
+            unsafe { (*(&raw mut LINES)).push((at, blocks, ticks, copied)) };
         }
     }
     report_lines(&dir, &names);
@@ -1076,14 +1081,19 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
     db.load(&ids)?;
     let (mut text, mut defs, mut lines) = (String::new(), 0, 0);
     let mut sample = Vec::new();
+    let mut seen: Vec<(String, String)> = Vec::new();
     for id in ids {
         let item = db.shown(id);
         let scope = syntax::scope_of(&item.name).to_string();
         let user = |n: &str| db.lookup(&scope, n).is_some();
         let shown = print::Pr { user: &user, ..print::short() }.item(&item);
         if !shown.contains(old.as_str()) {
+            if defs == 0 {
+                seen.push((item.name.clone(), shown));
+            }
             continue;
         }
+        seen.clear();
         defs += 1;
         // What goes and what comes, as whole lines: the text may span
         // several, in either direction.
@@ -1133,8 +1143,33 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         text.push('\n');
     }
     if defs == 0 {
-        println!("`{old}` appears in no definition{}", if scope.is_empty() { String::new() } else { format!(" in `{scope}`") });
-        return Ok(());
+        // The usual cause is text as it was written, not as it is shown:
+        // the line most like it says which.
+        let words = |l: &str| -> Vec<String> { l.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_string).collect() };
+        let first = old.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let want = words(first);
+        let mut best: Option<(usize, String, String)> = None;
+        for (name, shown) in &seen {
+            for l in shown.lines() {
+                let mut have = words(l);
+                let mut both = 0;
+                for w in &want {
+                    if let Some(k) = have.iter().position(|h| h == w) {
+                        have.swap_remove(k);
+                        both += 1;
+                    }
+                }
+                // (Most of the words asked for, and not a much longer line.)
+                if both * 10 >= want.len() * 7 && both * 2 > have.len() && best.as_ref().is_none_or(|b| both * 100 - have.len() > b.0) {
+                    best = Some((both * 100 - have.len(), name.clone(), l.trim().to_string()));
+                }
+            }
+        }
+        let near = match best {
+            Some((_, name, line)) if want.len() >= 2 => format!("\nthe line most like it is in `{name}`:\n    {line}\n`replace` matches text as `show` prints it"),
+            _ => String::new(),
+        };
+        return Err(format!("`{old}` appears in no definition{}{near}\nnothing was changed", if scope.is_empty() { String::new() } else { format!(" in `{scope}`") }));
     }
     println!("{lines} line(s) in {defs} definition(s):");
     for s in &sample {

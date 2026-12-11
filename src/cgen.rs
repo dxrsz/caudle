@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-61";
+pub const VERSION: &str = "cgen-62";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -570,6 +570,23 @@ struct Lifted {
     own: String,
     /// The list as the loop writes it.
     whole: Expr,
+}
+
+/// Whether a statement names this local anywhere, a function written in
+/// it that copies the local in included.
+fn names_local(s: &Stmt, slot: usize) -> bool {
+    let found = std::cell::Cell::new(false);
+    walk(
+        std::slice::from_ref(s),
+        &mut |e| match &e.kind {
+            EK::Local(_, at) if *at == slot => found.set(true),
+            EK::Call(_, _, Callee::Local(at)) if *at == slot => found.set(true),
+            EK::Lambda(l) if l.captures.iter().any(|c| matches!(c.1.kind, EK::Local(_, at) if at == slot)) => found.set(true),
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    found.get()
 }
 
 /// Calls `f` on every expression in a block, however deep, and `g` on
@@ -2036,11 +2053,46 @@ impl<'a> Gen<'a> {
     fn block(&mut self, body: &[Stmt]) {
         self.scopes.push(Vec::new());
         self.ind += 1;
-        for s in body {
-            self.stmt(s);
-        }
+        self.stmts(body);
         self.end_scope();
         self.ind -= 1;
+    }
+
+    /// The statements of a block. A local declared here is dropped after
+    /// the last statement that names it, not at the end of the block: what
+    /// it held is then no longer held twice, and a change to the place it
+    /// was read from does not copy.
+    fn stmts(&mut self, body: &[Stmt]) {
+        let mut early: Vec<Vec<usize>> = vec![Vec::new(); body.len()];
+        if std::env::var("CAUDLE_NO_EARLY").is_err() {
+            for (i, s) in body.iter().enumerate() {
+                let slots: Vec<usize> = match &s.kind {
+                    SK::Let { slot, .. } => vec![*slot],
+                    SK::LetTuple { names, .. } => names.iter().map(|n| n.1).collect(),
+                    _ => Vec::new(),
+                };
+                for slot in slots {
+                    if !self.owns.get(slot).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let last = (i + 1..body.len()).rev().find(|j| names_local(&body[*j], slot)).unwrap_or(i);
+                    if last + 1 < body.len() {
+                        early[last].push(slot);
+                    }
+                }
+            }
+        }
+        for (j, s) in body.iter().enumerate() {
+            self.stmt(s);
+            for slot in &early[j] {
+                let free = self.free_of(*slot);
+                let scope = self.scopes.last_mut().unwrap();
+                if let Some(k) = scope.iter().position(|f| *f == free) {
+                    scope.remove(k);
+                    self.line(&free);
+                }
+            }
+        }
     }
 
     /// Before leaving by `return`, `break` or `continue`: gives back the old
@@ -2870,9 +2922,7 @@ impl<'a> Gen<'a> {
         // The function's own block: it drops the parameters it owns.
         self.scopes = vec![(0..n).filter(|i| self.owns[*i]).map(|i| self.free_of(i)).collect()];
         self.ind += 1;
-        for s in &f.body {
-            self.stmt(s);
-        }
+        self.stmts(&f.body);
         self.end_scope();
         self.ind -= 1;
         let body = std::mem::take(&mut self.out);
