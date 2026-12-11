@@ -118,6 +118,19 @@ fn get[V](m: Map[V], k: int, default: V) -> V {
   return default
 }
 
+// Puts `v` for `k` and gives back the value that was there; `k` must be in the map. For changing a value
+// that holds a list or a map without copying it: take it out with a small stand-in, change it, and put it back
+// (`var lv = sorted::put(m, k, empty)`, `push(lv.ids, id)`, `sorted::put(m, k, lv)`: the second call's result is the stand-in).
+fn put[V](mut m: Map[V], k: int, v: V) -> V {
+  if len(m.firsts) == 0 { fault("sorted put: the map has no key " + str(k)) }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i >= len(m.ks[c]) || m.ks[c][i] != k { fault("sorted put: the map has no key " + str(k)) }
+  let old = m.vs[c][i]
+  m.vs[c][i] = v
+  return old
+}
+
 // The value for `k`, or `none`.
 fn find[V](m: Map[V], k: int) -> option[V] {
   if len(m.firsts) == 0 { return none }

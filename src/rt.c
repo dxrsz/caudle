@@ -2494,6 +2494,7 @@ API int64_t tr_remove_file(int64_t p) { (void)p; return tr_nowhere(); }
 API int64_t tr_now(void) { return tr_nowhere(); }
 API int64_t tr_clock(void) { return tr_nowhere(); }
 API int64_t tr_eprint(int64_t t) { (void)t; return tr_nowhere(); }
+API int64_t tr_printed(void) { return tr_nowhere(); }
 API int64_t tr_exit(int64_t c) { (void)c; return tr_nowhere(); }
 #else
 #include <dirent.h>
@@ -2615,6 +2616,23 @@ API int64_t tr_clock(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return tr_w((double)ts.tv_sec + (double)ts.tv_nsec / 1e9);
+}
+
+/* In a test, whose standard output is a file made for it: what has been
+ * printed since the test began, or since this was last asked. */
+API int64_t tr_printed(void) {
+  static off_t at;
+  struct stat st;
+  fflush(stdout);
+  if (fstat(1, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < at) tr_die("printed() is only for tests");
+  size_t n = (size_t)(st.st_size - at);
+  char *buf = tr_mem_bytes(n + 1);
+  ssize_t got = pread(1, buf, n, at);
+  if (got < 0) tr_die("printed() is only for tests");
+  at += got;
+  int64_t t = tr_text_new((int64_t)buf, (int64_t)got);
+  tr_free_block(buf);
+  return t;
 }
 
 API int64_t tr_eprint(int64_t tw) {

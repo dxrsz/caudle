@@ -547,7 +547,8 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
             }
             native::flush_c_stdout();
             // Made here, empty, and handed to the test as its standard output.
-            let printed_file = std::fs::File::create(&printed_path).ok();
+            // (Readable too: `printed()` reads back what the test has printed.)
+            let printed_file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&printed_path).ok();
             let pid = fork();
             if pid < 0 {
                 return Err("cannot run tests: fork failed".into());

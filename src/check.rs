@@ -194,6 +194,7 @@ pub const RT: &[(&str, usize)] = &[
     ("has_line", 0),
     ("read_line", 0),
     ("write", 1),
+    ("printed", 0),
     ("trim_left", 1),
     ("trim_right", 1),
     ("bit_and", 2),
@@ -4265,6 +4266,10 @@ impl<'a> Ck<'a> {
             ("has_line", []) => ("has_line", Bool),
             ("read_line", []) => ("read_line", Text),
             ("write", [Text]) => ("write", Unit),
+            ("printed", []) if !self.in_test => {
+                return e(line, "`printed()` is only for tests: it is what the test has printed since it began, or since it last asked".into());
+            }
+            ("printed", []) => ("printed", Text),
             ("bit_and", [Int, Int]) => ("bit_and", Int),
             ("bit_or", [Int, Int]) => ("bit_or", Int),
             ("bit_xor", [Int, Int]) => ("bit_xor", Int),
@@ -4381,6 +4386,7 @@ fn usage(name: &str) -> &'static str {
         "has_line" => "has_line() -> bool",
         "read_line" => "read_line() -> text",
         "write" => "write(text)",
+        "printed" => "printed() -> text",
         "bit_and" | "bit_or" | "bit_xor" => "(int, int) -> int",
         "shift_left" | "shift_right" => "(int, number of bits) -> int",
         "words" => "words(text) -> list[text]",

@@ -2572,8 +2572,10 @@ and six times the memory. What was done about the report:
   now says what to expect. (The report of program output on standard
   error was the shell's doing, not the tool's.)
 
-Not done: changing a `sorted::Map` value where it is, a set type, a way
-for a test to read what was printed.
+Then two of the three things left over: `sorted::put(m, k, v)` exchanges
+a value (take it out with a stand-in, change it, put it back: no copy
+of a list inside it), and a test can compare `printed()`, what it has
+printed so far. Not done: a set type.
 
 ## Round thirty-nine, generated: the same fault, and one more
 
