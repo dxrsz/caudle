@@ -257,9 +257,31 @@ static void tr_copy_note(void) {
           (double)tr_copied * 8 / 1e6, tr_copies);
 }
 
+#ifndef __wasm__
+/* CAUDLE_TIME_LIMIT=N ends the program as a fault once it has run N
+ * seconds (`caudle run --limit N` sets it): for a program that may not
+ * end, run where nothing else would stop it. */
+static char tr_limit_msg[96];
+static void tr_timed_out(int sig) {
+  (void)sig;
+  ssize_t n = write(2, tr_limit_msg, strlen(tr_limit_msg));
+  (void)n;
+  _exit(2);
+}
+#endif
+
 static void tr_mem_init(void) {
   tr_mem_ready = 1;
 #ifndef __wasm__
+  {
+    const char *limit = getenv("CAUDLE_TIME_LIMIT");
+    int secs = limit ? atoi(limit) : 0;
+    if (secs > 0) {
+      snprintf(tr_limit_msg, sizeof tr_limit_msg, "fault: the time limit of %d s has passed\n", secs);
+      signal(SIGALRM, tr_timed_out);
+      alarm((unsigned)secs);
+    }
+  }
   {
     const char *whole = getenv("CAUDLE_MAP_WHOLE");
     tr_map_whole = whole && *whole && strcmp(whole, "0") != 0;
@@ -3504,9 +3526,10 @@ static const char *tr_show_at(tr_show *o, const char *p, int64_t w) {
       tr_drop(t);
       return p;
     }
-    case 't': tr_show_text(o, w); return p;
+    case 't': TR_USE(w); tr_show_text(o, w); return p;
     case 'L': {
       const tr_list *l = (const tr_list *)w;
+      TR_USE(w);
       int64_t k = TR_H(w)->words;
       const char *end = tr_show_skip(o, p);
       TR_PUTS(o, "[");

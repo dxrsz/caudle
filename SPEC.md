@@ -26,7 +26,7 @@ directory is `$CAUDLE_DB`, or `./caudle.db`.
 | `caudle replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. Several pairs, `replace OLD1 NEW1 OLD2 NEW2 ...`, are still one write, checked and tested once: edits that only check together go in together. The pairs are applied to each definition in the order given, so a later pair sees what an earlier one wrote; a pair that matches nothing anywhere fails the command. |
 | `caudle test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test; `--list` says where each stands; `--uncovered [SCOPE]` lists the functions no passing test called when it last ran. |
 | `caudle deps NAME` / `caudle users NAME` | What NAME relies on / what relies on NAME. |
-| `caudle run [-- ARG...]` | Run `fn main()`. Standard input and output are the program's; what follows `--` is its `args()`. Code runs compiled where it can; anything just edited is interpreted for that run. |
+| `caudle run [-- ARG...]` | Run `fn main()`. Standard input and output are the program's; what follows `--` is its `args()`. Code runs compiled where it can; anything just edited is interpreted for that run. `caudle run --limit 10` ends a program that has not finished in ten seconds, as a fault (`fault: the time limit of 10 s has passed`, exit status 2); a built program takes the same from `CAUDLE_TIME_LIMIT=10 ./prog`. |
 
 `caudle COMMAND --help` prints that command's options. Other commands exist (`view`, `check`, `status`, `warm`, `build -o FILE`,
 `reindex`; see `caudle help`) but are not needed to write programs.

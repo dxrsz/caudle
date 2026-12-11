@@ -1197,4 +1197,7 @@ reg $? "a refused add-field, add-param or replace says nothing of success"
 r4 'fn main() {\n  print(starts_with("abc", "bc", 1))\n}\n' > /dev/null
 "$T" --db "$W/r4.db" show main > "$W/sw.cdl"; grep -q 'starts_with("abc", "bc", 1)' "$W/sw.cdl" && "$T" --db "$W/r4.db" put "$W/sw.cdl" 2>&1 | grep -q unchanged && both "true "
 reg $? "starts_with at a position is shown as it is written"
+r4 'fn main() {\n  var n = 0\n  var xs = [1]\n  while true {\n    n += xs[0]\n  }\n}\n' > /dev/null
+"$T" --db "$W/r4.db" run --interp --no-warm --limit 1 2>&1 | grep -q "fault: the time limit of 1 s has passed" && "$T" --db "$W/r4.db" build -o "$W/tl" > /dev/null 2>&1 && { CAUDLE_TIME_LIMIT=1 "$W/tl" 2> "$W/tl.err"; [ $? = 2 ]; } && grep -q "time limit of 1 s" "$W/tl.err" && "$T" --db "$W/r4.db" run --limit 2>&1 | grep -q "takes a number of seconds"
+reg $? "a time limit ends a program that does not, as a fault, interpreted and built"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

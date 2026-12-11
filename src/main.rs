@@ -60,13 +60,15 @@ read
   reindex             rebuild the index from defs/ (after changing defs/ with git)
 
 run
-  run [--interp] [--no-warm] [--stats] [--lines]
+  run [--interp] [--no-warm] [--stats] [--lines] [--limit SECONDS]
                       run `main`: compiled code where it is current, the
                       interpreter for anything edited since; then compile the
                       rest in the background (unless --no-warm).
                       --mix 0|1 interprets every other function, for testing
                       --lines lists, as it ends, the lines the most time
                       was spent on and those that made the most blocks
+                      --limit N ends the program as a fault after N seconds
+                      (a built program: CAUDLE_TIME_LIMIT=N ./prog)
   warm                compile every function that is not current
   build -o FILE       optimised standalone executable
   build --wasm DIR NAME...
@@ -1425,8 +1427,16 @@ fn real_main() -> R<()> {
         let _ = std::fs::remove_file(dir.join("index"));
     }
     if cmd == "run" {
-        if let Some(bad) = rest.iter().take_while(|a| *a != "--").find(|a| !["--interp", "--no-warm", "--stats", "--lines", "--mix", "0", "1"].contains(&a.as_str())) {
-            return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats, --lines and --mix 0|1, then `--` and the program's own arguments"));
+        let flags: Vec<&String> = rest.iter().take_while(|a| *a != "--").collect();
+        let after_limit = |i: usize| i > 0 && flags[i - 1] == "--limit" && flags[i].parse::<u32>().is_ok_and(|n| n > 0);
+        if let Some((_, bad)) = flags.iter().enumerate().find(|(i, a)| !["--interp", "--no-warm", "--stats", "--lines", "--mix", "--limit", "0", "1"].contains(&a.as_str()) && !after_limit(*i)) {
+            return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats, --lines, --limit SECONDS and --mix 0|1, then `--` and the program's own arguments"));
+        }
+        if let Some(i) = flags.iter().position(|a| *a == "--limit") {
+            match flags.get(i + 1).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n > 0) {
+                Some(n) => std::env::set_var("CAUDLE_TIME_LIMIT", n.to_string()),
+                None => return Err("`run --limit` takes a number of seconds: `caudle run --limit 10`".into()),
+            }
         }
     }
     let writes = matches!(cmd.as_str(), "put" | "rm" | "mv" | "add-param" | "rm-param" | "replace" | "add-field" | "rm-field");
