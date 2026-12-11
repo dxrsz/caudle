@@ -490,17 +490,20 @@ impl<'a> Pr<'a> {
     /// changed a line at a time.
     /// For `target = target OP more`: the operator and `more`.
     fn compound<'e>(&self, target: &Expr, v: &'e Expr) -> Option<(&'static str, &'e Expr)> {
+        self.compound_at(&self.expr(target, 1), v)
+    }
+
+    fn compound_at<'e>(&self, t: &str, v: &'e Expr) -> Option<(&'static str, &'e Expr)> {
         let (l, r) = match &v.kind {
             EK::Bin(_, l, r) => (&**l, &**r),
             EK::Call(_, args, _) if args.len() == 2 => (&args[0], &args[1]),
             _ => return None,
         };
-        let t = self.expr(target, 1);
         if self.expr(l, 20) != t {
             return None;
         }
         let whole = self.expr(v, 1);
-        let rest = whole.strip_prefix(&t)?.strip_prefix(' ')?;
+        let rest = whole.strip_prefix(t)?.strip_prefix(' ')?;
         let sym = ["+", "-", "*", "/", "%", "|", "&", "^"].into_iter().find(|s| rest.strip_prefix(s).is_some_and(|x| x.starts_with(' ')))?;
         Some((sym, r))
     }
@@ -694,7 +697,15 @@ impl<'a> Pr<'a> {
                 // assignment is what must be read back.
                 if let EK::Call(n, a, _) = &x.kind {
                     if n == "@map_set" && a.len() == 3 && (self.sugar || matches!(a[2].kind, EK::Try(_))) {
-                        out.push_str(&format!("{pad}{}[{}] = {}\n", self.expr(&a[0], 11), self.expr(&a[1], 1), self.expr(&a[2], 1)));
+                        let t = format!("{}[{}]", self.expr(&a[0], 11), self.expr(&a[1], 1));
+                        // (`m[k] = m[k] + v` is how `m[k] += v` is kept.)
+                        if self.sugar && !self.py && !has_call(&a[0]) && !has_call(&a[1]) {
+                            if let Some((sym, more)) = self.compound_at(&t, &a[2]) {
+                                out.push_str(&format!("{pad}{t} {sym}= {}\n", self.expr(more, 1)));
+                                return;
+                            }
+                        }
+                        out.push_str(&format!("{pad}{t} = {}\n", self.expr(&a[2], 1)));
                         return;
                     }
                 }

@@ -388,7 +388,7 @@ same memory, and only a change to a value that is still shared copies it
 (one level: the list, not what its items hold).
 
 **What can be changed.** A change (`x.f = v`, `xs[i] = v`, `m[k] = v`, `push`,
-`pop`, `insert`, `remove_at`, `remove`, `reverse`, `sort`, `sort_by`,
+`pop`, `insert`, `remove_at`, `remove`, `reverse`, `sort`, `sort_by`, `sort_by_key`,
 `truncate`, `reserve`, `clear`, `swap`, `extend`, `heap_push`, `heap_pop`) is made to a `var`, to a `mut` parameter, or to a
 field, item or map entry of one, as deep as you like:
 `album.songs[i].tags["mood"] = 2`. Everything else never changes, and the
@@ -1125,15 +1125,15 @@ Lists:
 | `push(xs, v)` | Appends `v`. |
 | `pop(xs)` | Removes and returns the last item. Fault if empty. |
 | `insert(xs, i, v)` | Inserts `v` before position `i` (`i` may equal `len(xs)`). |
-| `remove_at(xs, i)` | Removes and returns the item at `i`; later items move down. Taking the first, `remove_at(xs, 0)`, does not move the rest: a list pushed at the end and taken from at the front is a queue, at no cost per item. |
+| `remove_at(xs, i)` | Removes and returns the item at `i`; later items move down. Taking the first of a list of more than 16 items, `remove_at(xs, 0)`, does not move the rest: a list pushed at the end and taken from at the front is a queue, at no cost per item. |
 | `slice(xs, from, to)` | A new list of positions `from` up to but not including `to`. |
 | `reverse(xs)` | Reverses in place. |
 | `reserve(xs, n)` | Makes room in the list for `n` more items now, so that adding them moves nothing. Changes nothing you can see; only worth it before a long run of `push` whose length is known. Faults if `n` is negative. |
 | `truncate(xs, n)` | Keeps the first `n` items in place, and the list's room: filling it again allocates nothing. Faults if `n` is negative or more than `len(xs)`. |
 | `repeat(v, n)` | A new list of `n` copies of `v`. `repeat(repeat(0, cols), rows)` is a grid whose rows are separate. |
-| `sort(xs)` | Sorts a `list[int]`, `list[float]` or `list[text]` in place, ascending (text in byte order; a float that is not a number comes last). |
+| `sort(xs)` | Sorts a `list[int]`, `list[float]` or `list[text]` in place, ascending (text in byte order; a float that is not a number comes last; -0.0 and 0.0 are equal). |
 | `order(xs)` | For a `list[int]`, `list[float]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
-| `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the **name** of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`. Stable. |
+| `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the **name** of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`. Stable. (A rule that contradicts itself still leaves every item in the list, in some order.) |
 | `heap_push(h, v)`, `heap_pop(h)` | Treat a `list[int]` as a priority queue: `heap_pop` removes and returns the smallest value. To queue pairs, pack them into one int, such as `cost * 100000 + cell`. |
 
 ```
@@ -1176,7 +1176,8 @@ not an error at `put`); to count, write `m[k] = get(m, k, 0) + 1`. A map or
 list held in a struct field is used the same way: `book.totals[k] = v`.
 
 Costs, roughly: `push`, `pop`, indexing and map operations are constant time;
-`insert`, `remove_at` and `slice` move or copy the items after the position;
+`insert`, `remove_at` and `slice` move or copy the items after the position
+(taking the first item of a long list aside, which moves nothing);
 `+` on text copies both sides; `print` is buffered and cheap, and output
 printed before a fault is still written.
 
@@ -1206,7 +1207,7 @@ written in place (`|x| ...`).
 | `take(xs, n)`, `drop(xs, n)`, `chunks(xs, n)` | The first n, the rest, runs of n. |
 | `unique(xs)`, `flatten(xss)`, `reversed(xs)` | Without repeats (the first of each kept, in order; quick for ints and texts, and for other items each is compared with every one kept, so use a map for many); one list of several; a reversed copy. |
 | `sorted_by(xs, before)` | A sorted copy, by your own rule (`before(a, b)`: a comes first). Stable. |
-| `sort_by_key(xs, key)` | Sorts any list in place by an int worked out for each item (`sort_by_key(orders, total_of)`, or a function written in place), smallest first; equal ones keep their order. Many times quicker than `sort_by` on a long list. `sort_by_key_float` and `sort_by_key_text` do the same by a float and by a text. For largest first, negate the key or `reverse` after. |
+| `sort_by_key(xs, key)` | Sorts any list in place by an int worked out for each item (`sort_by_key(orders, total_of)`, or a function written in place), smallest first; equal ones keep their order. The key function is called once for each item, in order, before anything moves. Many times quicker than `sort_by` on a long list. `sort_by_key_float` and `sort_by_key_text` do the same by a float (not-a-number last) and by a text (byte order). For largest first, negate the key or `reverse` after. |
 | `zip(a, b)`, `enumerate(xs)` | Pairs `(a[i], b[i])`; pairs `(i, xs[i])`. |
 | `range(from, to)` | The ints from `from` up to, not including, `to`. |
 | `range_step(from, to, step)` | The same in steps of `step`, which may be negative: `range_step(0, 10, 3)` is `[0, 3, 6, 9]`, `range_step(5, 0, -2)` is `[5, 3, 1]`. Fault if `step` is 0. `for i in range_step(a, b, 2)` with the step written as a number counts, and makes no list. |
@@ -1350,7 +1351,7 @@ meant to last, such as a copy of the whole state kept for undo, makes
 every later change copy each list and struct on the way to what it
 changes, whole: keep what changed (the command, or the old item) rather
 than the state, or keep a copy only every so often. (A map is the
-exception: one of 512 entries or more that is held elsewhere is not
+exception: one of 128 entries or more that is held elsewhere is not
 copied when it is changed. The changed map keeps its changes and shares
 the rest, so a list of earlier states whose bulk is in maps costs about
 what changed between them. A long list held elsewhere is still copied

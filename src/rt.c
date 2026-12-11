@@ -1573,7 +1573,7 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
  * and a plain map's are all TR_E_NEW. Those with a value are odd.
  *
  * Its own entries are copied when it is copied in its turn, so they are
- * kept few: past about four times the square root of the base's length the
+ * kept few: past about three times the square root of the base's length the
  * map is made plain again (tr_map_flat). And when nothing else holds the
  * base any more, the entries are put into the base and it is taken over
  * (tr_map_absorb). */
@@ -1581,7 +1581,7 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
 #define TR_E_GONE 2
 #define TR_E_BACK 3
 #define TR_E_OVER 5
-#define TR_MAP_SHARE 512 /* shorter maps are copied whole */
+#define TR_MAP_SHARE 128 /* shorter maps are copied whole */
 
 /* Where the last key found was. `if has(m, k) { m[k] = m[k] + 1 }` asks for
  * the same key three times; the second and third find it here, without
@@ -1756,7 +1756,7 @@ static NOINLINE void tr_map_settle(int64_t mw) {
     tr_map_take(mw, (int64_t)b);
     return;
   }
-  int64_t limit = 32 + 4 * (int64_t)__builtin_sqrt((double)b->len);
+  int64_t limit = 16 + 3 * (int64_t)__builtin_sqrt((double)b->len);
   if (m->used < limit) return;
   int64_t n, cw = tr_map_new(m->text);
   TR_H(cw)->refs = refs;

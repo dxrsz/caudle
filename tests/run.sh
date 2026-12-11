@@ -952,7 +952,7 @@ both "3000 3001 3 3002 "; a=$?
 CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/early" > /dev/null 2>&1; "$T" --db "$W/r4.db" warm > /dev/null 2>&1
 CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 CAUDLE_COPY_STATS=1 "$W/early" > "$W/o" 2>&1; CAUDLE_COPY_STATS=1 "$T" --db "$W/r4.db" run > "$W/o2" 2>&1
 [ $a = 0 ] && grep -q '^\[copies\] 0 values' "$W/o" && grep -q ' 0 never freed' "$W/o" && grep -q '^\[copies\] 0 values' "$W/o2"; reg $? "a local is let go after the last line that names it: a leftover one copies nothing"
-"$T" --db "$W/r4.db" run --lines -- held > "$W/o" 2>&1
+CAUDLE_MAP_WHOLE=1 "$T" --db "$W/r4.db" run --lines -- held > "$W/o" 2>&1
 grep -q 'items copied because a value about to be changed was held somewhere else too' "$W/o" && sed -n '/items copied/,$p' "$W/o" | sed -n 2p | grep -q 'add_held, line 3: g.ixs\[name\].entries\[key\] = \[id\]'; reg $? "run --lines names the line that copied the most"
 
 r4 'struct P { n: int, s: text }\nfn main() {\n  var t = 0\n  var p = P { n: 1, s: "" }\n  var m = 5\n  var xs = [4, 5]\n  for x in xs {\n    t += x\n    t = t - x - 1\n    t = x + t\n    p.n *= x + 1\n    p.s += "a"\n    m |= 8\n    m = m % 3\n    t = t - (x - 1)\n  }\n  xs[0] -= 2\n  print(str(t) + " " + str(p.n) + p.s + " " + str(m) + " " + str(xs[0]))\n}\n' > /dev/null
@@ -1002,4 +1002,10 @@ reg $? "replace with three pairs is one write: the test that needs all of them p
 "$T" --db "$W/r4.db" replace 'a.cents / 50' 'a.cents / 25' 'no such text' 'x' > "$W/out" 2>&1
 [ $? = 1 ] && grep -q "pair 2 of 2" "$W/out" && "$T" --db "$W/r4.db" show fee | grep -q "a.cents / 50"
 reg $? "replace with a pair that matches nothing changes nothing and says which pair"
+r4 'enum Cmd { Add(n: int), Skip }\nfn main() {\n  var table: list[int] = []\n  for i in 0..50000 { push(table, i) }\n  match some(1) {\n    some(v) {\n      let before = table\n      print(len(before))\n      push(table, v)\n    }\n    none { }\n  }\n  for x in [1, 2] {\n    let before2 = table\n    print(len(before2))\n    push(table, x)\n  }\n  for c in [Cmd.Add(4), Cmd.Skip] {\n    match c {\n      Add(n) {\n        let held = table\n        let k = len(held) + n\n        push(table, k)\n      }\n      else {\n        let held2 = table\n        print(len(held2))\n        push(table, 0)\n      }\n    }\n  }\n  var m: map[text, int] = {}\n  m["k"] = 1\n  m["k"] += 2\n  m["k"] = m["k"] * 3\n  print(len(table) + m["k"])\n}\n' > /dev/null
+both "50000 50001 50002 50004 50014 "; a=$?
+CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/early2" > /dev/null 2>&1
+CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 CAUDLE_COPY_STATS=1 "$W/early2" > "$W/o" 2>&1
+[ $a = 0 ] && grep -q '^\[copies\] 0 values' "$W/o" && grep -q ' 0 never freed' "$W/o" && "$T" --db "$W/r4.db" show main | grep -q 'm\["k"\] += 2' && "$T" --db "$W/r4.db" show main | grep -q 'm\["k"\] \*= 3'
+reg $? "a local in a for-each body or a match arm is let go after its last use too; m[k] += v is shown as written"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

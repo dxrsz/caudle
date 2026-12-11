@@ -1968,20 +1968,21 @@ design for undo keeps the whole state per command, and every later change
 then copied each map it touched, whole. The tools named the lines, and
 the developers rewrote the design around it each time.
 
-A map of 512 entries or more that is held somewhere else is now changed
+A map of 128 entries or more that is held somewhere else is now changed
 without copying it: the changed map is a short one of its own entries
 over the old map, which whoever else holds it keeps as it was. Its own
-entries are folded back into a plain map when they pass about four times
+entries are folded back into a plain map when they pass about three times
 the square root of the base's length, or when nothing else holds the base
 any more. It is all in the runtime; nothing in the language changes.
 `CAUDLE_MAP_WHOLE=1` gives the old behaviour, to compare with.
 
 | | whole copies | now |
 |---|---|---|
-| 20,000 edits of a map, a snapshot kept per edit (the last 100): 1,000 entries | 0.19 s | 0.014 s |
-| the same, 20,000 entries | 4.5 s | 0.053 s |
+| 20,000 edits of a map, a snapshot kept per edit (the last 100): 150 entries | 0.034 s | 0.006 s |
+| the same, 1,000 entries | 0.19 s | 0.011 s |
+| the same, 20,000 entries | 4.5 s | 0.045 s |
 | the same, 200,000 entries | 87 s | 0.18 s |
-| version control, the first design as written (`bench 50000`) | 2.1 s, 4.4 GB | 1.1 s, 0.62 GB |
+| version control, the first design as written (`bench 50000`) | 2.1 s, 4.4 GB | 1.1 s, 0.43 GB |
 | version control, as tuned by hand afterwards | 0.73 s, 0.23 GB | |
 | the same in C | 0.37 s, 0.05 GB | |
 
@@ -2003,3 +2004,27 @@ search, not three; counting 2 million words went from 88 ms to 49 in
 a paired run on a loaded machine). Cutting small blocks
 from large pieces instead of one `malloc` each was tried, measured no
 better, and taken out.
+
+## Rounds twenty-three and twenty-six: early release, and the new sorts
+
+Round twenty-three (about 340 hand cases, about 2,520 generated programs,
+every way of running): no wrong value, crash, double free or leak from
+letting a local go after its last use. One real gap: it was not done in
+the body of `for x in LIST` or in the arms of a `match` on an enum, option
+or result, so a leftover holder there still made a change copy. Fixed
+(150 further generated programs agree between the interpreter and the
+checked build). Also from it: `m[k] = m[k] + v` is now shown as `m[k] +=
+v`; `replace` that matches nothing names a nearest line more often, and
+says so when `--name` matched no definition. Left as it is: `show` writes
+the lowest int in hex.
+
+Round twenty-six (about 130 programs, each run six ways, checked against
+Python and against slow versions written in Caudle): no bugs in the radix
+and prefix sorts, `sort_by_key`, `unique`, or lists taken from at the
+front. The spec was silent in six places (zeros and not-a-number in float
+sorts, how often a key function is called, the 16-item floor for the
+queue step, and others); filled in.
+
+The sharing threshold for maps was lowered from 512 entries to 128 after
+the untuned version-control program showed a 500-entry map still copied
+whole: its peak memory went from 0.62 GB to 0.43 GB.

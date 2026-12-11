@@ -1158,6 +1158,9 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         text.push_str(&after);
         text.push('\n');
     }
+    if defs == 0 && names.is_empty() {
+        return Err(format!("no definition matches{}{}\nnothing was changed", name.as_ref().map_or(String::new(), |n| format!(" `--name {n}`")), if scope.is_empty() { String::new() } else { format!(" in `{scope}`") }));
+    }
     if defs == 0 {
         // The usual cause is text as it was written, not as it is shown:
         // the line most like it says which.
@@ -1176,7 +1179,7 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
                     }
                 }
                 // (Most of the words asked for, and not a much longer line.)
-                if both * 10 >= want.len() * 7 && both * 2 > have.len() && best.as_ref().is_none_or(|b| both * 100 - have.len() > b.0) {
+                if both * 10 >= want.len() * 6 && both * 2 > have.len() && best.as_ref().is_none_or(|b| both * 100 - have.len() > b.0) {
                     best = Some((both * 100 - have.len(), name.clone(), l.trim().to_string()));
                 }
             }

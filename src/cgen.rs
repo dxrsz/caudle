@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-62";
+pub const VERSION: &str = "cgen-63";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2107,9 +2107,7 @@ impl<'a> Gen<'a> {
     /// used as a value, its one expression, stored in `into`.
     fn arm(&mut self, body: &[Stmt], into: Option<(&str, Repr)>) {
         let Some((t, r)) = into else {
-            for st in body {
-                self.stmt(st);
-            }
+            self.stmts(body);
             return;
         };
         let Some((Stmt { kind: SK::Expr(v), .. }, before)) = body.split_last() else { unreachable!() };
@@ -2468,9 +2466,7 @@ impl<'a> Gen<'a> {
             self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
         }
         self.line(&format!("v{slot} = {lo};"));
-        for st in body {
-            self.stmt(st);
-        }
+        self.stmts(body);
         self.end_scope();
         self.ind -= 1;
         self.line("}");
@@ -2808,9 +2804,7 @@ impl<'a> Gen<'a> {
                         self.init_word(*slot, item, of);
                     }
                 }
-                for st in body {
-                    self.stmt(st);
-                }
+                self.stmts(body);
                 self.end_scope();
                 self.ind -= 1;
                 self.line("}");
