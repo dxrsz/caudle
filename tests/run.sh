@@ -955,4 +955,7 @@ r4 'fn helper_one(x: int) -> int { return x }\nfn main() {\n  print(helper_on(2)
 grep -q 'unknown function `helper_on`; did you mean `helper_one`?' "$W/o" && grep -q 'unknown function `trim_end`; here that is `trim_right(t)`' "$W/o2" && grep -q 'unknown function `zzzz`$' "$W/o3"; reg $? "an unknown function is answered with the name it has here, or one a letter away"
 r4 'fn main() { print(fmt::fixd(1.5, 1)) }\n' | grep -q 'unknown function `fmt::fixd`; did you mean `fmt::fixed`?'; reg $? "a near name in the library is offered as it is written"
 
+r4 'struct P { var: int, for: text, if: list[int] }\nenum E { Var(var: text, in: int), Lit(n: int) }\nfn name(e: E) -> text {\n  return match e { Var(v, i) { v + str(i) } Lit(n) { str(n) } }\n}\nfn main() {\n  var p = P { var: 1, for: "a", if: [2] }\n  p.var += 1\n  p.for = p.for + "b"\n  push(p.if, 3)\n  print(str(p.var) + p.for + str(len(p.if)) + name(E.Var("x", 4)))\n}\n' > /dev/null
+both "2ab2x4 "; a=$?; "$T" --db "$W/r4.db" add-field P 'while: int' --default 7 > /dev/null 2>&1 && "$T" --db "$W/r4.db" show main | grep -q 'if: \[2\], while: 7 }' && [ $a = 0 ] && printf 'fn bad(var: int) -> int { return var }\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'found `var`, which is a reserved word'; reg $? "a reserved word can name a field, and still not a variable"
+
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

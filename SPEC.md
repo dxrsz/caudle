@@ -993,6 +993,11 @@ continue
 - `for x in xs` visits the items the list had when the loop began; `x` is a
   copy of each. To change the items, loop over positions:
   `for i in 0..len(xs) { xs[i].done = true }`.
+- The words the language is written with (`fn`, `struct`, `enum`, `let`,
+  `var`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`,
+  `continue`, `true`, `false`, `int`, `float`) cannot name a variable, a
+  parameter or a definition. They can name a field: `struct Token { var:
+  text, for: int }`, `t.var`, `Token { var: "x", for: 1 }`.
 - There is no `++` and no `? :`. Write `x += 1`, and for a choice between two
   values `let size = if n > 9 { "big" } else { "small" }` (each branch is one
   expression; `else if` chains are allowed).

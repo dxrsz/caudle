@@ -43,6 +43,16 @@ pub fn parse_param(text: &str) -> R<Param> {
     }
 }
 
+/// Parses `NAME: TYPE` as a struct's field, whose name may be a reserved word.
+pub fn parse_field(text: &str) -> R<Param> {
+    let bad = || format!("`{text}` is not a field; write it as `name: type`, for example 'mode: int'");
+    let mut items = parse_items(&format!("struct X__ {{ {text} }}\n")).map_err(|_| bad())?;
+    match items.pop().map(|i| i.kind) {
+        Some(ItemKind::Struct(mut s)) if s.len() == 1 => Ok(s.pop().unwrap()),
+        _ => Err(bad()),
+    }
+}
+
 fn parse_expr(text: &str) -> R<Expr> {
     let bad = || format!("`{text}` is not an expression");
     let mut items = parse_items(&format!("fn x__() {{\n  let y__ = {text}\n}}\n")).map_err(|_| bad())?;

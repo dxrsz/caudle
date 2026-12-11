@@ -824,6 +824,10 @@ struct Parser {
     inner: Vec<(u32, String)>,
     toks: Vec<(Tok, u32)>,
     p: usize,
+    /// Reading a field's name, which may be a word the language keeps for
+    /// itself (`var`, `for`): a field is never where such a word can start
+    /// anything.
+    field: bool,
     /// Set by a `scope a::b` line: where the definitions after it go.
     scope: String,
     /// The type parameters of the function being read.
@@ -880,7 +884,7 @@ impl Parser {
     }
     fn ident(&mut self, what: &str) -> R<String> {
         match self.peek().clone() {
-            Tok::Ident(s) if reserved(&s) => Err(format!("line {}: expected {what}, found `{s}`, which is a reserved word; choose another name", self.line())),
+            Tok::Ident(s) if reserved(&s) && !self.field => Err(format!("line {}: expected {what}, found `{s}`, which is a reserved word; choose another name", self.line())),
             Tok::Ident(s) => {
                 if s.contains("::") {
                     return Err(format!("line {}: expected {what}, found the path `{s}`; only a definition's name may have `::` in it", self.line()));
@@ -1049,8 +1053,12 @@ impl Parser {
             self.p += 1;
         }
         let name = self.ident("a name")?;
+        // (Only the name is read as a field's: its type is read as any other.)
+        let field = std::mem::take(&mut self.field);
         self.expect(":")?;
-        Ok(Param { name, ty: self.ty()?, mutable })
+        let ty = self.ty()?;
+        self.field = field;
+        Ok(Param { name, ty, mutable })
     }
 
     fn raw(&mut self, what: &str) -> R<String> {
@@ -1149,7 +1157,10 @@ impl Parser {
                         break;
                     }
                     let v = self.ident("a variant name")?;
-                    let fields = if self.is_sym("(") { self.params()? } else { Vec::new() };
+                    self.field = true;
+                    let fields = if self.is_sym("(") { self.params() } else { Ok(Vec::new()) };
+                    self.field = false;
+                    let fields = fields?;
                     variants.push((v, fields));
                     if !self.eat(",") && !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym("}") {
                         return self.err("`,` or `}`");
@@ -1206,7 +1217,10 @@ impl Parser {
                     if self.eat("}") {
                         break;
                     }
-                    fields.push(self.param()?);
+                    self.field = true;
+                    let field = self.param();
+                    self.field = false;
+                    fields.push(field?);
                     if !self.eat(",") && !matches!(self.peek(), Tok::Nl | Tok::Comment(_)) && !self.is_sym("}") {
                         return self.err("`,` or `}`");
                     }
@@ -1709,7 +1723,12 @@ impl Parser {
                         self.p += 1;
                         n.to_string()
                     }
-                    _ => self.ident("a field name")?,
+                    _ => {
+                        self.field = true;
+                        let f = self.ident("a field name");
+                        self.field = false;
+                        f?
+                    }
                 };
                 e = ex(EK::Field(Box::new(e), f, 0), line);
             } else if self.eat("[") {
@@ -1960,7 +1979,10 @@ impl Parser {
                         if self.eat("}") {
                             break;
                         }
-                        let f = self.ident("a field name")?;
+                        self.field = true;
+                        let f = self.ident("a field name");
+                        self.field = false;
+                        let f = f?;
                         self.expect(":")?;
                         fields.push((f, self.expr()?, 0));
                         self.skip_nl();
@@ -2104,7 +2126,7 @@ thread_local! {
 /// definition are kept as its documentation.
 pub fn parse_items(src: &str) -> R<Vec<Item>> {
     APART.with(|a| a.borrow_mut().clear());
-    let mut p = Parser { toks: lex(src)?, p: 0, scope: String::new(), tparams: Vec::new(), stray: Vec::new(), inner: Vec::new() };
+    let mut p = Parser { toks: lex(src)?, p: 0, field: false, scope: String::new(), tparams: Vec::new(), stray: Vec::new(), inner: Vec::new() };
     p.inner = INNER.with(|c| std::mem::take(&mut *c.borrow_mut()));
     // `n // 2` is integer division in Python and a comment here, which
     // would quietly store `n`. A comment after code that is just a number is

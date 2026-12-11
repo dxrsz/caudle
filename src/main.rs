@@ -1659,7 +1659,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let default = rest.iter().position(|a| a == "--default").and_then(|i| rest.get(i + 1)).cloned();
             let plain: Vec<&String> = rest.iter().enumerate().filter(|(i, a)| !a.starts_with("--") && !(*i > 0 && rest[i - 1] == "--default")).map(|(_, a)| a).collect();
             let [target, field] = plain.as_slice() else { return Err(USAGE.into()) };
-            let field = refactor::parse_param(field)?;
+            let field = refactor::parse_field(field)?;
             let (text, makers, literals) = refactor::add_field(db, target, &field, default.as_deref())?;
             println!("`{target}` gains `{}: {}`; {literals} place(s) that make one, in {makers} definition(s), now set it", field.name, print::short().ty(&field.ty));
             if has("--dry-run") {
