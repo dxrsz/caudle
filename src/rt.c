@@ -2879,6 +2879,12 @@ API int64_t tr_starts_with(int64_t tw, int64_t pw) {
   return p->len <= t->len && memcmp(t->d, p->d, (size_t)p->len) == 0;
 }
 
+/* Whether `p` is what `t` holds from byte `at` on. (No text is made.) */
+API int64_t tr_starts_at(int64_t tw, int64_t pw, int64_t at) {
+  tr_text *t = (tr_text *)tw, *p = (tr_text *)pw;
+  return at >= 0 && at <= t->len && p->len <= t->len - at && memcmp(t->d + at, p->d, (size_t)p->len) == 0;
+}
+
 API int64_t tr_ends_with(int64_t tw, int64_t pw) {
   tr_text *t = (tr_text *)tw, *p = (tr_text *)pw;
   return p->len <= t->len && memcmp(t->d + t->len - p->len, p->d, (size_t)p->len) == 0;

@@ -1114,7 +1114,7 @@ Text (positions count bytes, from 0):
 | `words(t)` | The longest runs of ASCII letters: `words("Don't stop9now")` is `["Don", "t", "stop", "now"]`. |
 | `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)`, `shift_left(a, n)`, `shift_right(a, n)` | Bit operations on ints; the same as the operators `&`, `|`, `^`, `<<`, `>>`. `shift_right` keeps the sign. |
 | `ushift_right(a, n)`, `rotate_left(a, n)` | A shift right that brings in zeros, and a turn of all 64 bits: what hashes and random generators are written with. |
-| `trim_left(t)`, `trim_right(t)` | `t` without blanks at the start, or at the end. |
+| `trim_left(t)`, `trim_right(t)` | `t` without blanks (spaces, tabs, line ends) at the start, or at the end. |
 | `pad_right(t, width, fill)` | The same, with the fill added on the right. |
 | `read_all()` | Everything on standard input as one text, byte for byte: nothing removed, nothing split. Use it instead of `input()` when line ends or a missing last line break matter. |
 | `pad_left(t, width, fill)` | `t` with the one-byte text `fill` added on the left until it is `width` bytes long: `pad_left(str(7), 3, "0")` is `"007"`. Longer text is returned unchanged. |
@@ -1244,7 +1244,7 @@ function cannot):
 | `xs + ys` | A new list: the items of `xs`, then of `ys`. |
 | `contains(xs, x)`, `index_of(xs, x)` | Whether a list has an item equal to `x`; where (or -1). |
 | `contains(t, part)`, `index_of(t, part)` | The same for a text within a text. |
-| `starts_with(t, p)`, `ends_with(t, p)` | Whether a text begins or ends with another. |
+| `starts_with(t, p)`, `ends_with(t, p)` | Whether a text begins or ends with another. `starts_with(t, p, at)`: whether `p` is what `t` holds from byte `at` on (false when `at` is outside `t`); no text is made, unlike `substr(t, at, at + len(p)) == p`. |
 | `replace(t, from, to)` | Every `from` in `t` replaced by `to`. |
 | `sum(xs)`, `min(xs)`, `max(xs)` | Over a `list[int]` or `list[float]` (min and max fault on an empty list). |
 | `sorted(xs)` | A sorted copy of a `list[int]`, `list[float]` or `list[text]`. |

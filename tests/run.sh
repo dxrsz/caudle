@@ -1168,4 +1168,7 @@ printf 'struct Basket { count: int, name: text }\nfn total(b: Basket) -> int {\n
 rm -rf "$W/rf.db"; "$T" --db "$W/rf.db" put "$W/rf.cdl" > /dev/null 2>&1
 [ -z "$("$T" --db "$W/rf.db" rm-field Basket count 2>/dev/null)" ] && "$T" --db "$W/rf.db" rm-field Basket name 2>&1 | grep -q "loses .name."
 reg $? "a refused rm-field says nothing of success"
+r4 'fn count(t: text, p: text) -> int {\n  var n = 0\n  for i in 0..len(t) + 2 {\n    if starts_with(t, p, i - 1) { n += 1 }\n  }\n  return n\n}\nfn main() {\n  print(str(count("abcabca", "abc")) + " " + str(count("aaa", "")) + " " + str(starts_with("abc", "c", 2)) + str(starts_with("abc", "cd", 2)) + str(starts_with("abc", "", 3)) + str(starts_with("abc", "", 4)) + str(starts_with("abc", "a", -1)) + str(starts_with("abc", "ab")))\n}\n' > /dev/null
+both "2 4 truefalsetruefalsefalsetrue "
+reg $? "starts_with at a position, inside and outside the text"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
