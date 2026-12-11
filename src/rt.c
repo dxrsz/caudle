@@ -1544,6 +1544,14 @@ static uint64_t tr_hash_any(int64_t w, uint64_t h) {
     }
     case TR_REC: {
       const int64_t *x = (const int64_t *)w;
+      if (hd->mask == 0) {
+        /* (Numbers alone, as a pair of coordinates is.) */
+        for (int i = 0; i < (int)hd->words; i++) {
+          h = TR_MIX(h, x[i]);
+          h ^= h >> 29;
+        }
+        return h;
+      }
       for (int i = 0; i < (int)hd->words; i++) {
         if (i < 64 && ((hd->mask >> i) & 1)) h = tr_hash_any(x[i], h);
         else h = TR_MIX(h, x[i]);
@@ -3211,6 +3219,7 @@ static int tr_same(int64_t a, int64_t b) {
        * before any field is reached. */
       int64_t *x = (int64_t *)a, *y = (int64_t *)b;
       int n = ha->words < hb->words ? ha->words : hb->words;
+      if ((ha->mask | hb->mask) == 0) return memcmp(x, y, (size_t)n * 8) == 0;
       for (int i = 0; i < n; i++) {
         if (i < 64 && ((ha->mask >> i) & 1)) {
           if (!tr_same(x[i], y[i])) return 0;

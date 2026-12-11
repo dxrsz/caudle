@@ -2192,3 +2192,35 @@ keys; held copies; 200,000 keys added and removed; nothing left unfreed.
 Not acted on: `m[some(1)] += 1` refused as containing a call; the fault
 for a missing composite key does not show the key; `rm-field`'s note
 does not mention that map keys may merge.
+
+## Round thirty-two: a colony simulation on a sparse tile world
+
+Builder: sparse layers keyed by `(x, y)`, units, A* with a path cache,
+an economy, saves as whole-world values, and a C twin (1,191 lines
+against 2,023 of Caudle; 82 tests; about 22 minutes and 65 tool calls).
+No compiler, runtime or library bug; the six ways of running agreed and
+C matched byte for byte.
+
+| `bench 1500` | time | peak memory |
+|---|---|---|
+| first design | 4.23 to 4.42 s | 13.7 MB |
+| tuned | 3.53 to 3.65 s | 14.5 MB |
+| C | 3.38 to 3.44 s | 9.2 MB |
+
+The first design was 1.3 times C as written and the developer called it
+acceptable. The one tuning step that paid (4.3 to 3.6 s) replaced
+`(x, y)` keys in the A* index with ints: a tuple used only to look up a
+map made a block each time, 127 million of them.
+
+Acted on: in built programs a key of numbers alone (a tuple or struct)
+given to `m[k]` or `has(m, k)` is no longer made into a block; hashing
+and comparing such keys take a short path. On a million `(int, int)`
+keys set and three million read, blocks made fell from 4 million to 1
+million and time from 0.21 to 0.20 s: the blocks were not the cost. The
+same run with int keys takes 0.08 s and Rust's `HashMap<(i64, i64),
+i64>` 0.12 s, so tuple keys are about 1.6 times Rust here; each key is
+still a block of its own in the map, reached through a pointer. Not
+fixed.
+
+Not acted on: a warning when `put` of a file would undo a later
+`replace`; stopping `add-param` at a chosen function; tests run compiled.

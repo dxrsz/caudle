@@ -1088,4 +1088,7 @@ reg $? "a variant with no fields of a plain enum says the type of a struct's fie
 r4 'fn main() {\n  var m: map[option[int], int] = {some(1): 1}\n  m[some(1)] += 5\n  let o: option[int] = none\n  m[o] = 2\n  m[o] *= 4\n  print(str(m))\n}\n' > /dev/null
 both "{some(1): 6, none: 8} "
 reg $? "compound assignment to a map item whose key is written some(x)"
+r4 'struct P { x: int, y: int }\nfn at(g: map[(int, int), int], x: int, y: int) -> int {\n  if has(g, (x, y)) { return g[(x, y)] }\n  return -1\n}\nfn main() {\n  var g: map[(int, int), int] = {}\n  var ps: map[P, text] = {}\n  for i in 0..60 {\n    g[(i, -i)] = i\n    ps[P { x: i, y: 1 }] = "p" + str(i)\n  }\n  let k = (7, -7)\n  let q = P { x: 9, y: 1 }\n  var t = 0\n  for i in 0..70 { t += at(g, i, -i) }\n  print(str(t) + " " + str(g[k]) + " " + str(has(g, k)) + str(has(g, (7, 7))) + " " + ps[q] + " " + str(has(ps, P { x: 60, y: 1 })) + " " + ps[P { x: 0, y: 1 }])\n}\n' > /dev/null
+both "1760 7 truefalse p9 false p0 "
+reg $? "lookups by a key of numbers alone (made without a block in built programs)"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

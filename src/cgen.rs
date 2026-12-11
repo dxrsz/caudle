@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-64";
+pub const VERSION: &str = "cgen-65";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1169,6 +1169,22 @@ impl<'a> Gen<'a> {
         self.fresh(t, Repr::W, true)
     }
 
+    /// The key of a map lookup, as a word to read. One kept as its numbers
+    /// (a tuple or struct of numbers alone) is not made into a block for
+    /// this: the lookup only reads it, so it is laid out where the
+    /// function's own variables are, under a header like a block's.
+    fn key_word(&mut self, x: &Expr) -> Val {
+        let Repr::St(k) = self.repr(&x.ty) else { return self.word(x) };
+        let v = self.numbered(x);
+        let v = self.temp_as(Repr::St(k), &v);
+        self.tmp += 1;
+        let n = self.tmp;
+        let words: Vec<String> = (0..k).map(|i| format!("(int64_t){v}.f[{i}]")).collect();
+        self.line(&format!("struct {{ tr_head h; int64_t w[{k}]; }} sk{n} = {{ {{ 1, TR_REC, 0, {k}, 0 }}, {{ {} }} }};", words.join(", ")));
+        let t = self.temp(&format!("(int64_t)sk{n}.w"));
+        Val { c: t, r: Repr::W, owned: false }
+    }
+
     fn val(&mut self, e: &Expr) -> Val {
         if self.release {
             // (What is only looked inside is not taken; anything else read
@@ -1539,9 +1555,17 @@ impl<'a> Gen<'a> {
                 self.done(&d);
                 v
             }
+            // `has(m, k)` where the key is kept as its numbers.
+            EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "map_has" && args.len() == 2 && matches!(self.repr(&args[1].ty), Repr::St(_)) => {
+                let m = self.word(&args[0]);
+                let k = self.key_word(&args[1]);
+                let t = self.temp(&format!("tr_map_has({}, {})", m.c, k.c));
+                self.done(&m);
+                plain(t)
+            }
             EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "map_get" && matches!(args[0].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) => {
                 let m = self.word(&args[0]);
-                let k = self.word(&args[1]);
+                let k = self.key_word(&args[1]);
                 if !m.owned {
                     let t = self.temp(&format!("tr_map_at({}, {})", m.c, k.c));
                     self.done(&k);
