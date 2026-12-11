@@ -1959,3 +1959,47 @@ So: the reference implementations were worth measuring against, and worth
 taking algorithms from, but not worth linking. The two places they were
 far ahead were fixed in the C runtime, and the cases that
 were pathological (unique, a queue) were not about Rust at all.
+
+## A long map held elsewhere is no longer copied whole
+
+Three separate evaluations (Depot, Quiver, and the version-control system
+of round twenty-four) lost their time in the same place: the natural
+design for undo keeps the whole state per command, and every later change
+then copied each map it touched, whole. The tools named the lines, and
+the developers rewrote the design around it each time.
+
+A map of 512 entries or more that is held somewhere else is now changed
+without copying it: the changed map is a short one of its own entries
+over the old map, which whoever else holds it keeps as it was. Its own
+entries are folded back into a plain map when they pass about four times
+the square root of the base's length, or when nothing else holds the base
+any more. It is all in the runtime; nothing in the language changes.
+`CAUDLE_MAP_WHOLE=1` gives the old behaviour, to compare with.
+
+| | whole copies | now |
+|---|---|---|
+| 20,000 edits of a map, a snapshot kept per edit (the last 100): 1,000 entries | 0.19 s | 0.014 s |
+| the same, 20,000 entries | 4.5 s | 0.053 s |
+| the same, 200,000 entries | 87 s | 0.18 s |
+| version control, the first design as written (`bench 50000`) | 2.1 s, 4.4 GB | 1.1 s, 0.62 GB |
+| version control, as tuned by hand afterwards | 0.73 s, 0.23 GB | |
+| the same in C | 0.37 s, 0.05 GB | |
+
+Reading a map that is still over another costs about twice a plain
+map's lookup (2 million reads: 0.067 s against 0.032 s at 200,000
+entries). Plain maps measure the same as before on the library
+benchmarks.
+
+Checked by a program of random edits to five maps (int and text keys;
+int, text, list and struct values) under six patterns of taking,
+dropping and going back to snapshots: output identical to whole copies
+in each, and nothing left unfreed. One of them is now a suite test.
+
+Not done: a long list held elsewhere is still copied whole when changed.
+
+Also in this stretch: a map asked again for the key it was last asked
+for does not search again (`if has(m, k) { m[k] = m[k] + 1 }` is one
+search, not three; counting 2 million words went from 88 ms to 49 in
+a paired run on a loaded machine). Cutting small blocks
+from large pieces instead of one `malloc` each was tried, measured no
+better, and taken out.

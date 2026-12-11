@@ -236,6 +236,8 @@ static void tr_mem_report(void) {
 /* CAUDLE_COPY_STATS=1: how much was copied because a value about to be
  * changed was also held somewhere else. */
 static size_t tr_copies, tr_copied;
+#define NOINLINE __attribute__((noinline))
+static int tr_map_whole; /* CAUDLE_MAP_WHOLE=1: a changed map is always copied whole */
 static void tr_copy_report(void) {
   fflush(stdout);
   fprintf(stderr, "[copies] %zu values were copied before a change because something else held them too: %zu items in all (%.1f MB)\n",
@@ -254,6 +256,7 @@ static void tr_copy_note(void) {
 static void tr_mem_init(void) {
   tr_mem_ready = 1;
 #ifndef __wasm__
+  tr_map_whole = getenv("CAUDLE_MAP_WHOLE") != 0;
   if (getenv("CAUDLE_RC_CHECK")) {
     tr_check_asked = 1;
 #if defined(TR_STATIC) && !defined(TR_CHECKED)
@@ -555,7 +558,7 @@ static inline tr_res2 tr_res2_un(int64_t w) {
 #endif
 
 typedef struct { int64_t key, val; uint64_t hash; int64_t live; } tr_ent;
-typedef struct {
+typedef struct tr_map {
   int64_t text;   /* keys are text (1) or int (0) */
   int64_t len;    /* live entries */
   int64_t used;   /* entries in e, live or removed */
@@ -563,6 +566,7 @@ typedef struct {
   tr_ent *e;
   int64_t slots;  /* size of idx, a power of two */
   int64_t *idx;   /* 0 = empty, else entry position + 1 */
+  struct tr_map *base; /* the map this one is changes to, or 0 (see below) */
 } tr_map;
 
 /* Frees one block whose count has reached zero, dropping what it refers to.
@@ -590,10 +594,11 @@ static void tr_bury(int64_t w) {
       for (int64_t i = 0; i < m->used; i++)
         if (m->e[i].live) {
           if (h->refs & TR_KEYS) tr_drop(m->e[i].key);
-          if (h->refs & TR_VALUES) tr_drop(m->e[i].val);
+          if ((h->refs & TR_VALUES) && (m->e[i].live & 1)) tr_drop(m->e[i].val);
         }
     if (m->e != (tr_ent *)(m + 1)) tr_free_block(m->e);
     if (m->idx) tr_free_block(m->idx);
+    if (m->base) tr_drop((int64_t)m->base);
   }
   tr_free_block((void *)w);
 }
@@ -1510,6 +1515,7 @@ API int64_t tr_map_new(int64_t text) {
   m->e = (tr_ent *)(m + 1);
   m->slots = 0;
   m->idx = 0;
+  m->base = 0;
   return (int64_t)m;
 }
 
@@ -1549,19 +1555,58 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
   }
 }
 
+/* ---- a map over another ----
+ *
+ * A long map that something else holds too is not copied when it is
+ * changed. The changed map becomes a short one of its own entries, over the
+ * old map (`base`), which stays as it is for whoever else holds it: an undo
+ * list of whole states costs what changed between them, not a copy of the
+ * map for each. A base is always a plain map, never one over another.
+ *
+ * An entry of a map over another is one of:
+ *   TR_E_NEW   a key the base does not have
+ *   TR_E_OVER  a key the base has, with another value (its place in the
+ *              order is the base's)
+ *   TR_E_GONE  a key the base has, removed (no value)
+ *   TR_E_BACK  a key the base has, removed and added again (its place in
+ *              the order is here)
+ * and a plain map's are all TR_E_NEW. Those with a value are odd.
+ *
+ * Its own entries are copied when it is copied in its turn, so they are
+ * kept few: past about four times the square root of the base's length the
+ * map is made plain again (tr_map_flat). And when nothing else holds the
+ * base any more, the entries are put into the base and it is taken over
+ * (tr_map_absorb). */
+#define TR_E_NEW 1
+#define TR_E_GONE 2
+#define TR_E_BACK 3
+#define TR_E_OVER 5
+#define TR_MAP_SHARE 512 /* shorter maps are copied whole */
+
 /* Where the last key found was. `if has(m, k) { m[k] = m[k] + 1 }` asks for
  * the same key three times; the second and third find it here, without
  * hashing. Nothing has to forget this when a map changes: it is used only
- * if the entry there is live and has this very key (the same int, or the
+ * if the entry there has a value and this very key (the same int, or the
  * same text block), which makes it the entry for the key whatever has
  * happened since. */
 static int64_t tr_map_last;
-static inline int64_t tr_map_look(const tr_map *m, int64_t k) {
+
+/* The address of the value for a key, in the map or the one under it, or 0. */
+static inline int64_t *tr_map_val(const tr_map *m, int64_t k) {
   int64_t p = tr_map_last;
-  if ((uint64_t)p < (uint64_t)m->used && m->e[p].live && m->e[p].key == k) return p;
-  p = tr_map_find(m, k, tr_hash(m, k));
-  if (p >= 0) tr_map_last = p;
-  return p;
+  if ((uint64_t)p < (uint64_t)m->used && (m->e[p].live & 1) && m->e[p].key == k) return &m->e[p].val;
+  uint64_t h = tr_hash(m, k);
+  p = tr_map_find(m, k, h);
+  if (p >= 0) {
+    if (!(m->e[p].live & 1)) return 0;
+    tr_map_last = p;
+    return &m->e[p].val;
+  }
+  if (m->base) {
+    p = tr_map_find(m->base, k, h);
+    if (p >= 0) return &m->base->e[p].val;
+  }
+  return 0;
 }
 
 static void tr_map_place(tr_map *m, int64_t pos) {
@@ -1571,23 +1616,9 @@ static void tr_map_place(tr_map *m, int64_t pos) {
   m->idx[s] = (int64_t)((uint64_t)(pos + 1) | (m->e[pos].hash & TR_MAP_TAG));
 }
 
-API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
-  tr_map *m = (tr_map *)mw;
-  TR_USE(mw);
-  int refs = TR_H(mw)->refs;
-  if (refs & TR_VALUES) tr_retain(v);
-  int64_t at = tr_map_last;
-  uint64_t h = 0;
-  if (!((uint64_t)at < (uint64_t)m->used && m->e[at].live && m->e[at].key == k)) {
-    h = tr_hash(m, k);
-    at = tr_map_find(m, k, h);
-  }
-  if (at >= 0) {
-    int64_t old = m->e[at].val;
-    m->e[at].val = v;
-    if (refs & TR_VALUES) tr_drop(old);
-    return 0;
-  }
+/* Adds an entry at the end (the caller has counted the value's reference,
+ * and keeps `len`). */
+static inline void tr_map_add(tr_map *m, int refs, int64_t k, int64_t v, uint64_t h, int64_t state) {
   if (refs & TR_KEYS) tr_retain(k);
   if (m->used == m->cap || (m->idx && (m->used + 1) * 2 > m->slots)) {
     /* Rebuild without the removed entries, growing if still crowded. */
@@ -1618,58 +1649,211 @@ API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
   e->key = k;
   e->val = v;
   e->hash = h;
-  e->live = 1;
-  tr_map_last = m->used;
+  e->live = state;
+  if (state & 1) tr_map_last = m->used;
   tr_map_place(m, m->used++);
+}
+
+static int64_t tr_map_set_over(int64_t mw, int64_t k, int64_t v);
+
+API int64_t tr_map_set(int64_t mw, int64_t k, int64_t v) {
+  tr_map *m = (tr_map *)mw;
+  TR_USE(mw);
+  int refs = TR_H(mw)->refs;
+  if (refs & TR_VALUES) tr_retain(v);
+  int64_t at = tr_map_last;
+  uint64_t h = 0;
+  if (!((uint64_t)at < (uint64_t)m->used && (m->e[at].live & 1) && m->e[at].key == k)) {
+    h = tr_hash(m, k);
+    at = tr_map_find(m, k, h);
+  }
+  if (at >= 0 && (m->e[at].live & 1)) {
+    int64_t old = m->e[at].val;
+    m->e[at].val = v;
+    if (refs & TR_VALUES) tr_drop(old);
+    return 0;
+  }
+  if (m->base) return tr_map_set_over(mw, k, v);
+  tr_map_add(m, refs, k, v, h, TR_E_NEW);
   m->len++;
   return 0;
 }
 
-API int64_t tr_map_has(int64_t mw, int64_t k) {
+/* What a map over another stands for, in order, as entries in a block for
+ * the caller to free (nothing in them is counted). */
+static tr_ent *tr_map_all(const tr_map *m, int64_t *count) {
+  const tr_map *b = m->base;
+  tr_ent *out = malloc((size_t)(m->len + 1) * sizeof(tr_ent));
+  if (!out) tr_die("out of memory");
+  int64_t n = 0;
+  for (int64_t i = 0; i < b->used; i++) {
+    const tr_ent *e = &b->e[i];
+    if (!e->live) continue;
+    int64_t at = m->used ? tr_map_find(m, e->key, e->hash) : -1;
+    if (at < 0) out[n++] = *e;
+    else if (m->e[at].live == TR_E_OVER) {
+      out[n] = *e;
+      out[n++].val = m->e[at].val;
+    }
+  }
+  for (int64_t i = 0; i < m->used; i++)
+    if (m->e[i].live == TR_E_NEW || m->e[i].live == TR_E_BACK) out[n++] = m->e[i];
+  *count = n;
+  return out;
+}
+
+/* Gives map `m` what map `c` holds, in place of what it held; `c`, which
+ * nothing else holds, is freed. */
+static void tr_map_take(int64_t mw, int64_t cw) {
+  tr_map *m = (tr_map *)mw, *c = (tr_map *)cw;
+  int refs = TR_H(mw)->refs;
+  if (refs)
+    for (int64_t i = 0; i < m->used; i++)
+      if (m->e[i].live) {
+        if (refs & TR_KEYS) tr_drop(m->e[i].key);
+        if ((refs & TR_VALUES) && (m->e[i].live & 1)) tr_drop(m->e[i].val);
+      }
+  if (m->e != (tr_ent *)(m + 1)) tr_free_block(m->e);
+  if (m->idx) tr_free_block(m->idx);
+  tr_map *b = m->base;
+  m->len = c->len;
+  m->used = c->used;
+  if (c->e == (tr_ent *)(c + 1)) {
+    m->e = (tr_ent *)(m + 1);
+    memcpy(m->e, c->e, (size_t)c->used * sizeof(tr_ent));
+    m->cap = TR_MAP_ROOM;
+  } else {
+    m->e = c->e;
+    m->cap = c->cap;
+  }
+  m->slots = c->slots;
+  m->idx = c->idx;
+  m->base = 0;
+  c->len = c->used = 0;
+  c->e = (tr_ent *)(c + 1);
+  c->cap = TR_MAP_ROOM;
+  c->slots = 0;
+  c->idx = 0;
+  tr_drop(cw);
+  if (b && (int64_t)b != cw) tr_drop((int64_t)b);
+}
+
+API int64_t tr_map_remove(int64_t mw, int64_t k);
+
+/* Before a map over another gains an entry: makes it plain if nothing else
+ * holds its base, or if it has too many entries of its own. */
+static NOINLINE void tr_map_settle(int64_t mw) {
+  tr_map *m = (tr_map *)mw, *b = m->base;
+  int refs = TR_H(mw)->refs;
+  if (TR_H(b)->rc == 1) {
+    /* The base is this map's alone: its entries go into it, in order. */
+    for (int64_t i = 0; i < m->used; i++) {
+      tr_ent *e = &m->e[i];
+      if (!e->live) continue;
+      if (e->live == TR_E_GONE || e->live == TR_E_BACK) tr_map_remove((int64_t)b, e->key);
+      if (e->live & 1) tr_map_set((int64_t)b, e->key, e->val);
+    }
+    tr_map_take(mw, (int64_t)b);
+    return;
+  }
+  int64_t limit = 32 + 4 * (int64_t)__builtin_sqrt((double)b->len);
+  if (m->used < limit) return;
+  int64_t n, cw = tr_map_new(m->text);
+  TR_H(cw)->refs = refs;
+  tr_ent *all = tr_map_all(m, &n);
+  for (int64_t i = 0; i < n; i++) tr_map_set(cw, all[i].key, all[i].val);
+  free(all);
+  tr_copies++;
+  tr_copied += (size_t)n * 2;
+#ifdef TR_LINES
+  if (tr_lines) tr_line_add(tr_line_copied, tr_at, (size_t)n * 2);
+#endif
+  tr_map_take(mw, cw);
+}
+
+static NOINLINE int64_t tr_map_set_over(int64_t mw, int64_t k, int64_t v) {
   tr_map *m = (tr_map *)mw;
-  return tr_map_look(m, k) >= 0;
+  int refs = TR_H(mw)->refs;
+  tr_map_settle(mw);
+  if (!m->base) {
+    tr_map_set(mw, k, v);
+    if (refs & TR_VALUES) tr_drop(v); /* (counted once already) */
+    return 0;
+  }
+  uint64_t h = tr_hash(m, k);
+  int64_t at = tr_map_find(m, k, h);
+  if (at >= 0) {
+    /* Removed from the base, and now back: last in the order. */
+    m->e[at].live = 0;
+    if (refs & TR_KEYS) tr_drop(m->e[at].key);
+    tr_map_add(m, refs, k, v, h, TR_E_BACK);
+    m->len++;
+  } else if (tr_map_find(m->base, k, h) >= 0) {
+    tr_map_add(m, refs, k, v, h, TR_E_OVER);
+  } else {
+    tr_map_add(m, refs, k, v, h, TR_E_NEW);
+    m->len++;
+  }
+  return 0;
+}
+
+API int64_t tr_map_has(int64_t mw, int64_t k) {
+  return tr_map_val((tr_map *)mw, k) != 0;
 }
 
 API int64_t tr_map_get_or(int64_t mw, int64_t k, int64_t d) {
-  tr_map *m = (tr_map *)mw;
   TR_USE(mw);
-  int64_t at = tr_map_look(m, k);
-  int64_t v = at < 0 ? d : m->e[at].val;
+  int64_t *at = tr_map_val((tr_map *)mw, k);
+  int64_t v = at ? *at : d;
   return TR_H(mw)->refs & TR_VALUES ? tr_retain(v) : v;
 }
 
-API int64_t tr_map_get(int64_t mw, int64_t k) {
-  tr_map *m = (tr_map *)mw;
-  int64_t at = tr_map_look(m, k);
-  if (at < 0) {
-    char buf[160];
-    if (m->text) {
-      tr_text *t = (tr_text *)k;
-      snprintf(buf, sizeof buf, "map has no key \"%.*s\"", (int)(t->len > 100 ? 100 : t->len), t->d);
-    } else {
-      snprintf(buf, sizeof buf, "map has no key %lld", (long long)k);
-    }
-    tr_die(buf);
+static NOINLINE void tr_map_none(int64_t mw, int64_t k) {
+  char buf[160];
+  if (((tr_map *)mw)->text) {
+    tr_text *t = (tr_text *)k;
+    snprintf(buf, sizeof buf, "map has no key \"%.*s\"", (int)(t->len > 100 ? 100 : t->len), t->d);
+  } else {
+    snprintf(buf, sizeof buf, "map has no key %lld", (long long)k);
   }
-  return TR_H(mw)->refs & TR_VALUES ? tr_retain(m->e[at].val) : m->e[at].val;
+  tr_die(buf);
+}
+
+API int64_t tr_map_get(int64_t mw, int64_t k) {
+  int64_t *at = tr_map_val((tr_map *)mw, k);
+  if (!at) tr_map_none(mw, k);
+  return TR_H(mw)->refs & TR_VALUES ? tr_retain(*at) : *at;
 }
 
 /* A map's value to read and no more (see tr_list_at). */
 API int64_t tr_map_at(int64_t mw, int64_t k) {
-  tr_map *m = (tr_map *)mw;
-  int64_t at = tr_map_look(m, k);
-  if (at < 0) return tr_drop(tr_map_get(mw, k)); /* faults, saying which key */
-  return m->e[at].val;
+  int64_t *at = tr_map_val((tr_map *)mw, k);
+  if (!at) tr_map_none(mw, k);
+  return *at;
 }
 
 API int64_t tr_map_remove(int64_t mw, int64_t k) {
   tr_map *m = (tr_map *)mw;
-  int64_t at = tr_map_find(m, k, tr_hash(m, k));
+  int refs = TR_H(mw)->refs;
+  if (m->base) tr_map_settle(mw);
+  uint64_t h = tr_hash(m, k);
+  int64_t at = tr_map_find(m, k, h);
   if (at >= 0) {
-    m->e[at].live = 0;
+    tr_ent *e = &m->e[at];
+    if (e->live == TR_E_GONE) return 0;
+    if ((refs & TR_VALUES)) tr_drop(e->val);
     m->len--;
-    if (TR_H(mw)->refs & TR_KEYS) tr_drop(m->e[at].key);
-    if (TR_H(mw)->refs & TR_VALUES) tr_drop(m->e[at].val);
+    if (e->live == TR_E_NEW) {
+      e->live = 0;
+      if (refs & TR_KEYS) tr_drop(e->key);
+    } else {
+      /* (The base has the key: what is left says it is gone.) */
+      e->live = TR_E_GONE;
+      e->val = 0;
+    }
+  } else if (m->base && tr_map_find(m->base, k, h) >= 0) {
+    tr_map_add(m, refs, k, 0, h, TR_E_GONE);
+    m->len--;
   }
   return 0;
 }
@@ -1681,6 +1865,13 @@ API int64_t tr_map_keys(int64_t mw) {
   tr_map *m = (tr_map *)mw;
   int64_t out = tr_list_new(m->len);
   if (TR_H(mw)->refs & TR_KEYS) TR_H(out)->refs = TR_ITEMS;
+  if (m->base) {
+    int64_t n;
+    tr_ent *all = tr_map_all(m, &n);
+    for (int64_t i = 0; i < n; i++) tr_push(out, all[i].key);
+    free(all);
+    return out;
+  }
   for (int64_t i = 0; i < m->used; i++)
     if (m->e[i].live) tr_push(out, m->e[i].key);
   return out;
@@ -1725,7 +1916,26 @@ static int64_t tr_clone(int64_t w) {
   if (h->kind == TR_MAP) {
     tr_map *m = (tr_map *)w;
     int64_t c = tr_map_new(m->text);
+    tr_map *o = (tr_map *)c;
     TR_H(c)->refs = h->refs;
+    if (m->base) {
+      /* A map over another: the same base, and a copy of its own entries. */
+      o->base = (tr_map *)tr_retain((int64_t)m->base);
+      for (int64_t i = 0; i < m->used; i++) {
+        const tr_ent *e = &m->e[i];
+        if (!e->live) continue;
+        if ((h->refs & TR_VALUES) && (e->live & 1)) tr_retain(e->val);
+        tr_map_add(o, h->refs, e->key, e->val, e->hash, e->live);
+      }
+      o->len = m->len;
+      return c;
+    }
+    if (m->len >= TR_MAP_SHARE && !tr_map_whole) {
+      /* A long map: the copy is a map over it, with nothing of its own yet. */
+      o->base = (tr_map *)tr_retain(w);
+      o->len = m->len;
+      return c;
+    }
     for (int64_t i = 0; i < m->used; i++)
       if (m->e[i].live) tr_map_set(c, m->e[i].key, m->e[i].val);
     return c;
@@ -1746,7 +1956,7 @@ HOT int64_t tr_own(int64_t at) {
   }
   if (TR_H(w)->rc == 1) return w;
   int64_t c = tr_clone(w);
-  size_t items = TR_H(w)->kind == TR_LIST ? (size_t)((tr_list *)w)->len : TR_H(w)->kind == TR_REC ? TR_H(w)->words : TR_H(w)->kind == TR_MAP ? (size_t)((tr_map *)w)->used * 2 : 2;
+  size_t items = TR_H(w)->kind == TR_LIST ? (size_t)((tr_list *)w)->len : TR_H(w)->kind == TR_REC ? TR_H(w)->words : TR_H(w)->kind == TR_MAP ? (((tr_map *)c)->base && !((tr_map *)w)->base ? 0 : (size_t)((tr_map *)w)->used * 2) : 2;
   tr_copies++;
   tr_copied += items;
 #ifdef TR_LINES
@@ -1769,6 +1979,10 @@ HOT int64_t tr_list_slot(int64_t lw, int64_t i) {
 API int64_t tr_add_to(int64_t mw, int64_t k, int64_t n) {
   tr_map *m = (tr_map *)mw;
   TR_USE(mw);
+  if (m->base) {
+    int64_t *at = tr_map_val(m, k);
+    return tr_map_set(mw, k, (int64_t)((uint64_t)(at ? *at : 0) + (uint64_t)n));
+  }
   int64_t at = tr_map_find(m, k, tr_hash(m, k));
   if (at >= 0) m->e[at].val = (int64_t)((uint64_t)m->e[at].val + (uint64_t)n);
   else tr_map_set(mw, k, n);
@@ -1778,12 +1992,38 @@ API int64_t tr_add_to(int64_t mw, int64_t k, int64_t n) {
 API int64_t tr_map_slot(int64_t mw, int64_t k) {
   tr_map *m = (tr_map *)mw;
   TR_USE(mw);
-  int64_t at = tr_map_look(m, k);
-  if (at < 0) {
-    tr_drop(tr_map_get(mw, k)); /* faults, saying which key */
-    return 0;
+  if (m->base) {
+    /* What is changed where it is must be this map's own entry. */
+    tr_map_settle(mw);
+    uint64_t h = tr_hash(m, k);
+    int64_t at = tr_map_find(m, k, h);
+    if (at >= 0 && (m->e[at].live & 1)) return (int64_t)&m->e[at].val;
+    if (at < 0 && m->base) {
+      int64_t p = tr_map_find(m->base, k, h);
+      if (p >= 0) {
+        int64_t v = m->base->e[p].val;
+        if (TR_H(mw)->refs & TR_VALUES) tr_retain(v);
+        tr_map_add(m, TR_H(mw)->refs, k, v, h, TR_E_OVER);
+        return (int64_t)&m->e[m->used - 1].val;
+      }
+    }
+    if (m->base || at < 0) tr_map_none(mw, k);
   }
-  return (int64_t)&m->e[at].val;
+  int64_t *at = tr_map_val(m, k);
+  if (!at) tr_map_none(mw, k);
+  return (int64_t)at;
+}
+
+/* A map as a plain one, for code that walks its entries: counted, to drop. */
+API int64_t tr_map_plain(int64_t mw) {
+  tr_map *m = (tr_map *)mw;
+  if (!m->base) return tr_retain(mw);
+  int64_t n, cw = tr_map_new(m->text);
+  TR_H(cw)->refs = TR_H(mw)->refs;
+  tr_ent *all = tr_map_all(m, &n);
+  for (int64_t i = 0; i < n; i++) tr_map_set(cw, all[i].key, all[i].val);
+  free(all);
+  return cw;
 }
 
 /* Pieces of t separated by any byte of seps, with no empty pieces. */
@@ -2650,6 +2890,13 @@ API int64_t tr_map_values(int64_t mw) {
   tr_map *m = (tr_map *)mw;
   int64_t out = tr_list_new(m->len);
   if (TR_H(mw)->refs & TR_VALUES) TR_H(out)->refs = TR_ITEMS;
+  if (m->base) {
+    int64_t n;
+    tr_ent *all = tr_map_all(m, &n);
+    for (int64_t i = 0; i < n; i++) tr_push(out, all[i].val);
+    free(all);
+    return out;
+  }
   for (int64_t i = 0; i < m->used; i++)
     if (m->e[i].live) tr_push(out, m->e[i].val);
   return out;
@@ -2928,6 +3175,21 @@ static int tr_same(int64_t a, int64_t b) {
     default: {
       tr_map *x = (tr_map *)a, *y = (tr_map *)b;
       if (x->len != y->len) return 0;
+      if (x->base || y->base) {
+        if (x->base && x->base == y->base && x->used == 0 && y->used == 0) return 1;
+        int64_t n, same = 1;
+        tr_ent *all = x->base ? tr_map_all(x, &n) : 0;
+        if (!all) n = x->used;
+        for (int64_t i = 0; i < n && same; i++) {
+          const tr_ent *e = all ? &all[i] : &x->e[i];
+          if (!e->live) continue;
+          const int64_t *at = tr_map_val(y, e->key);
+          if (!at) same = 0;
+          else if (ha->refs & TR_VALUES ? !tr_same(e->val, *at) : e->val != *at) same = 0;
+        }
+        free(all);
+        return same;
+      }
       for (int64_t i = 0; i < x->used; i++) {
         if (!x->e[i].live) continue;
         int64_t at = tr_map_find(y, x->e[i].key, x->e[i].hash);

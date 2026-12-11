@@ -218,7 +218,7 @@ pub const RT: &[(&str, usize)] = &[
     ("min_floats", 1),
     ("max_floats", 1),
     ("map_values", 1),
-    ("unique_ints", 1),
+    ("unique_ints", 1), ("map_plain", 1),
     ("unique_texts", 1),
     ("sorted_ints", 1),
     ("sorted_texts", 1),

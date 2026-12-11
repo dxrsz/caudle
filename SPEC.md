@@ -1347,9 +1347,14 @@ did it:
 
 The line named is the change; the holder is above it. A holder that is
 meant to last, such as a copy of the whole state kept for undo, makes
-every later change copy each list and map on the way to what it changes,
-whole: keep what changed (the command, or the old item) rather than the
-state, or keep a copy only every so often. Read what you need
+every later change copy each list and struct on the way to what it
+changes, whole: keep what changed (the command, or the old item) rather
+than the state, or keep a copy only every so often. (A map is the
+exception: one of 512 entries or more that is held elsewhere is not
+copied when it is changed. The changed map keeps its changes and shares
+the rest, so a list of earlier states whose bulk is in maps costs about
+what changed between them. A long list held elsewhere is still copied
+whole: keep large collections that change under a snapshot in a map.) Read what you need
 from the holder before the change, or change first and read after. For
 the total alone, run compiled code or a built program (not `run
 --interp`) with `CAUDLE_COPY_STATS=1`:

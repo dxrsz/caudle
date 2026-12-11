@@ -1,0 +1,76 @@
+struct Rec { n: int, tags: list[text] }
+struct World { ints: map[int, int], names: map[text, text], lists: map[text, list[int]], recs: map[int, Rec], count: map[text, int] }
+
+fn sig_ints(m: map[int, int]) -> int {
+  var h = len(m)
+  var i = 0
+  for k in keys(m) {
+    i += 1
+    h = (h * 31 + k * 7 + m[k] + i) % 1000000007
+  }
+  for v in values(m) { h = (h * 17 + v) % 1000000007 }
+  return h
+}
+
+fn sig(w: World) -> int {
+  var h = sig_ints(w.ints)
+  for k in keys(w.names) { h = (h * 31 + len(k) * 3 + len(w.names[k]) + len(w.names[k]) * 5) % 1000000007 }
+  for k in keys(w.lists) { h = (h * 31 + sum(w.lists[k]) + len(w.lists[k])) % 1000000007 }
+  for k in keys(w.recs) { h = (h * 31 + w.recs[k].n + len(w.recs[k].tags) + k) % 1000000007 }
+  for k in keys(w.count) { h = (h * 31 + w.count[k]) % 1000000007 }
+  return (h + len(w.names) + len(w.lists) * 3 + len(w.recs) * 5 + len(w.count) * 7) % 1000000007
+}
+
+fn step(mut w: World, r: int, i: int) {
+  let k = r % 3000
+  let t = "k" + str(k)
+  let op = (r / 3000) % 16
+  if op < 3 { w.ints[k] = i }
+  if op == 3 { remove(w.ints, k) }
+  if op == 4 { if has(w.ints, k) { w.ints[k] = w.ints[k] + 1 } else { w.ints[k] = 0 } }
+  if op == 5 { w.names[t] = "v" + str(i) }
+  if op == 6 { remove(w.names, t) }
+  if op == 7 { if has(w.lists, t) { push(w.lists[t], i) } else { w.lists[t] = [i] } }
+  if op == 8 { remove(w.lists, t) }
+  if op == 9 { if has(w.recs, k) { w.recs[k].n += 1; push(w.recs[k].tags, t) } else { w.recs[k] = Rec { n: i, tags: [] } } }
+  if op == 10 { remove(w.recs, k) }
+  if op == 11 { w.count[t] = get(w.count, t, 0) + 1 }
+  if op == 12 && has(w.count, t) { w.count[t] += 2 }
+  if op == 13 { remove(w.count, t); remove(w.ints, k + 1); w.ints[k + 1] = -i }
+  if op == 14 { w.names[t] = get(w.names, t, "") + "x" }
+  if op == 15 { if has(w.lists, t) && len(w.lists[t]) > 0 { w.lists[t][0] = i } }
+}
+
+fn main() {
+  var w = World { ints: {}, names: {}, lists: {}, recs: {}, count: {} }
+  var x = 12345
+  var undo: list[World] = []
+  var total = 0
+  let every = 3
+  let keep = 6
+  for i in 0..40000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    if i % every == 0 {
+      push(undo, w)
+      if len(undo) > keep { let old = remove_at(undo, 0); total = (total + sig_ints(old.ints)) % 1000000007 }
+    }
+    step(w, x / 8, i)
+    if i % 997 == 0 {
+      total = (total + sig(w)) % 1000000007
+      if len(undo) > 1 {
+        let a = undo[len(undo) - 1]
+        let b = undo[0]
+        total = (total + sig(a) + sig(b)) % 1000000007
+        if a.ints == w.ints { total += 1 }
+        if a.names == b.names { total += 2 }
+        if a.recs == undo[len(undo) - 1].recs { total += 4 }
+      }
+    }
+    if i % 7001 == 7000 {
+      w = undo[len(undo) / 2]
+      total = (total + sig(w)) % 1000000007
+    }
+    if i == 25000 { undo = [] }
+  }
+  print(str(total) + " " + str(sig(w)) + " " + str(len(w.ints)) + " " + str(len(w.names)) + " " + str(len(w.lists)) + " " + str(len(w.recs)) + " " + str(len(w.count)))
+}

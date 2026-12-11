@@ -206,6 +206,9 @@ CAUDLE_RC_CHECK=1 check sorts /dev/null "$W/want" "sort, order, unique and sort_
 load queue
 { cat tests/queue.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check queue /dev/null "$W/want" "a list taken from at the front and pushed at the back: the same in every way of running"
+load layers
+{ cat tests/layers.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check layers /dev/null "$W/want" "long maps held by a list of earlier states and changed: the same as when every copy is whole (the expected output was made with CAUDLE_MAP_WHOLE=1)"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -987,8 +990,8 @@ fn main() {
     if has(c, w) { remove(c, w); c[w] = [P { x: 7, name: w + w }] }
   }
   var k: map[int, int] = {}
-  for i in 0..2000 { if has(k, i %% 7) { k[i %% 7] = k[i %% 7] + i } else { k[i %% 7] = 1 }; if i %% 500 == 3 { remove(k, 3) } }
-  print(str(m == n) + " " + str(abs(lo) == lo) + " " + str(lo / -1 == lo) + " " + str(lo %% -1) + " " + str(len(c)) + c["x"][0].name + " " + str(k[3]) + " " + str(k[0]) + " " + str(has(k, 9)))
+  for i in 0..2000 { if has(k, i % 7) { k[i % 7] = k[i % 7] + i } else { k[i % 7] = 1 }; if i % 500 == 3 { remove(k, 3) } }
+  print(str(m == n) + " " + str(abs(lo) == lo) + " " + str(lo / -1 == lo) + " " + str(lo % -1) + " " + str(len(c)) + c["x"][0].name + " " + str(k[3]) + " " + str(k[0]) + " " + str(has(k, 9)))
 }' > /dev/null
 both "true true true 0 3xx 122956 285286 false "
 reg $? "map equality ignores order; the lowest int wraps under abs and / -1; a key asked for again after a removal or a change is found afresh"

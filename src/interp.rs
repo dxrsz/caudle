@@ -121,7 +121,7 @@ pub fn shapes(db: &crate::db::Db) -> std::collections::HashMap<String, Shape> {
 
 /// A value as text, for a failed `expect`, written the way it would be in
 /// a program. `None` for what cannot be shown (a function, a Rust value).
-fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, big: &dyn Fn(&str, i64) -> String, out: &mut String) -> Option<()> {
+fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, big: &dyn Fn(&str, i64) -> String, raw: &dyn Fn(&str, i64) -> i64, out: &mut String) -> Option<()> {
     // (A long value is cut short, once.)
     if out.ends_with("...") {
         return Some(());
@@ -140,7 +140,7 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
             if i > 0 {
                 out.push_str(", ");
             }
-            render(w, t, shapes, big, out)?;
+            render(w, t, shapes, big, raw, out)?;
         }
         if !out.ends_with("...") {
             out.push_str(close);
@@ -182,6 +182,9 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
         }
         Ty::Tuple(ts) => list(out, "(", &mut ts.iter().enumerate().map(|(i, t)| (word(i), t)), ")")?,
         Ty::Map(k, val) => {
+            // (A map that is changes over another is walked as a plain one.)
+            let whole = if word(7) != 0 { raw("map_plain", v) } else { 0 };
+            let word = |i: usize| unsafe { *((if whole != 0 { whole } else { v }) as *const i64).add(i) };
             let (used, e) = (word(2) as usize, word(4) as *const i64);
             out.push('{');
             let mut first = true;
@@ -197,15 +200,18 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
                     out.push_str(", ");
                 }
                 first = false;
-                render(ent[0], k, shapes, big, out)?;
+                render(ent[0], k, shapes, big, raw, out)?;
                 if out.ends_with("...") {
                     return Some(());
                 }
                 out.push_str(": ");
-                render(ent[1], val, shapes, big, out)?;
+                render(ent[1], val, shapes, big, raw, out)?;
             }
             if !out.ends_with("...") {
                 out.push('}');
+            }
+            if whole != 0 {
+                raw("drop", whole);
             }
         }
         Ty::Result(t) => match (word(0), &**t) {
@@ -239,7 +245,7 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
                 }
                 out.push_str(name);
                 out.push_str(": ");
-                render(word(i), t, shapes, big, out)?;
+                render(word(i), t, shapes, big, raw, out)?;
                 if out.ends_with("...") {
                     return Some(());
                 }
@@ -256,7 +262,7 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
                     }
                     out.push_str(name);
                     out.push_str(": ");
-                    render(word(i), t, shapes, big, out)?;
+                    render(word(i), t, shapes, big, raw, out)?;
                     if out.ends_with("...") {
                         return Some(());
                     }
@@ -886,13 +892,20 @@ impl<'a> Machine<'a> {
                         let mut msg = format!("expect failed: {}", crate::print::short().expr(c, 1));
                         if let Some(((a, ta), (b, tb))) = sides {
                             let (mut left, mut right) = (String::new(), String::new());
+                            let raw = |how: &str, w: i64| {
+                                if how == "drop" {
+                                    self.drop(w);
+                                    return 0;
+                                }
+                                self.rt(crate::check::rt_id(how), &[w])
+                            };
                             let big = |how: &str, w: i64| {
                                 let t = self.rt(crate::check::rt_id(how), &[w]);
                                 let s = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts((t as *const u8).add(8), *(t as *const i64) as usize)).into_owned() };
                                 self.drop(t);
                                 s
                             };
-                            if render(a, ta, &self.shapes, &big, &mut left).is_some() && render(b, tb, &self.shapes, &big, &mut right).is_some() {
+                            if render(a, ta, &self.shapes, &big, &raw, &mut left).is_some() && render(b, tb, &self.shapes, &big, &raw, &mut right).is_some() {
                                 msg.push_str(&both_sides(&left, &right));
                             }
                         }
