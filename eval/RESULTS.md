@@ -2298,3 +2298,43 @@ for what may be a key is not checked for the type such a function is
 used with (a float, a map or a big as `K` works, compared as `==`
 compares, maps and bigs slowly); the spec says to keep to it. Not yet
 attacked by a hunt.
+
+## Round thirty-four: a log analytics engine, and a hunt on generic keys
+
+Builder: three log formats, a query language with a hand-written parser,
+type rules, an optimiser, joins, aggregates, a small regular-expression
+matcher, and a C twin of what the benchmark uses (1,702 lines against
+4,424 of Caudle with tests; 113 tests; about 65 minutes and 100 tool
+calls). No compiler, runtime or library bug; the six ways of running
+agreed and C matched byte for byte.
+
+| `bench 600000` | time | peak memory |
+|---|---|---|
+| first design (a record is a map from field name to value) | 2.65 s | 1,606 MB |
+| tuned | 1.12 to 1.15 s | 489 MB |
+| C | 0.69 to 0.74 s | 618 MB |
+
+The first design was 3.8 times C and not acceptable; tuned, 1.6 times C
+with less memory. Most of the tuning was the algorithm's (rows as lists,
+names bound to positions, patterns compiled once). Three steps were
+forced by Caudle: `v == Val.Null` went through the general comparison of
+whole values; a list as a map key hashes slowly; `contains` on a list of
+texts uses the general comparison. The developer's judgement: quicker to
+write than Rust, speed like Go's, "not yet strictly better than Rust on
+speed".
+
+Acted on: in compiled code `v == E.Name`, where the variant holds
+nothing, compares the variant alone. A call of a library function hidden
+by a parameter of its name now says that is what happened (it said
+"unknown function `lines`; did you mean `lines`?"). `fmt::fixed` is
+named beside `str` of a float (the developer did not find it).
+
+Not acted on: hashing of lists and enums as keys; names kept as numbers
+(interned symbols); passing a built-in as a function value.
+
+Hunt on functions written for any key type: 47 hand-written files and
+1,050 generated programs against Python in nine ways of running. One
+fault: a float on its own as the key type crashed built programs (the
+interpreter and compiled-after-`warm` code were right). Fixed. All else
+held, including maps made in such code and first filled elsewhere,
+200,000 keys, and type changes after `warm`.

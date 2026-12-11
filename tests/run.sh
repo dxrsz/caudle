@@ -221,6 +221,9 @@ CAUDLE_RC_CHECK=1 check strany /dev/null "$W/want" "str of lists, maps, tuples, 
 load genkeys
 { cat tests/genkeys.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check genkeys /dev/null "$W/want" "functions and structs written for any map key type; group_by, count_by, entries, lookup with any key"
+load tageq
+{ cat tests/tageq.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check tageq /dev/null "$W/want" "== against a variant that holds nothing, for every shape of enum"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -1127,4 +1130,10 @@ reg $? "a definition with a number conversion worked out for it is not silently 
 r4 'struct S { a: int, b: float }\nfn main() {\n  let s = S { a: 1, b: -0.0 }\n  print(s.a)\n}\n' > /dev/null
 "$T" --db "$W/r4.db" rm-field S b > "$W/o" 2>&1; [ "$("$T" --db "$W/r4.db" run 2>&1)" = "1" ]
 reg $? "rm-field where a dropped value is a negative float"
+printf 'fn count(lines: list[text]) -> int {\n  return len(lines("a"))\n}\nfn main() {\n  print(count([]))\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q "is the variable or parameter of that name"
+reg $? "calling a library function hidden by a parameter of its name says so"
+r4 'struct U {}\nfn one[K](k: K) -> int {\n  var m: map[K, int] = {}\n  let before = has(m, k)\n  m[k] = 1\n  m[k] += 1\n  return m[k] + len(m)\n}\nfn main() {\n  print(str(one(1.5)) + " " + str(one(-0.0)) + " " + str(one(7)) + " " + str(one("t")) + " " + str(U {}))\n}\n' > /dev/null
+both "3 3 3 3 U {} "
+reg $? "a function written for any key type used with a float; str of a struct with no fields"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

@@ -1,0 +1,35 @@
+enum V { Null, I(n: int), F(x: float), T(t: text), B(b: bool), Pair(a: int, b: int), Nest(v: V) }
+enum C { Red, Green, Blue }
+enum G[T] { Empty, One(v: T), Two(a: T, b: T) }
+struct S { c: C, v: V }
+
+fn is_null(v: V) -> bool { return v == V.Null }
+fn not_null(v: V) -> bool { return V.Null != v }
+fn count_nulls(vs: list[V]) -> int {
+  var n = 0
+  for v in vs { if v == V.Null { n += 1 } }
+  return n
+}
+fn empty[T](g: G[T]) -> bool { return g == G.Empty }
+
+fn main() {
+  let vs = [V.Null, V.I(0), V.F(0.0), V.T(""), V.B(false), V.Pair(0, 0), V.Nest(V.Null), V.Null, V.I(1)]
+  var out = ""
+  for v in vs { out = out + str(is_null(v)) + str(not_null(v)) + " " }
+  print(out + str(count_nulls(vs)))
+  let cs = [C.Red, C.Green, C.Blue]
+  var t = ""
+  for c in cs { t = t + str(c == C.Red) + str(c == C.Green) + str(C.Blue == c) + str(c != C.Green) + " " }
+  print(t)
+  let g1: G[int] = G.Empty
+  let g2: G[int] = G.One(0)
+  let g3: G[text] = G.Empty
+  let g4: G[text] = G.Two("", "")
+  print(str(empty(g1)) + str(empty(g2)) + str(empty(g3)) + str(empty(g4)) + " " + str(g1 == G.Empty) + str(g2 == G.Empty) + str(g4 != G.Empty))
+  let s = S { c: C.Blue, v: V.Nest(V.Null) }
+  var m: map[text, V] = {"a": V.Null, "b": V.I(3)}
+  print(str(s.c == C.Blue) + str(s.v == V.Null) + str(m["a"] == V.Null) + str(m["b"] == V.Null) + str(get(m, "zz", V.Null) == V.Null) + " " + str(vs[6] == V.Null) + str(vs[7] == V.Null))
+  let o: option[C] = some(C.Red)
+  let n: option[int] = none
+  print(str(o == some(C.Red)) + str(n == none) + str(some(1) == n))
+}

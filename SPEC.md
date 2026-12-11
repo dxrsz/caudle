@@ -349,7 +349,7 @@ fn main() {
 | `bool` | `true`, `false`. |
 | `text` | A sequence of bytes. Cannot be changed in place. |
 | `list[T]` | Growable, zero-based. |
-| `map[K, V]` | K is `int`, `text` or `bool`, or a tuple, struct, enum, option or list made of such things (floats inside are allowed and compared bit for bit): `map[(int, int), Cell]`, `map[Color, int]`, `grid[(x, y)] = c`. Two keys are the same key when `==` says so. Not a key: a float on its own (use `float_bits(x)`), a big, a map, a result, a function. A function or struct may be written for any key type, `fn tally[K](xs: list[K]) -> map[K, int]`, `struct Bag[K] { m: map[K, int] }`; the rule above is then not checked for the type it is used with, so keep to it. Floats inside a key are compared bit for bit: `0.0` and `-0.0` are different keys, and so can two nans be. `keys(m)` gives the keys as values. Remembers the order keys were first added. |
+| `map[K, V]` | K is `int`, `text` or `bool`, or a tuple, struct, enum, option or list made of such things (floats inside are allowed and compared bit for bit): `map[(int, int), Cell]`, `map[Color, int]`, `grid[(x, y)] = c`. Two keys are the same key when `==` says so. Not a key: a float on its own (use `float_bits(x)`), a big, a map, a result, a function. A function or struct may be written for any key type, `fn tally[K](xs: list[K]) -> map[K, int]`, `struct Bag[K] { m: map[K, int] }`; the rule above is then not checked for the type it is used with while the map stays inside such functions (a float is then a key by its bits, a big by its value, a map by what it holds), so keep to it. Floats inside a key are compared bit for bit: `0.0` and `-0.0` are different keys, and so can two nans be. `keys(m)` gives the keys as values. Remembers the order keys were first added. |
 | `(A, B)` | A tuple of two or more values, possibly of different types. |
 | `result[T]` | Either a `T` or an error message (see "Results"). |
 | `option[T]` | Either a `T` or nothing (see "Options"). |
@@ -485,7 +485,7 @@ let small = to_int(total % 1000)
 | `big(n)`, `to_int(b)` | int to big; big to int (fault if it does not fit). |
 | `parse_big(t)` | The integer written in `t`: an optional sign, then digits. Fault otherwise. |
 | `big_pow(b, n)`, `abs(b)` | `b` to the power of the int `n`; absolute value. |
-| `str(x)`, `print(x)` | Work on floats and bigs. |
+| `str(x)`, `print(x)` | Work on floats and bigs. For a set number of decimal places, `fmt::fixed(x, places)`. |
 
 ## Tuples
 

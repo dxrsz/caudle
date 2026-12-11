@@ -285,7 +285,9 @@ pub const RT_MAP_NEW: usize = 7;
 /// (For a type parameter, see where maps are made: 0 or 3.)
 pub fn key_kind(k: &Ty) -> i64 {
     match k {
-        Ty::Int | Ty::Bool => 0,
+        // (A float can be a key only as the type a function written for
+        // any key type is used with: its bits, as they are.)
+        Ty::Int | Ty::Bool | Ty::Float | Ty::Unit => 0,
         Ty::Text => 1,
         _ => 2,
     }
@@ -2003,6 +2005,10 @@ impl<'a> Ck<'a> {
     /// is a letter or two from a name that exists.
     fn instead(&self, name: &str) -> String {
         let leaf = crate::syntax::leaf(name);
+        // (A variable of the name hides a function of the library's.)
+        if self.scopes.iter().flatten().any(|v| v.0 == name) {
+            return format!(": `{name}` here is the variable or parameter of that name, which is not a function and hides the library's `{name}`; give the variable another name");
+        }
         if let Some((_, hint)) = OTHER_NAMES.iter().find(|(n, _)| *n == leaf) {
             return format!("; here that is {hint}");
         }

@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-65";
+pub const VERSION: &str = "cgen-66";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1589,6 +1589,21 @@ impl<'a> Gen<'a> {
             }
             // `==` of two values kept as their numbers: the numbers compared,
             // as the runtime compares the blocks they would be.
+            // `v == E.Name` where the variant holds nothing: equal exactly
+            // when `v` is that variant, which its tag says.
+            EK::Call(_, args, Callee::Rt(i)) if RT[*i].0 == "eq" && args.len() == 2 && args.iter().any(|a| matches!(&a.kind, EK::Variant(en, _, xs, _) if xs.is_empty() && en != "option" && en != "result")) => {
+                let at = args.iter().position(|a| matches!(&a.kind, EK::Variant(en, _, xs, _) if xs.is_empty() && en != "option" && en != "result")).unwrap();
+                let EK::Variant(_, _, _, idx) = &args[at].kind else { unreachable!() };
+                let s = self.val(&args[1 - at]);
+                let tag = match s.r {
+                    Repr::W => format!("TR_TAG({})", s.c),
+                    Repr::St(_) => format!("{}.f[0]", s.c),
+                    _ => format!("{}.e", s.c),
+                };
+                let t = self.temp(&format!("{tag} == {idx}"));
+                self.done(&s);
+                plain(t)
+            }
             EK::Call(_, args, Callee::Rt(i)) if matches!(RT[*i].0, "eq" | "eq_any") && matches!(self.repr(&args[0].ty), Repr::St(_)) && self.repr(&args[0].ty) == self.repr(&args[1].ty) => {
                 let a = self.numbered(&args[0]);
                 let a = self.temp_as(self.repr(&args[0].ty), &a);

@@ -3472,6 +3472,10 @@ static const char *tr_show_at(tr_show *o, const char *p, int64_t w) {
       while (*p != '{') p++;
       tr_show_put(o, leaf, (size_t)(p - leaf));
       p++;
+      if (*p == '}') {
+        TR_PUTS(o, " {}");
+        return end;
+      }
       TR_PUTS(o, " { ");
       for (int i = 0; *p != '}'; i++) {
         const char *name = p;
