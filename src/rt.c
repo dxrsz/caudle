@@ -1187,6 +1187,24 @@ API int64_t tr_text_cmp(int64_t aw, int64_t bw) {
   return a->len < b->len ? -1 : a->len > b->len;
 }
 
+/* Two tuples of ints, bools, texts and such tuples, part by part: the first
+ * parts that differ decide. (The checker lets nothing else come here.) */
+API int64_t tr_cmp(int64_t aw, int64_t bw) {
+  const tr_head *h = TR_H(aw);
+  const int64_t *a = (const int64_t *)aw, *b = (const int64_t *)bw;
+  TR_USE(aw);
+  TR_USE(bw);
+  for (int i = 0; i < (int)h->words; i++) {
+    if (i < 64 && ((h->mask >> i) & 1)) {
+      int64_t c = TR_H(a[i])->kind == TR_RAW ? tr_text_cmp(a[i], b[i]) : tr_cmp(a[i], b[i]);
+      if (c) return c;
+    } else if (a[i] != b[i]) {
+      return a[i] < b[i] ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
 /* Where `s` next occurs in `t` at or after `from`, or -1. The first byte is
  * looked for a stretch at a time, so a long text is searched quickly. */
 static int64_t tr_seek(const tr_text *t, const tr_text *s, int64_t from) {

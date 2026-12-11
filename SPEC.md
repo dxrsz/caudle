@@ -604,6 +604,9 @@ let age = value_or(u.age, 0)
   the variable.
 - `match` on an option has the arms `some(value)` and `none` (printed
   capitalised by `caudle show`). `match mut` changes the value where it is.
+- Tuples compare with `<`, `<=`, `>`, `>=` part by part, the first parts
+  that differ deciding: `(2, "a") < (2, "b")`. Every part must be an int, a
+  bool, text or such a tuple (a float has no place in an order of this kind).
 - Options compare with `==` when what they hold does: `port == some(80)`,
   `found == none`.
 - From the library: `is_some(o)`, `is_none(o)`, `value_or(o, default)`,
@@ -1155,7 +1158,9 @@ Lists:
 | `sort(xs)` | Sorts a `list[int]`, `list[float]` or `list[text]` in place, ascending (text in byte order; a float that is not a number comes last; -0.0 and 0.0 are equal). |
 | `order(xs)` | For a `list[int]`, `list[float]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
 | `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the name of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`, or one written in place, `sort_by(rows, |a, b| a.n > b.n)` (which is kept, and shown, as `rows = sorted_by(rows, |a, b| a.n > b.n)`; the list is then a variable, a field or an item at a position that is a name or written out, not one found by a call). Stable. (A rule that contradicts itself still leaves every item in the list, in some order.) |
-| `heap_push(h, v)`, `heap_pop(h)` | Treat a `list[int]` as a priority queue: `heap_pop` removes and returns the smallest value. To queue pairs, pack them into one int, such as `cost * 100000 + cell`. |
+| `heap_push(h, v)`, `heap_pop(h)` | Treat a `list[int]` as a priority queue: `heap_pop` removes and returns the smallest value. |
+| `heap_push_by(h, v, before)`, `heap_pop_by(h, before)` | A priority queue of anything: `before(a, b)` says `a` comes out first. For several keys queue tuples, which compare part by part: `heap_push_by(h, (cost, id), \|a, b\| a < b)`, then `let (cost, id) = heap_pop_by(h, \|a, b\| a < b)`. Faults on an empty list. |
+| `pop_front(xs)` | Removes and returns the first item (`remove_at(xs, 0)`), at no cost per item: with `push` a queue; with `pop` too, a queue open at both ends. Faults on an empty list. |
 
 ```
 fn by_count_then_word(a: Entry, b: Entry) -> bool {

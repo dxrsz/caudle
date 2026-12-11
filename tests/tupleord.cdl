@@ -1,0 +1,34 @@
+fn before(a: (int, text, int), b: (int, text, int)) -> bool {
+  return a < b
+}
+
+fn main() {
+  var h: list[(int, text, int)] = []
+  var seed = 7
+  for i in 0..2000 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    heap_push_by(h, (seed % 50, "k" + str(seed % 7), i), |a, b| a < b)
+  }
+  var last = (-1, "", -1)
+  var ok = true
+  var n = 0
+  var sum = 0
+  while len(h) > 0 {
+    let t = heap_pop_by(h, before)
+    if t < last { ok = false }
+    if !(last <= t) || last > t || !(t >= last) { ok = false }
+    last = t
+    n += 1
+    sum += t.0 * n + t.2
+  }
+  print(str(ok) + " " + str(n) + " " + str(sum))
+  print(str([(1, "a") < (1, "b"), (2, "a") < (1, "b"), (1, "a") <= (1, "a"), (1, ("x", true)) > (1, ("x", false)), (-5, 1) < (3, 0)]))
+  var q = [1, 2, 3]
+  push(q, 4)
+  print(str(pop_front(q)) + str(pop(q)) + str(q))
+  var big: list[int] = []
+  for i in 0..100000 { push(big, i) }
+  var s = 0
+  while len(big) > 0 { s += pop_front(big) }
+  print(s)
+}

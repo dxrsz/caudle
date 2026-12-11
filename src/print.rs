@@ -388,7 +388,7 @@ impl<'a> Pr<'a> {
             EK::Bin(op, l, r) => {
                 // `text_cmp(a, b) < 0` is how `a < b` on text is stored.
                 if let (true, EK::Call(n, args, _), EK::Int(0)) = (self.sugar, &l.kind, &r.kind) {
-                    if n == "@text_cmp" && args.len() == 2 && matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) {
+                    if (n == "@text_cmp" || n == "@cmp") && args.len() == 2 && matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) {
                         return self.infix(*op, &args[0], &args[1], min);
                     }
                 }

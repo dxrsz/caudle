@@ -100,6 +100,7 @@ pub const RT: &[(&str, usize)] = &[
     ("input", 0),
     ("fault", 1),
     ("text_cmp", 2),
+    ("cmp", 2),
     ("map_get", 2),
     ("map_set", 3),
     ("map_has", 2),
@@ -284,6 +285,15 @@ pub const INTERNAL: usize = 8;
 /// The last `HIDDEN` are not callable from source either.
 pub const HIDDEN: usize = 25;
 pub const RT_MAP_NEW: usize = 7;
+
+/// Whether `<` is defined on a type inside a tuple.
+fn ordered(t: &Ty) -> bool {
+    match t {
+        Ty::Int | Ty::Bool | Ty::Text => true,
+        Ty::Tuple(ts) => ts.iter().all(ordered),
+        _ => false,
+    }
+}
 
 /// How the runtime treats a map's keys: 0 for words compared as they are
 /// (int, bool), 1 for text, 2 for whole values compared part by part.
@@ -3211,6 +3221,22 @@ impl<'a> Ck<'a> {
                 x.ty = Ty::Bool;
                 return Ok(());
             }
+            if matches!(lt, Ty::Tuple(_)) && matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) {
+                // `a < b` on tuples is stored as `cmp(a, b) < 0`: part by
+                // part, the first parts that differ deciding.
+                if lt != rt {
+                    return e(line, format!("`{}` cannot be applied to {lt} and {rt}", crate::print::op_str(op, false)));
+                }
+                if !ordered(&lt) {
+                    return e(line, format!("`{}` on tuples needs every part to be an int, a bool, text or such a tuple, found {lt}; compare the parts that matter", crate::print::op_str(op, false)));
+                }
+                let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                let call = EK::Call("@cmp".into(), vec![*l, *r], Callee::Rt(rt_id("cmp")));
+                let cmp = Box::new(Expr { kind: call, ty: Ty::Int, line });
+                x.kind = EK::Bin(op, cmp, Box::new(Expr { kind: EK::Int(0), ty: Ty::Int, line }));
+                x.ty = Ty::Bool;
+                return Ok(());
+            }
             if let (Op::Add, Ty::List(_), true) = (op, &lt, lt == rt) {
                 let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
                 x.kind = EK::Call("@list_concat".into(), vec![*l, *r], Callee::Rt(rt_id("list_concat")));
@@ -4214,6 +4240,7 @@ impl<'a> Ck<'a> {
             ("input", []) => ("input", List(Box::new(Text))),
             ("fault", [Text]) => ("fault", Unit),
             ("text_cmp", [Text, Text]) => ("text_cmp", Int),
+            ("cmp", [a @ Tuple(_), b]) if a == b && ordered(a) => ("cmp", Int),
             ("len" | "map_len", [Map(..)]) => ("map_len", Int),
             ("has" | "map_has", [Map(k, _), k2]) if **k == *k2 => ("map_has", Bool),
             ("get" | "map_get_or", [Map(k, v), k2, d]) if **k == *k2 && **v == *d => ("map_get_or", (**v).clone()),

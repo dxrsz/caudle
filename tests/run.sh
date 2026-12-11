@@ -257,6 +257,9 @@ CAUDLE_RC_CHECK=1 check flatrefs8 /dev/null "$W/want" "a list of tuples of numbe
 load flatrefs9
 { cat tests/flatrefs9.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check flatrefs9 /dev/null "$W/want" "tuples that hold texts, lists and structs are held as their parts, in variables and lists"
+load tupleord
+{ cat tests/tupleord.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check tupleord /dev/null "$W/want" "tuples in order, a heap of tuples, pop_front"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -1243,4 +1246,6 @@ r4 'fn main() {\n  var m: map[int, int] = {}\n  for i in 0..65536 {\n    m[i << 
 reg $? "int keys that differ only in their high bits do not all land in one place"
 r4 'fn main() { print(1) }\ntest in_place {\n  let f = || printed()\n  print("z")\n  expect f() == "z\\n"\n}\n' | grep -q "1 pass"
 reg $? "printed() inside a function written in place in a test"
+r4 'fn main() {\n  print((1, 2.0) < (1, 3.0))\n}\n' 2>&1 | grep -q "on tuples needs every part to be an int, a bool, text or such a tuple"
+reg $? "a tuple with a float in it has no order"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

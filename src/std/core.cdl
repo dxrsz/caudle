@@ -480,3 +480,42 @@ fn sum_by_float[T](xs: list[T], f: fn(T) -> float) -> float {
   for x in xs { total += f(x) }
   return total
 }
+
+// A list kept as a priority queue of any items: `before(a, b)` says a must
+// come out first. `heap_push_by(h, (cost, id), |a, b| a < b)`.
+fn heap_push_by[T](mut h: list[T], v: T, before: fn(T, T) -> bool) {
+  push(h, v)
+  var i = len(h) - 1
+  while i > 0 {
+    let p = (i - 1) / 2
+    if !before(h[i], h[p]) { break }
+    swap(h, i, p)
+    i = p
+  }
+}
+
+// Removes and returns the item that comes first by `before`. Faults on an empty list.
+fn heap_pop_by[T](mut h: list[T], before: fn(T, T) -> bool) -> T {
+  if len(h) == 0 { fault("heap_pop_by: the list is empty") }
+  swap(h, 0, len(h) - 1)
+  let top = pop(h)
+  let n = len(h)
+  var i = 0
+  while true {
+    var m = i
+    let l = 2 * i + 1
+    if l < n && before(h[l], h[m]) { m = l }
+    if l + 1 < n && before(h[l + 1], h[m]) { m = l + 1 }
+    if m == i { break }
+    swap(h, i, m)
+    i = m
+  }
+  return top
+}
+
+// Removes and returns the first item; the rest keep their order. With
+// `push` a queue, with `pop` as well a queue open at both ends. Faults on an empty list.
+fn pop_front[T](mut xs: list[T]) -> T {
+  if len(xs) == 0 { fault("pop_front: the list is empty") }
+  return remove_at(xs, 0)
+}
