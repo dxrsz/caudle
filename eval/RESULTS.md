@@ -2494,6 +2494,29 @@ parameter and was twice as slow on the editor (every change then
 copied the list); lists reached through such a struct were not lifted
 out of loops until that was added.
 
+Then the two small losses were looked into with a loop that passes a
+nine-field struct item and a five-field one to small functions: an
+argument read by index out of a list in a variable (`f(rows[i])`) was
+being taken hold of and let go around every call, three times over for
+a struct with three references. It is now left alone when the call
+changes nothing, or only other variables (what two variables share is
+copied before a change). That holds for blocks too, so both layouts
+gained. Instructions executed, which do not depend on what else the
+machine is doing:
+
+| program | before all this | blocks now | fields now |
+|---|---|---|---|
+| editor, first design | 58.5 G | 58.3 G | 55.5 G |
+| editor, tuned | 49.3 G | 49.1 G | 47.8 G |
+| package manager, first design | 41.8 G | 41.1 G | 38.8 G |
+| package manager, tuned | 15.1 G | 14.1 G | 13.5 G |
+| log analytics, first design | 42.0 G | 41.1 G | 41.2 G |
+| log analytics, tuned | 23.1 G | 22.2 G | 22.6 G |
+
+By the clock (other work running on the machine, so rough): editor 36%
+and 14% less than blocks, package manager 9% less and the same, log
+analytics 2% more and the same.
+
 ## Round thirty-eight: hunt on `starts_with` at a position and round thirty-seven's fixes
 
 About 7,500 `starts_with(t, p, at)` cases against `substr` and Python,

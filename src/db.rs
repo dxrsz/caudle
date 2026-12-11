@@ -765,7 +765,10 @@ impl Db {
         for (old, new) in pairs {
             let id = self.get(old)?.id;
             let taken = self.names.contains_key(new) && !pairs.iter().any(|(o, _)| o == new);
-            if taken || (KEYWORDS.contains(&new.as_str()) && !matches!(new.as_str(), "text" | "list" | "map" | "bool")) || pairs.iter().filter(|(_, n)| n == new).count() > 1 {
+            if KEYWORDS.contains(&new.as_str()) && !matches!(new.as_str(), "text" | "list" | "map" | "bool") {
+                return Err(format!("`{new}` is a word of the language, so nothing can be named that"));
+            }
+            if taken || pairs.iter().filter(|(_, n)| n == new).count() > 1 {
                 return Err(format!("the name `{new}` is taken"));
             }
             let ok = check_path(new, true).is_ok()

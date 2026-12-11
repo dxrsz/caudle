@@ -1421,6 +1421,8 @@ struct Ck<'a> {
     /// Variables made with `let` or `var`: slot, name, line. And the slots
     /// that something has read or assigned.
     lets: Vec<(usize, String, u32)>,
+    /// Those of them that are `let`: never changed.
+    fixed: Vec<usize>,
     /// Loop and `match` variables: each is a copy of an item or a field.
     copies: std::collections::HashSet<usize>,
     /// The names a `match mut` arm gives to a variant's fields: each stands
@@ -1583,6 +1585,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         in_test: false,
         dropped: 0,
         lets: Vec::new(),
+        fixed: Vec::new(),
         copies: std::collections::HashSet::new(),
         parts: HashMap::new(),
         opened: Vec::new(),
@@ -1688,7 +1691,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             let mut read = std::collections::HashSet::new();
             reads(&f.body, &mut read);
             for (slot, name, at) in &ck.lets {
-                if !used.contains(slot) {
+                if !used.contains(slot) || (!read.contains(slot) && ck.fixed.contains(slot)) {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
                 } else if !read.contains(slot) {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is changed but never read: nothing uses what is put in it")));
@@ -1761,7 +1764,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             let mut read = std::collections::HashSet::new();
             reads(&f.body, &mut read);
             for (slot, name, at) in &ck.lets {
-                if !used.contains(slot) {
+                if !used.contains(slot) || (!read.contains(slot) && ck.fixed.contains(slot)) {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is set but never used")));
                 } else if !read.contains(slot) {
                     notes.push((item.name.clone(), format!("line {at}: `{name}` is changed but never read: nothing uses what is put in it")));
@@ -2672,6 +2675,9 @@ impl<'a> Ck<'a> {
                 *slot = self.declare(name, init.ty.clone(), *mutable, line)?;
                 if name != "_" && !name.starts_with('_') {
                     self.lets.push((*slot, name.clone(), line));
+                    if !*mutable {
+                        self.fixed.push(*slot);
+                    }
                 }
                 // Something that already existed, not a value made here.
                 // (What a function returned is its caller's own. Code written
@@ -3441,7 +3447,7 @@ impl<'a> Ck<'a> {
                         return Ok(());
                     }
                     None if RT[..RT.len() - HIDDEN].iter().any(|r| r.0 == name.as_str()) || SUGAR.contains(&name.as_str()) => {
-                        return e(line, format!("`{name}` is built in, and a built-in can be called but is not a value to pass: wrap it where it is used, `|x| {name}(x)`"))
+                        return e(line, format!("`{name}` is built in, and stands for a function only where the type of function wanted is known: give the type (`let f: fn(text) -> text = {name}`, a parameter of that type), or wrap it where it is used, `|x| {name}(x)`"))
                     }
                     None => {
                         // (A variant with no fields is written with its enum.)

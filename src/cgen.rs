@@ -983,7 +983,7 @@ impl<'a> Gen<'a> {
     fn rooted(&self, x: &Expr) -> bool {
         match &x.kind {
             EK::Local(_, slot) => !self.mutp[*slot],
-            EK::Field(o, _, _) => self.rooted(o),
+            EK::Field(o, _, _) | EK::Index(o, _) => self.rooted(o),
             _ => false,
         }
     }
@@ -1805,9 +1805,15 @@ impl<'a> Gen<'a> {
                     let v = self.val(x);
                     let v = self.to(v, &x.ty, *p);
                     // (Read from a variable of this function, which nothing
-                    // in a call that changes no argument can reach, it stays
-                    // as it is for the length of the call.)
-                    let steady = !changes.iter().any(|c| *c) && self.rooted(x);
+                    // in a call can reach but through an argument it changes,
+                    // it stays as it is for the length of the call: so when
+                    // the call changes none, or only other variables. What
+                    // two variables share is copied before it is changed.)
+                    let apart = |g: &Self| {
+                        let mine = crate::check::root_slot(x);
+                        args.iter().enumerate().all(|(j, y)| !changed(j) || crate::check::root_slot(y).is_some_and(|r| Some(r) != mine && !g.mutp[r]))
+                    };
+                    let steady = self.rooted(x) && apart(self);
                     a.push(if changes.is_empty() || steady { v } else { self.hold(v, &x.ty) });
                 }
                 // Then the places, in order. A local held out of the heap
