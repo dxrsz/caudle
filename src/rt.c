@@ -3328,10 +3328,15 @@ static const char *tr_show_skip(tr_show *o, const char *p) {
   }
 }
 
+/* (Written by hand: the wasm build's own printf has no %x.) */
+static void tr_show_byte(tr_show *o, unsigned char c) {
+  char buf[4] = { '\\', 'x', "0123456789abcdef"[c >> 4], "0123456789abcdef"[c & 15] };
+  tr_show_put(o, buf, 4);
+}
+
 static void tr_show_text(tr_show *o, int64_t w) {
   const tr_text *t = (const tr_text *)w;
   const unsigned char *b = (const unsigned char *)t->d;
-  char buf[8];
   TR_PUTS(o, "\"");
   for (int64_t i = 0; i < t->len;) {
     unsigned char c = b[i];
@@ -3341,14 +3346,14 @@ static void tr_show_text(tr_show *o, int64_t w) {
       else if (c == '\n') TR_PUTS(o, "\\n");
       else if (c == '\t') TR_PUTS(o, "\\t");
       else if (c == '\r') TR_PUTS(o, "\\r");
-      else if (c < 0x20 || c == 0x7f) tr_show_put(o, buf, (size_t)snprintf(buf, sizeof buf, "\\x%02x", c));
+      else if (c < 0x20 || c == 0x7f) tr_show_byte(o, c);
       else tr_show_put(o, (const char *)&c, 1);
       i++;
       continue;
     }
     /* A whole UTF-8 character goes as it is; a byte that is not part of
      * one is written as the byte. */
-    int n = c >= 0xf0 && c <= 0xf4 ? 4 : c >= 0xe0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0;
+    int n = c >= 0xf0 && c <= 0xf4 ? 4 : c >= 0xe0 && c < 0xf0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0;
     int ok = n && i + n <= t->len;
     for (int k = 1; ok && k < n; k++) ok = (b[i + k] & 0xc0) == 0x80;
     if (ok && n == 3) ok = !(c == 0xe0 && b[i + 1] < 0xa0) && !(c == 0xed && b[i + 1] >= 0xa0);
@@ -3357,7 +3362,7 @@ static void tr_show_text(tr_show *o, int64_t w) {
       tr_show_put(o, (const char *)b + i, (size_t)n);
       i += n;
     } else {
-      tr_show_put(o, buf, (size_t)snprintf(buf, sizeof buf, "\\x%02x", c));
+      tr_show_byte(o, c);
       i++;
     }
   }

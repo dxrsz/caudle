@@ -2299,7 +2299,7 @@ impl<'a> Ck<'a> {
     /// What, in a value of this type, has no equality: a function, or a
     /// Rust value.
     /// The description of a type that `tr_any_to_text` walks (see rt.c).
-    fn describe(&self, t: &Ty, seen: &mut Vec<String>, out: &mut String) -> Result<(), &'static str> {
+    fn describe(&mut self, t: &Ty, seen: &mut Vec<String>, out: &mut String) -> Result<(), &'static str> {
         match t {
             Ty::Int => out.push('i'),
             Ty::Bool => out.push('b'),
@@ -2336,7 +2336,15 @@ impl<'a> Ck<'a> {
                 if self.env.opaque.contains(n) {
                     return Err("a Rust value");
                 }
+                // (What is written follows the type: a change to it is a
+                // change to this.)
+                self.deps.insert(n.clone());
                 let full = t.to_string();
+                // (A type that holds itself with an ever larger type inside
+                // has no end to describe.)
+                if full.len() > 2000 {
+                    return Err("a type that holds itself with ever larger types inside, which has no end");
+                }
                 if seen.contains(&full) {
                     out.push('@');
                     out.push_str(&full);
@@ -2344,7 +2352,9 @@ impl<'a> Ck<'a> {
                     return Ok(());
                 }
                 seen.push(full.clone());
-                let leaf = crate::syntax::leaf(n);
+                // (Named in full, as it is written from the top scope; the
+                // library's without `std::`.)
+                let leaf = n.strip_prefix("std::").unwrap_or(n);
                 if let Some((_, variants)) = self.env.enums.get(n) {
                     let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
                     out.push_str(&format!("E{full};{leaf}{{"));
@@ -3981,7 +3991,7 @@ impl<'a> Ck<'a> {
             let mut desc = String::new();
             let ty = args[0].ty.clone();
             if let Err(why) = self.describe(&ty, &mut Vec::new(), &mut desc) {
-                return e(line, format!("`str` cannot write a {ty}: it holds {why}"));
+                return e(line, format!("`str` cannot write a value of type {ty}: it holds {why}"));
             }
             args.truncate(1);
             args.push(Expr { kind: EK::Str(desc, std::cell::Cell::new(0)), ty: Ty::Text, line });
@@ -4163,6 +4173,7 @@ impl<'a> Ck<'a> {
                 let hint = match (name, tys.as_slice()) {
                     ("int" | "to_int", [Text]) => ". For the int written in a text, use `parse_int(t)`, or `try_int(t)` for a result",
                     ("float", [Text]) => ". For the float written in a text, use `parse_float(t)`, or `try_float(t)` for a result",
+                    ("str", [Text]) => ". A text is text already: use it as it is",
                     ("print", [List(_) | Map(..) | Tuple(_) | Opt(_) | Result(_) | Struct(_) | Of(..)]) => ". To print a whole value as a program writes it: `print(str(x))`",
                     _ => "",
                 };

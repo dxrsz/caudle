@@ -836,6 +836,17 @@ impl Db {
             self.defs.get_mut(id).unwrap().resolved = false;
         }
         self.resolve(&ids)?;
+        // (`str` of a whole value holds the names of the types in it, for
+        // the runtime to write: a user with one is worked out again.)
+        for t in &touched {
+            if !ids.contains(t) && stored().item(&self.defs[t].item).contains("@any_to_text(") {
+                self.defs.get_mut(t).unwrap().resolved = false;
+                self.resolve(&[*t])?;
+                if !marked.contains(t) {
+                    marked.push(*t);
+                }
+            }
+        }
         let written: Vec<usize> = ids.iter().chain(&marked).copied().collect();
         self.commit(&written, &[])?;
         Ok(ids.len())

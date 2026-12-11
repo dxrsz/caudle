@@ -1091,4 +1091,21 @@ reg $? "compound assignment to a map item whose key is written some(x)"
 r4 'struct P { x: int, y: int }\nfn at(g: map[(int, int), int], x: int, y: int) -> int {\n  if has(g, (x, y)) { return g[(x, y)] }\n  return -1\n}\nfn main() {\n  var g: map[(int, int), int] = {}\n  var ps: map[P, text] = {}\n  for i in 0..60 {\n    g[(i, -i)] = i\n    ps[P { x: i, y: 1 }] = "p" + str(i)\n  }\n  let k = (7, -7)\n  let q = P { x: 9, y: 1 }\n  var t = 0\n  for i in 0..70 { t += at(g, i, -i) }\n  print(str(t) + " " + str(g[k]) + " " + str(has(g, k)) + str(has(g, (7, 7))) + " " + ps[q] + " " + str(has(ps, P { x: 60, y: 1 })) + " " + ps[P { x: 0, y: 1 }])\n}\n' > /dev/null
 both "1760 7 truefalse p9 false p0 "
 reg $? "lookups by a key of numbers alone (made without a block in built programs)"
+r4 'struct Leaf { t: text }\nfn mk() -> list[Leaf] { return [Leaf { t: "a" }] }\nfn g() -> text { return str(mk()) }\nfn main() { print(g()) }\n' > /dev/null
+"$T" --db "$W/r4.db" warm > /dev/null 2>&1
+r4x 'struct Leaf { t: int }\nfn mk() -> list[Leaf] { return [Leaf { t: 5 }] }\n' > "$W/o" 2>&1
+grep -q "rechecked 1 dependent(s): g" "$W/o" && [ "$("$T" --db "$W/r4.db" run 2>&1)" = "[Leaf { t: 5 }]" ] && [ "$("$T" --db "$W/r4.db" run --mix 1 2>&1)" = "[Leaf { t: 5 }]" ]
+reg $? "str follows a type changed under a function that never names it, in compiled code too"
+"$T" --db "$W/r4.db" mv Leaf Twig > /dev/null 2>&1
+[ "$("$T" --db "$W/r4.db" run 2>&1)" = "[Twig { t: 5 }]" ] && [ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1)" = "[Twig { t: 5 }]" ]
+reg $? "str follows a renamed type"
+r4x 'struct Twig { t: int, f: option[fn() -> int] }\nfn mk() -> list[Twig] { return [Twig { t: 5, f: none }] }\n' > "$W/o" 2>&1
+grep -q "error in fn .g." "$W/o" && "$T" --db "$W/r4.db" check 2>&1 | grep -q "^ok"
+reg $? "a type str writes changed into one holding a function is refused, naming the user"
+printf 'enum Nest[T] { Leaf(v: T), Deeper(n: Nest[(T, T)]) }\nfn main() {\n  let n: Nest[int] = Nest.Leaf(1)\n  print(str(n))\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q "ever larger types"
+reg $? "str of a type that grows inside itself is refused, not followed for ever"
+r4 'scope geo\nstruct P { x: int }\nenum S { Dot, At(p: P) }\nscope\nfn main() {\n  print(str([geo::S.At(geo::P { x: 1 }), geo::S.Dot]) + " " + str([from_bytes([65, 245, 128, 128, 1, 195])]))\n}\n' > /dev/null
+both '[geo::S.At(geo::P { x: 1 }), geo::S.Dot] ["A\xf5\x80\x80\x01\xc3"] '
+reg $? "str names scoped types in full and writes bytes that are not UTF-8 as escapes"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

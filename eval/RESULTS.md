@@ -2224,3 +2224,34 @@ fixed.
 
 Not acted on: a warning when `put` of a file would undo a later
 `replace`; stopping `add-param` at a chosen function; tests run compiled.
+
+## Round thirty-two, the hunt: `str` of any value
+
+About 120 hand-written cases, 560 generated programs of random types
+and values against Python in eight ways of running, 212 map programs,
+650 values read back as literals, 60 programs under wasm. Eight faults.
+The first four were in code pushed two commits earlier:
+
+- A function calling `str` on a value whose type it never names was not
+  looked at again when that type changed, and compiled code then read
+  values by the old layout: a crash, or an address printed as a number.
+  The interpreter and built programs were right. The types `str` writes
+  are now things the function depends on.
+- For the same reason a type changed into one holding a function was
+  accepted and left a database `check` called inconsistent. Now refused,
+  naming the user.
+- After `mv` of a type, compiled code wrote the old name. Users that
+  write the type are now worked out again.
+- `put` never finished, taking memory without limit, for `str` of a type
+  that holds itself with an ever larger type inside. Now refused.
+- Under wasm every `\x` escape came out as `\x?`.
+- A byte F5 to FF followed by continuation bytes was written raw.
+- A type in a scope was written without the scope. It is written in full.
+- Bigs, `nan`, the infinities and texts with bytes that are not UTF-8 do
+  not read back as literals. Not changed; the spec says so.
+
+Held: every kind of value and nesting, lists of 200,000 structs, values
+a million deep, more than 64 types in one value, maps sharing with held
+copies, the refusals, and the memory checker. The earlier fixes to map
+keys held, and every change of a type inside a key was refused naming
+the users.
