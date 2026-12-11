@@ -942,9 +942,11 @@ API int64_t tr_text_new(int64_t bytes, int64_t len) {
   return (int64_t)t;
 }
 
-API int64_t tr_text_len(int64_t t) { return ((tr_text *)t)->len; }
+API int64_t tr_text_len(int64_t t) { TR_USE(t); return ((tr_text *)t)->len; }
 
 API int64_t tr_text_concat(int64_t aw, int64_t bw) {
+  TR_USE(aw);
+  TR_USE(bw);
   tr_text *a = (tr_text *)aw, *b = (tr_text *)bw;
   tr_text *t = tr_mem_bytes(sizeof(tr_text) + (size_t)(a->len + b->len));
   t->len = a->len + b->len;
@@ -978,6 +980,8 @@ API int64_t tr_text_append(int64_t aw, int64_t bw) {
 }
 
 API int64_t tr_text_eq(int64_t aw, int64_t bw) {
+  TR_USE(aw);
+  TR_USE(bw);
   tr_text *a = (tr_text *)aw, *b = (tr_text *)bw;
   return a->len == b->len && memcmp(a->d, b->d, (size_t)a->len) == 0;
 }
@@ -1069,6 +1073,7 @@ API int64_t tr_print_int(int64_t n) {
 }
 
 API int64_t tr_print_text(int64_t tw) {
+  TR_USE(tw);
   tr_text *t = (tr_text *)tw;
   fwrite(t->d, 1, (size_t)t->len, stdout);
   putchar('\n');
