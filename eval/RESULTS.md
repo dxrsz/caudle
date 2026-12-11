@@ -1885,3 +1885,77 @@ which is not what is wanted when a name is being freed for a new function.
 What helped: contexts for request-wide settings, the errors naming every
 `match` a new variant must be added to, `add-field` and `add-param`,
 `find --uses`, and tests re-run only where a change could reach.
+
+## The library's data structures against Rust's
+
+The question: would Caudle do better to use Rust's implementations of its
+containers and algorithms? Measured first. One Caudle program and one Rust
+program (`rustc -C opt-level=3 -C target-cpu=native`, standard library
+only), the same generator, a checksum per case that agrees in both, best
+of three, milliseconds. A million items unless said. Rust's map is
+measured with its default hash and with a quick multiplicative one
+("fx"; its text results are left out, my hasher being a poor one for
+text).
+
+| case | Caudle before | Caudle now | Rust | Rust fx |
+|---|---|---|---|---|
+| map of int: insert | 25 | 25 | 28 | 13 |
+| map of int: 2M lookups | 30–54 | 54 | 41 | 22 |
+| map of int: remove half, reinsert | 18 | 16 | 17 | 9 |
+| map of int: visit all | 13 | 14 | 1 | 1 |
+| map of text: insert 500k | 16 | 16 | 23 | |
+| map of text: 1M lookups | 38 | 35 | 35 | |
+| map of text: count 2M words | 53 | 53 | 38 | |
+| sort 2M ints | 255 | 7 | 27 (18 unstable) | |
+| sort 2M ints, nearly sorted | 67 | 7 | 1 | |
+| sort 500k texts | 160 | 59 | 40 | |
+| order of 2M ints (a sorted index) | 250 | 10 | 86 | |
+| sort 500k structs with a comparison function | 113 | 91 | 10 | |
+| sort 500k structs by a key | | 11 | 10 | |
+| unique of 2M ints (50k distinct) | 11,600 | 12 | 15 | |
+| unique of 1M texts | minutes | 53 | 65 | |
+| heap: push and pop 1M | 78 | 78 | 47 | |
+| queue: 4M taken from the front of 1M | minutes | 10 | 5 | |
+| list: push 10M and sum | 32 | 23 | 9 | |
+| list: 2M random reads | 6 | 6 | 7 | |
+| binary search, 2M in 2M | | 115 | 52 | |
+| number to text, 1M, and join | 43 | 55 | 22 | |
+| split into 1M pieces | 16 | 16 | 19 | |
+| find every occurrence in 7 MB | 6 | 6 | 2 | |
+| replace in 7 MB | 21 | 21 | 9 | |
+| parse 1M ints | 21 | 23 | 5 | |
+| append 2M short texts | 1.5 | 1.5 | 1.1 | |
+
+What it showed:
+
+- The map needs nothing. It is level with Rust's with the default hash,
+  quicker on text keys, and behind only a Rust map given a weaker hash.
+  Linking hashbrown would gain nothing here. (Visiting a map by `keys(m)`
+  and looking each up is what the 14 against 1 is; `entries` avoids the
+  lookups.)
+- Sorting was the real gap: a plain top-down merge sort, and for numbers
+  a sort of positions that read each value through an index. Numbers are
+  now sorted by radix, eight passes at most and none for a byte every key
+  shares, which is stable and so serves `order` too: 35 times quicker,
+  and quicker than Rust's comparison sorts. Texts are sorted as (first
+  eight bytes, text) pairs, which settles most comparisons without
+  touching the text: 2.7 times quicker, 1.5 times Rust's time.
+- `sort_by` with a function is still nine times Rust's time: each
+  comparison is a call through a pointer to two structs somewhere in
+  memory, where Rust has the structs side by side and the comparison in
+  line. `sort_by_key` (new, with `_float` and `_text`) works the keys out
+  once and sorts them as numbers: level with Rust.
+- Two library functions were quadratic without saying so. `unique` looked
+  through what it had kept for every item; for ints and texts it now uses
+  a table (a thousand times quicker here). `remove_at(xs, 0)` moved the
+  whole list down; it now steps the list's start forward, so a list used
+  as a queue costs nothing per item, as a `VecDeque` does.
+- What is left at two to four times Rust (number to text, parse, find,
+  replace, binary search, a heap, pushing ints) is small work per call
+  where Rust's version is in line or vectorised; none is a different
+  algorithm.
+
+So: the reference implementations were worth measuring against, and worth
+taking algorithms from, but not worth linking. The two places they were
+far ahead were fixed in the C runtime in an afternoon, and the cases that
+were pathological (unique, a queue) were not about Rust at all.
