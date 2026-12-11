@@ -2560,7 +2560,13 @@ and six times the memory. What was done about the report:
   24 bytes in place of 32 were tried and taken out again: the peak went
   up 30% and instructions 8%, because with 32 the block of entries
   let go at each doubling is just the size of the next index and is
-  used again, and with 24 nothing fits anything. Still open.
+  used again, and with 24 nothing fits anything. Done a second time
+  together with an index of 4 bytes a slot in place of 8 (the position,
+  and bits of the hash in what room is left), and the index let go of
+  before the entries grow: a `map[int, bool]` of 1.5 million keys peaks
+  at 89 MB in place of 117, twelve million at 694 MB in place of 923,
+  4% more instructions and 8% to 25% less time (fewer cache misses).
+  The order book, still not edited: 99 MB (Rust 49).
 - `return f()` in a function that returns nothing, where `f` returns
   nothing too (twenty-seven of the builder's first errors), said to add
   `-> type`. It now says to write the call and then `return`.
