@@ -540,6 +540,18 @@ impl Db {
         crate::check::NOTES.lock().unwrap().clear();
         let env = self.env();
         let mut errors = Vec::new();
+        // A stored definition is kept with every operation named exactly
+        // (`@map_get(m, k)` for `m[k]`), which a change of types elsewhere
+        // can make wrong where what was written is still right (`m` is now
+        // a list). So one that no longer checks is read again as `caudle
+        // show` prints it, which is what resubmitting it unchanged would do.
+        let mut written: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+        for id in &rechecked {
+            let item = relative(&all, &self.defs[id].item);
+            let scope = crate::syntax::scope_of(&item.name).to_string();
+            let user = |n: &str| self.lookup(&scope, n).is_some_and(|f| f != "std::unique");
+            written.insert(*id, crate::print::Pr { user: &user, ..crate::print::short() }.item(&item));
+        }
         for id in &todo {
             let d = self.defs.get_mut(id).unwrap();
             // For a stored definition, how `caudle show` prints it, taken before
@@ -551,6 +563,19 @@ impl Db {
                     d.resolved = true;
                 }
                 Err(e) => {
+                    let again = written.get(id).and_then(|text| parse_items(text).ok()).filter(|v| v.len() == 1).and_then(|mut v| {
+                        let mut item = v.pop().unwrap();
+                        if item.name != d.item.name || item.kind_word() != d.item.kind_word() {
+                            return None;
+                        }
+                        check_item(&mut item, &env).ok().map(|deps| (item, deps))
+                    });
+                    if let Some((item, deps)) = again {
+                        d.item = item;
+                        d.deps = deps;
+                        d.resolved = true;
+                        continue;
+                    }
                     let why = if rechecked.contains(id) {
                         " (stored; it uses an interface this write changes, so resubmit it in the same write; line numbers are those of `caudle show`)"
                     } else {

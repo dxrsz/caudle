@@ -2102,3 +2102,45 @@ Acted on:
 Not acted on: maps keyed by tuples or enums (the developer built text
 keys, then dropped the map); an arena for a statement's temporaries;
 converting between a float and its bits.
+
+## Round thirty: a scenario planner, and a hunt on round twenty-nine's changes
+
+Builder: a resource-and-schedule planner with undo, redo and named
+scenarios, and a C twin of what the benchmark uses (505 lines against
+about 1,290 of Caudle; 89 tests). No compiler, runtime or library bug;
+the six ways of running agreed.
+
+| `bench 200000` | time | peak memory |
+|---|---|---|
+| first design (sorted maps, a whole plan held per undo step) | 3.4 to 3.7 s | 86 to 97 MB |
+| tuned | 1.69 to 1.78 s | 49 MB |
+| C | 1.48 s | 222 MB (51 MB with the allocator's cache off) |
+
+With the sorted maps, the natural design was correct first time and 2.3
+times C, where round twenty-nine's was 5.5 times: the developer called
+it acceptable. It still copied 826 MB, and the spec's "costs about what
+changed" was wrong: each change under a held copy copies the map's own
+changes so far. The spec now says so. Tuned (an undo log, flat sorted
+lists as in C) it is 1.2 times C.
+
+Hunt: about 70 hand-written programs, 320 operation tapes on sorted maps
+against Python, 1,700 generated programs on the interpreter letting
+locals go, 297 on two fields as two `mut` arguments, 40 `replace` runs.
+No crash, leak, or wrong result at run time. Two faults:
+
+- `==` on two sorted maps holding the same things could be false (they
+  can be cut into pieces differently). `==` on a sorted map is now
+  refused when checked, and `sorted::same(a, b)` compares them.
+- `replace` with pairs where a later one undid an earlier one failed
+  with a message that contradicted itself. It now says what happened.
+
+Also acted on: a place to walk a sorted map from a key without making a
+list (`seek`, `more`, `key`, `value`, `step`); a stored definition that
+a type change breaks only in its stored form (`m[k]` on what was a map
+and is now a list) is read again as written, instead of being refused
+with a message about `map_get`; the message for an `if` without `else`
+ending a value arm; spec gaps both reports listed.
+
+Not acted on: a warning at `put` for a snapshot held while changed;
+scratch buffers without passing `mut` parameters down; a sorted map's
+fields are open to user code (the language has no private fields).

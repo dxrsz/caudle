@@ -23,7 +23,7 @@ directory is `$CAUDLE_DB`, or `./caudle.db`.
 | `caudle add-field STRUCT 'NAME: TYPE' --default EXPR` | Give a struct a new last field and set it to the default everywhere one is made (`Struct { ... }`), as one checked write. `--dry-run` to look first. |
 | `caudle rm-field STRUCT NAME` | Take a field away from a struct and its value away from everywhere one is made, as one checked write. Refused while anything still reads the field (the refusal names where), or where a value being dropped holds a call. `--dry-run` to look first. |
 | `caudle rm-param FN NAME` | Take a parameter away from a function and its argument away from every call. Refused while the function still uses it. `--dry-run` to look first. |
-| `caudle replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. Several pairs, `replace OLD1 NEW1 OLD2 NEW2 ...`, are still one write: edits that only check, or only pass their tests, together go in together. |
+| `caudle replace OLD NEW` | Replace the text OLD with NEW in every definition that contains it (`--in SCOPE`, `--name PATTERN` to limit; `--dry-run` to look first). One checked write. Several pairs, `replace OLD1 NEW1 OLD2 NEW2 ...`, are still one write, checked and tested once: edits that only check together go in together. The pairs are applied to each definition in the order given, so a later pair sees what an earlier one wrote; a pair that matches nothing anywhere fails the command. |
 | `caudle test [NAME...]` | Run the tests whose results could have changed. Every write does this by itself; see "Tests". `--all` reruns every test; `--list` says where each stands; `--uncovered [SCOPE]` lists the functions no passing test called when it last ran. |
 | `caudle deps NAME` / `caudle users NAME` | What NAME relies on / what relies on NAME. |
 | `caudle run [-- ARG...]` | Run `fn main()`. Standard input and output are the program's; what follows `--` is its `args()`. Code runs compiled where it can; anything just edited is interpreted for that run. |
@@ -47,7 +47,7 @@ Rules for `put`:
   so it is safe to `put` a whole file again after changing part of it.
 
 `show` prints what you would write, with one difference: every `let` and `var`
-carries its type. The database itself keeps a more explicit form
+of one name carries its type (`let (a, b) = ...` does not). The database itself keeps a more explicit form
 (`show --stored`), in which built-in operations are named exactly, for example
 `@text_concat(a, b)` for `a + b`. Both forms are valid input to `put`.
 
@@ -422,7 +422,8 @@ rename(mine.songs[0], "Prelude")     // fn rename(mut s: Song, title: text)
 - Nothing marks the call. Read the signature (`caudle ls NAME` or `caudle show
   NAME`): a parameter without `mut` is never changed by the call.
 - One variable cannot be given to two `mut` parameters of the same call.
-  Two different fields of it can: `apply(s.db, s.log, cmd)`. (Two items of
+  Two different fields of it can: `apply(s.db, s.log, cmd)`, and so can
+  fields of fields (`s.a.x` with `s.a.y`) and parts of a tuple. (Two items of
   one list or map cannot: nothing says they are not the same item.)
 - Every argument is evaluated, in order, before anything is changed. So
   `append_all(xs, xs)` (with `mut` on the first) appends the list as it was.
@@ -1260,7 +1261,7 @@ lists a module with a line about each function.
 | `date::` | `Date` and `DateTime` (no time zones). `date(y, m, d) -> result[Date]`, `year month day weekday weekday_name day_of_year iso_week`; `add_days add_months add_years days_between compare before after first_of_month last_of_month next_weekday`; `parse(t)`, `parse_with(t, pattern)`, `iso(d)`, `format(d, pattern)` (`YYYY MM DD M D MMMM MMM dddd ddd hh mm ss`); `datetime(y, mo, d, h, mi, s)`, `from_unix`, `unix`, `add_seconds`, `iso_datetime`, `parse_datetime`; `duration_text(seconds)`. |
 | `fmt::` | Numbers: `fixed(x, places)`, `percent(x, places)`, `grouped(n)` (`1,234,567`), `money(cents, symbol)`, `hex(n, width)`, `bin(n, width)`, `ordinal(n)`. Text: `ljust rjust center` (to a width), `count(t, part)`, `index_of(t, part, from)`, `replace_first`, `repeat_text`, `reverse_text`, `capitalize`, `title`, `strip_prefix`, `strip_suffix`, `is_blank`, `truncate(t, width)`, `wrap(t, width)`. `table(header, rows)`; `fill("Hello {name}", values) -> result[text]`. |
 | `random::` | `rng(seed) -> Rng`, then with `mut r`: `below(r, n)`, `randint(r, lo, hi)`, `random(r)` (a float below 1), `uniform`, `chance(r, p)`, `gauss(r, mu, sigma)`, `shuffle(r, mut xs)`; and, as results (an error for an empty list, or for more than there is), `choice(r, xs) -> result[T]`, `weighted_choice(r, xs, weights) -> result[T]`, `sample(r, xs, k) -> result[list[T]]`. The same seed gives the same sequence. |
-| `sorted::` | A map with int keys kept in order: `var m: sorted::Map[V] = sorted::new()`, then `set(m, k, v)`, `remove(m, k)`, `get(m, k, default)`, `find(m, k) -> option[V]`, `has`, `size`; `keys`, `values`, `entries` (pairs) come out smallest key first; `range(m, from, to)` is the pairs with `from <= key < to`; `first(m)`, `last(m)`, `at_or_after(m, k)`, `at_or_before(m, k)` give `option[(int, V)]`. Every call is written with the scope: `sorted::set(m, 7, "x")`. Searching is by halving; adding or removing a key moves about the square root of the number of keys. It is held in pieces, so a copy kept elsewhere (an earlier state for undo, a snapshot) costs little when the map is then changed, where a sorted list would be copied whole: use it for an ordered collection or an index that changes while earlier states are kept. |
+| `sorted::` | A map with int keys kept in order: `var m: sorted::Map[V] = sorted::new()`, then `set(m, k, v)`, `remove(m, k)`, `get(m, k, default)`, `find(m, k) -> option[V]`, `has`, `size`; `keys`, `values`, `entries` (pairs) come out smallest key first; `range(m, from, to)` is the pairs with `from <= key < to`; `first(m)`, `last(m)`, `at_or_after(m, k)`, `at_or_before(m, k)` give `option[(int, V)]`. Every call is written with the scope: `sorted::set(m, 7, "x")`. To walk part of it without making a list: `var p = sorted::seek(m, from)` (or `sorted::start(m)`), then `while sorted::more(m, p) { ... sorted::key(m, p) ... sorted::value(m, p) ... sorted::step(m, p) }`, on a map that does not change meanwhile. `==` is refused on a sorted map (two that hold the same may be arranged differently): `sorted::same(a, b)` compares them. Its fields are its own: leave them alone. Searching is by halving; adding or removing a key moves about the square root of the number of keys. It is held in pieces, so a copy kept elsewhere (an earlier state for undo, a snapshot) costs little when the map is then changed, where a sorted list would be copied whole: use it for an ordered collection or an index that changes while earlier states are kept. |
 | `sorted_text::` | The same with text keys, in byte order. For a key of several parts, join them into one text that sorts the same way (numbers that are not negative padded to one width: `fmt::rjust(str(n), 10)`). |
 
 **The system.** What can fail gives a `result`.
@@ -1359,8 +1360,12 @@ changes, whole: keep what changed (the command, or the old item) rather
 than the state, or keep a copy only every so often. (A map is the
 exception: one of 128 entries or more that is held elsewhere is not
 copied when it is changed. The changed map keeps its changes and shares
-the rest, so a list of earlier states whose bulk is in maps costs about
-what changed between them. What such a map does copy, its own changes
+the rest, so a list of earlier states whose bulk is in maps costs far
+less than whole copies: each change under a held copy copies the map's
+own changes so far, which are folded into a whole map again when they
+pass about three times the square root of its length. (So about the
+square root of the map's size for each change, not nothing: for a long
+history of small changes, a log of the changes is still less.) What such a map does copy, its own changes
 when it is copied again and the whole when they are folded in, is counted
 in the copy figures like any other; `CAUDLE_MAP_WHOLE=1` turns the
 sharing off, to compare. A long list held elsewhere is still copied

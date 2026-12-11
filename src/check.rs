@@ -2276,6 +2276,12 @@ impl<'a> Ck<'a> {
             Ty::List(t) | Ty::Result(t) | Ty::Opt(t) => self.incomparable(t, seen),
             Ty::Map(_, v) => self.incomparable(v, seen),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.incomparable(t, seen)),
+            // (Two sorted maps that hold the same things may be cut into
+            // pieces differently, so their fields do not say whether they
+            // are equal.)
+            Ty::Of(n, _) if n == "std::sorted::Map" || n == "std::sorted_text::Map" => {
+                Some("a sorted map, whose pieces depend on the order it was filled in (`sorted::same(a, b)` says whether two hold the same)")
+            }
             Ty::Of(n, args) => {
                 if seen.contains(n) {
                     return None;

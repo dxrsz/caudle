@@ -212,3 +212,53 @@ fn at_or_before[V](m: Map[V], k: text) -> option[(text, V)] {
   i -= 1
   return some((m.ks[c][i], m.vs[c][i]))
 }
+
+// A place in a sorted map, for walking it in key order without making a list:
+// `var p = sorted_text::seek(m, from)`, then `while sorted_text::more(m, p) { ... sorted_text::key(m, p) ... sorted_text::step(m, p) }`.
+// It is for a map that does not change during the walk.
+struct Pos { piece: int, at: int }
+
+// The place of the smallest key.
+fn start[V](m: Map[V]) -> Pos {
+  return Pos { piece: 0, at: 0 }
+}
+
+// The place of the smallest key that is `k` or after it.
+fn seek[V](m: Map[V], k: text) -> Pos {
+  if len(m.firsts) == 0 { return Pos { piece: 0, at: 0 } }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i == len(m.ks[c]) { return Pos { piece: c + 1, at: 0 } }
+  return Pos { piece: c, at: i }
+}
+
+// Whether the place is at a key (false once the walk has passed the last).
+fn more[V](m: Map[V], p: Pos) -> bool {
+  return p.piece < len(m.ks)
+}
+
+// The key at a place.
+fn key[V](m: Map[V], p: Pos) -> text {
+  return m.ks[p.piece][p.at]
+}
+
+// The value at a place.
+fn value[V](m: Map[V], p: Pos) -> V {
+  return m.vs[p.piece][p.at]
+}
+
+// Moves a place on to the next key.
+fn step[V](m: Map[V], mut p: Pos) {
+  p.at += 1
+  if p.at >= len(m.ks[p.piece]) {
+    p.piece += 1
+    p.at = 0
+  }
+}
+
+// Whether two sorted maps hold the same keys with equal values. (`==` is refused on a sorted map:
+// two that hold the same may be cut into pieces differently.)
+fn same[V](a: Map[V], b: Map[V]) -> bool {
+  if a.n != b.n { return false }
+  return keys(a) == keys(b) && values(a) == values(b)
+}

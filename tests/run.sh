@@ -1027,4 +1027,25 @@ reg $? "sorted maps: keys in order, range, nearest, a held copy unchanged; text 
 r4 'fn main() {\n  let b = float_bits(1.5)\n  let z = float_bits(-0.0)\n  print(str(b) + " " + str(bits_float(b)) + " " + str(z == float_bits(0.0)) + " " + str(bits_float(z) == 0.0) + " " + str(bits_float(float_bits(0.1) + 1) > 0.1) + " " + str(float_bits(bits_float(9218868437227405312)) == 9218868437227405312))\n}\n' > /dev/null
 both "4609434218613702656 1.5 false true true true "
 reg $? "float_bits and bits_float give a float's bits and take them back"
+r4 'struct T { cells: map[int, text] }\nfn read(t: T, k: int) -> text { return t.cells[k] + "!" }\nfn main() {\n  var t = T { cells: {} }\n  t.cells[0] = "a"\n  print(read(t, 0))\n}\n' > /dev/null
+r4x() { printf '%b' "$1" | "$T" --db "$W/r4.db" put 2>&1; }
+r4x 'struct T { cells: list[text] }\nfn main() {\n  var t = T { cells: ["z"] }\n  t.cells[0] = "a"\n  print(read(t, 0))\n}\n' > "$W/o" 2>&1
+grep -q "rechecked 1 dependent" "$W/o" && [ "$("$T" --db "$W/r4.db" run 2>&1)" = "a!" ]
+reg $? "a stored definition that only its stored form makes wrong (m[k] on what is now a list) is read again as written"
+r4 'fn main() {\n  var m: sorted::Map[text] = sorted::new()\n  for i in 0..500 { sorted::set(m, i * 3, "v" + str(i)) }\n  var p = sorted::seek(m, 100)\n  var n = 0\n  var t = 0\n  while sorted::more(m, p) && sorted::key(m, p) < 400 {\n    n += 1\n    t += sorted::key(m, p) + len(sorted::value(m, p))\n    sorted::step(m, p)\n  }\n  var all = 0\n  var q = sorted::start(m)\n  while sorted::more(m, q) { all += 1; sorted::step(m, q) }\n  var e: sorted_text::Map[int] = sorted_text::new()\n  print(str(n) + " " + str(t) + " " + str(all) + " " + str(sorted::more(m, sorted::seek(m, 5000))) + str(sorted_text::more(e, sorted_text::start(e))) + " " + str(len(sorted::range(m, 100, 400))))\n}\n' > /dev/null
+both "100 25384 500 falsefalse 100 "
+reg $? "walking a sorted map from a key with a place"
+r4 'fn main() {\n  var a: sorted::Map[int] = sorted::new()\n  var b: sorted::Map[int] = sorted::new()\n  for i in 0..300 { sorted::set(a, i, i * 2) }\n  for i in 0..300 { sorted::set(b, 299 - i, (299 - i) * 2) }\n  var c = b\n  sorted::set(c, 7, 0)\n  print(str(sorted::same(a, b)) + " " + str(sorted::same(a, c)))\n}\n' > /dev/null
+both "true false "
+reg $? "sorted::same compares what two sorted maps hold, however they were filled"
+printf 'fn main() {\n  var a: sorted::Map[int] = sorted::new()\n  let b = a\n  print(a == b)\n}\n' > "$W/sq.cdl"
+rm -rf "$W/sq.db"; "$T" --db "$W/sq.db" put "$W/sq.cdl" 2>&1 | grep -q "sorted::same(a, b)"
+reg $? "== on a sorted map is refused, naming sorted::same"
+r4 'fn alpha(x: int) -> int {\n  return x + 1\n}\nfn main() {\n  print(alpha(1))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" replace 'x + 1' 'x + 2' 'x + 2' 'x + 1' > "$W/o" 2>&1
+grep -q "a later pair puts back" "$W/o" && [ "$("$T" --db "$W/r4.db" run 2>&1)" = "2" ]
+reg $? "replace pairs that undo each other say so and change nothing"
+"$T" --db "$W/r4.db" replace 'zzz1' 'a' 'zzz2' 'b' > "$W/o" 2>&1
+grep -q "pair 1 of 2; no pair matched anything" "$W/o"
+reg $? "replace with no pair matching says so"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

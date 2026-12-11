@@ -1816,7 +1816,7 @@ impl Parser {
                 };
                 let a = branch(self)?;
                 if !self.is_kw("else") {
-                    return self.err("`else` (an `if` used as a value needs both branches)");
+                    return self.err("`else` (an `if` used as a value needs both branches; where a block must end in a value, as an arm of a `match` used as a value does, an `if` that only acts cannot be its last line: put the value after it)");
                 }
                 self.p += 1;
                 let b = if self.is_kw("if") { self.primary()? } else { branch(self)? };

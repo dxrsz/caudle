@@ -1104,6 +1104,9 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
                 after = after.replace(old.as_str(), new);
             }
         }
+        if after == shown && pairs.iter().any(|(old, _)| shown.contains(old.as_str())) {
+            return Err(format!("the pairs leave `{}` as it was: a later pair puts back what an earlier one changed (they are applied in the order given)\nnothing was changed", item.name));
+        }
         if after == shown {
             if defs == 0 {
                 seen.push((item.name.clone(), shown));
@@ -1188,7 +1191,8 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
             Some((_, name, line)) if want.len() >= 2 => format!("\nthe line most like it is in `{name}`:\n    {line}\n`replace` matches text as `show` prints it"),
             _ => String::new(),
         };
-        return Err(format!("`{old}` appears in no definition{}{near}\nnothing was changed", if scope.is_empty() { String::new() } else { format!(" in `{scope}`") }));
+        let which = if pairs.len() > 1 { format!(" (pair 1 of {}; no pair matched anything)", pairs.len()) } else { String::new() };
+        return Err(format!("`{old}`{which} appears in no definition{}{near}\nnothing was changed", if scope.is_empty() { String::new() } else { format!(" in `{scope}`") }));
     }
     if let Some(k) = hits.iter().position(|h| *h == 0) {
         return Err(format!("`{}` (pair {} of {}) appears in no definition; `replace` matches text as `show` prints it\nnothing was changed", pairs[k].0, k + 1, pairs.len()));
