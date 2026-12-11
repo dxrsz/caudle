@@ -208,6 +208,10 @@ typedef struct {
   uint64_t mask;  /* TR_REC: bit i is set if word i is a reference. TR_RAW: its size */
 } tr_head;
 #define TR_HEAD ((size_t)16)
+/* (A list that holds its items' fields says which fields are references in
+ * the top bits of `mask`, over its size: see tr_wide_new.) */
+#define TR_SIZE_BITS ((UINT64_C(1) << 48) - 1)
+#define TR_WM(w) (TR_H(w)->mask >> 48)
 #define TR_FOREVER UINT32_MAX
 #define TR_H(w) ((tr_head *)((char *)(w) - TR_HEAD))
 /* Which references a list or map holds (tr_head.refs). */
@@ -314,7 +318,7 @@ static void *tr_new(size_t n, int kind, int zero) {
 /* The payload size a block was made with. */
 static size_t tr_size(const tr_head *h) {
   if (h->kind == TR_REC) return (size_t)h->words * 8;
-  return h->mask;
+  return h->mask & TR_SIZE_BITS;
 }
 
 /* Gives a block's memory back. What it refers to is the caller's business. */
@@ -407,6 +411,17 @@ HOT int64_t tr_drop(int64_t w) {
     }
   }
   return 0;
+}
+
+/* The fields of one item of a list that holds them, or of a struct held as
+ * its fields: a reference taken to, or given up for, each that is one. */
+static inline void tr_wide_keep(const int64_t *p, uint64_t m) {
+  for (int i = 0; m; i++, m >>= 1)
+    if (m & 1) tr_retain(p[i]);
+}
+static inline void tr_wide_free(const int64_t *p, uint64_t m) {
+  for (int i = 0; m; i++, m >>= 1)
+    if (m & 1) tr_drop(p[i]);
 }
 
 /* For a value whose type a function with type parameters does not know:
@@ -590,6 +605,8 @@ static void tr_bury(int64_t w) {
     tr_list *l = (tr_list *)w;
     if (h->refs)
       for (int64_t i = 0; i < l->len; i++) tr_drop(l->d[i]);
+    if (h->words && TR_WM(w))
+      for (int64_t i = 0; i < l->len; i++) tr_wide_free(l->d + i * h->words, TR_WM(w));
     if (l->d != (int64_t *)(l + 1)) tr_free_block(l->d - l->off);
   } else if (h->kind == TR_MAP) {
     tr_map *m = (tr_map *)w;
@@ -1265,6 +1282,8 @@ API int64_t tr_truncate(int64_t lw, int64_t n) {
   }
   if (TR_H(lw)->refs)
     for (int64_t i = n; i < l->len; i++) tr_drop(l->d[i]);
+  if (TR_H(lw)->words && TR_WM(lw))
+    for (int64_t i = n; i < l->len; i++) tr_wide_free(l->d + i * TR_H(lw)->words, TR_WM(lw));
   l->len = n;
   return 0;
 }
@@ -1564,9 +1583,10 @@ static uint64_t tr_hash_any(int64_t w, uint64_t h) {
     case TR_LIST: {
       const tr_list *l = (const tr_list *)w;
       int64_t n = hd->words ? l->len * hd->words : l->len;
+      uint64_t wm = hd->words ? hd->mask >> 48 : 0;
       h = TR_MIX(h, l->len);
       for (int64_t i = 0; i < n; i++) {
-        if (!hd->words && hd->refs) h = tr_hash_any(l->d[i], h);
+        if (hd->words ? (int)((wm >> (i % hd->words)) & 1) : hd->refs) h = tr_hash_any(l->d[i], h);
         else h = TR_MIX(h, l->d[i]);
         h ^= h >> 29;
       }
@@ -1976,6 +1996,10 @@ static int64_t tr_clone(int64_t w) {
       o->cap /= h->words;
       memcpy(o->d, l->d, (size_t)(l->len * h->words) * 8);
       o->len = l->len;
+      if (TR_WM(w)) {
+        TR_H(c)->mask |= TR_WM(w) << 48;
+        for (int64_t i = 0; i < l->len; i++) tr_wide_keep(o->d + i * h->words, TR_WM(w));
+      }
       return c;
     }
     int64_t c = tr_list_new(l->len);
@@ -3045,6 +3069,14 @@ API int64_t tr_wide_new(int64_t cap, int64_t k) {
   return lw;
 }
 
+/* Such a list whose items hold references: `m` has a bit for each field
+ * that is one. The list then owns a reference for each such field of each
+ * item, as a block of the struct would. */
+API int64_t tr_wide_masked(int64_t lw, int64_t m) {
+  TR_H(lw)->mask = (TR_H(lw)->mask & TR_SIZE_BITS) | ((uint64_t)m << 48);
+  return lw;
+}
+
 HOT int64_t *tr_wide_at(int64_t lw, int64_t i, int64_t k) {
   tr_list *l = (tr_list *)lw;
   TR_USE(lw);
@@ -3058,10 +3090,31 @@ static int64_t tr_wide_block(const int64_t *from, int64_t k) {
   return b;
 }
 
-HOT int64_t tr_wide_get(int64_t lw, int64_t i, int64_t k) { return tr_wide_block(tr_wide_at(lw, i, k), k); }
+/* A block of an item's fields, which takes over the references they hold. */
+static int64_t tr_wide_blockm(const int64_t *from, int64_t k, uint64_t m) {
+  int64_t b = tr_alloc_raw(k, (int64_t)m);
+  memcpy((void *)b, from, (size_t)k * 8);
+  return b;
+}
+
+HOT int64_t tr_wide_get(int64_t lw, int64_t i, int64_t k) {
+  const int64_t *at = tr_wide_at(lw, i, k);
+  tr_wide_keep(at, TR_WM(lw));
+  return tr_wide_blockm(at, k, TR_WM(lw));
+}
 
 HOT int64_t tr_wide_set(int64_t lw, int64_t i, int64_t v, int64_t k) {
-  memcpy(tr_wide_at(lw, i, k), (void *)v, (size_t)k * 8);
+  int64_t *at = tr_wide_at(lw, i, k);
+  uint64_t m = TR_WM(lw);
+  if (m) {
+    int64_t old[16];
+    memcpy(old, at, (size_t)k * 8);
+    tr_wide_keep((int64_t *)v, m);
+    memcpy(at, (void *)v, (size_t)k * 8);
+    tr_wide_free(old, m);
+    return 0;
+  }
+  memcpy(at, (void *)v, (size_t)k * 8);
   return 0;
 }
 
@@ -3105,10 +3158,12 @@ HOT int64_t *tr_wide_room(int64_t lw, int64_t k) {
 HOT int64_t tr_wide_push(int64_t lw, int64_t v, int64_t k) {
   int64_t *to = tr_wide_room(lw, k);
   memcpy(to, (void *)v, (size_t)k * 8);
+  tr_wide_keep(to, TR_WM(lw));
   return 0;
 }
 
-/* Takes the last item off: where its fields still are, until the next push. */
+/* Takes the last item off: where its fields still are, until the next push.
+ * (The references they hold are now the caller's.) */
 HOT int64_t *tr_wide_last(int64_t lw, int64_t k) {
   tr_list *l = (tr_list *)lw;
   if (l->len == 0) tr_die("pop from an empty list");
@@ -3120,7 +3175,7 @@ API int64_t tr_wide_pop(int64_t lw, int64_t k) {
   tr_list *l = (tr_list *)lw;
   if (l->len == 0) tr_die("pop from an empty list");
   l->len--;
-  return tr_wide_block(l->d + l->len * k, k);
+  return tr_wide_blockm(l->d + l->len * k, k, TR_WM(lw));
 }
 
 API int64_t tr_wide_insert(int64_t lw, int64_t i, int64_t v, int64_t k) {
@@ -3129,23 +3184,29 @@ API int64_t tr_wide_insert(int64_t lw, int64_t i, int64_t v, int64_t k) {
   tr_wide_room(lw, k);
   memmove(l->d + (i + 1) * k, l->d + i * k, (size_t)((l->len - 1 - i) * k) * 8);
   memcpy(l->d + i * k, (void *)v, (size_t)k * 8);
+  tr_wide_keep(l->d + i * k, TR_WM(lw));
   return 0;
 }
 
 API int64_t tr_wide_remove_at(int64_t lw, int64_t i, int64_t k) {
   tr_list *l = (tr_list *)lw;
   if ((uint64_t)i >= (uint64_t)l->len) tr_range(i, l->len);
-  int64_t v = tr_wide_block(l->d + i * k, k);
+  int64_t v = tr_wide_blockm(l->d + i * k, k, TR_WM(lw));
   memmove(l->d + i * k, l->d + (i + 1) * k, (size_t)((l->len - 1 - i) * k) * 8);
   l->len--;
   return v;
 }
 
+/* (`v` is a block of the struct, whose mask says which fields are references.) */
 API int64_t tr_wide_repeat(int64_t v, int64_t n, int64_t k) {
   if (n < 0) tr_die("repeat: the count is negative");
-  int64_t out = tr_wide_new(n, k);
+  uint64_t m = TR_H(v)->mask;
+  int64_t out = tr_wide_masked(tr_wide_new(n, k), (int64_t)m);
   tr_list *l = (tr_list *)out;
-  for (int64_t i = 0; i < n; i++) memcpy(l->d + i * k, (void *)v, (size_t)k * 8);
+  for (int64_t i = 0; i < n; i++) {
+    memcpy(l->d + i * k, (void *)v, (size_t)k * 8);
+    tr_wide_keep((int64_t *)v, m);
+  }
   l->len = n;
   return out;
 }
@@ -3169,27 +3230,48 @@ API int64_t tr_wide_slice(int64_t lw, int64_t from, int64_t to, int64_t k) {
              (long long)to, (long long)l->len);
     tr_die(buf);
   }
-  int64_t out = tr_wide_new(to - from, k);
+  uint64_t m = TR_WM(lw);
+  int64_t out = tr_wide_masked(tr_wide_new(to - from, k), (int64_t)m);
   tr_list *o = (tr_list *)out;
   memcpy(o->d, l->d + from * k, (size_t)((to - from) * k) * 8);
   o->len = to - from;
+  if (m)
+    for (int64_t i = 0; i < o->len; i++) tr_wide_keep(o->d + i * k, m);
   return out;
 }
 
 API int64_t tr_wide_concat(int64_t aw, int64_t bw, int64_t k) {
   tr_list *a = (tr_list *)aw, *b = (tr_list *)bw;
-  int64_t out = tr_wide_new(a->len + b->len, k);
+  uint64_t m = TR_WM(aw) | TR_WM(bw);
+  int64_t out = tr_wide_masked(tr_wide_new(a->len + b->len, k), (int64_t)m);
   tr_list *o = (tr_list *)out;
   memcpy(o->d, a->d, (size_t)(a->len * k) * 8);
   memcpy(o->d + a->len * k, b->d, (size_t)(b->len * k) * 8);
   o->len = a->len + b->len;
+  if (m)
+    for (int64_t i = 0; i < o->len; i++) tr_wide_keep(o->d + i * k, m);
   return out;
+}
+
+static int tr_same(int64_t a, int64_t b);
+
+/* Whether two items' fields are equal: a number is, when it is the same
+ * word; a reference, when what it refers to is equal. */
+static int tr_wide_same(const int64_t *x, const int64_t *y, int64_t k, uint64_t m) {
+  if (!m) return memcmp(x, y, (size_t)k * 8) == 0;
+  for (int64_t f = 0; f < k; f++)
+    if ((m >> f) & 1 ? !tr_same(x[f], y[f]) : x[f] != y[f]) return 0;
+  return 1;
+}
+
+API int64_t tr_wide_eq(int64_t x, int64_t y, int64_t k, int64_t m) {
+  return tr_wide_same((const int64_t *)x, (const int64_t *)y, k, (uint64_t)m);
 }
 
 API int64_t tr_wide_index_of(int64_t lw, int64_t x, int64_t k) {
   tr_list *l = (tr_list *)lw;
   for (int64_t i = 0; i < l->len; i++)
-    if (memcmp(l->d + i * k, (void *)x, (size_t)k * 8) == 0) return i;
+    if (tr_wide_same(l->d + i * k, (const int64_t *)x, k, TR_WM(lw))) return i;
   return -1;
 }
 
@@ -3199,7 +3281,10 @@ API int64_t tr_wide_contains(int64_t lw, int64_t x, int64_t k) { return tr_wide_
 static int64_t tr_wide_narrow(int64_t lw, int64_t k) {
   tr_list *l = (tr_list *)lw;
   int64_t out = tr_ref_list(l->len);
-  for (int64_t i = 0; i < l->len; i++) tr_push_own(out, tr_wide_block(l->d + i * k, k));
+  for (int64_t i = 0; i < l->len; i++) {
+    tr_wide_keep(l->d + i * k, TR_WM(lw));
+    tr_push_own(out, tr_wide_blockm(l->d + i * k, k, TR_WM(lw)));
+  }
   return out;
 }
 
@@ -3209,7 +3294,11 @@ API int64_t tr_widen(int64_t w, int64_t k) {
   tr_list *l = (tr_list *)w;
   int64_t out = tr_wide_new(l->len, k);
   tr_list *o = (tr_list *)out;
-  for (int64_t i = 0; i < l->len; i++) memcpy(o->d + i * k, (void *)l->d[i], (size_t)k * 8);
+  for (int64_t i = 0; i < l->len; i++) {
+    memcpy(o->d + i * k, (void *)l->d[i], (size_t)k * 8);
+    tr_wide_keep(o->d + i * k, TR_H(l->d[i])->mask);
+    if (TR_H(l->d[i])->mask) tr_wide_masked(out, (int64_t)TR_H(l->d[i])->mask);
+  }
   o->len = l->len;
   tr_drop(w);
   return out;
@@ -3221,6 +3310,8 @@ API int64_t tr_wide_sort_by(int64_t lw, int64_t before, int64_t k) {
   int64_t len = l->len;
   tr_sort_by(n, before);
   if (l->len != len) tr_die("sort_by: the list changed length while it was being sorted");
+  /* (The blocks hold the same references the items do, in another order:
+   * the items' own stand for what they hold after as before.) */
   for (int64_t i = 0; i < len; i++) memcpy(l->d + i * k, (void *)((tr_list *)n)->d[i], (size_t)k * 8);
   tr_drop(n);
   return 0;
@@ -3257,6 +3348,11 @@ static int tr_same(int64_t a, int64_t b) {
     case TR_LIST: {
       tr_list *x = (tr_list *)a, *y = (tr_list *)b;
       if (x->len != y->len) return 0;
+      if (ha->words && TR_WM(a)) {
+        for (int64_t i = 0; i < x->len; i++)
+          if (!tr_wide_same(x->d + i * ha->words, y->d + i * ha->words, ha->words, TR_WM(a))) return 0;
+        return 1;
+      }
       if (ha->words) return memcmp(x->d, y->d, (size_t)(x->len * ha->words) * 8) == 0;
       if (!ha->refs) return memcmp(x->d, y->d, (size_t)x->len * 8) == 0;
       for (int64_t i = 0; i < x->len; i++)

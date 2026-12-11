@@ -1,0 +1,10 @@
+P { name: "p1*", hp: 14, items: ["a1", "med1"], pos: (1, 2) } P { name: "p0", hp: 13, items: ["a0"], pos: (0, 0) }
+14 p1*' ["a1", "med1", "copy"] ["a1", "med1"]
+P { name: "p5*'", hp: 18, items: ["a5", "med5", "copy"], pos: (5, 10) }
+0 14 14
+["a3", "med3", "copy"]["a3", "med3", "copy", "a3", "med3"]
+341
+3 p0'newp6'p6newp5*p4'newp3*'p3*newp2 17
+p1*' 2 new 0false
+p1* cap 1 0
+falsetrue

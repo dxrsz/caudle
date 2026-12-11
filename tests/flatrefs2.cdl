@@ -1,0 +1,129 @@
+struct Rec { name: text, n: int, tags: list[text] }
+struct Box { r: Rec, label: text }
+struct Pair { a: Rec, b: Rec }
+
+fn mk(i: int) -> Rec {
+    return Rec { name: "r" + str(i), n: i, tags: ["a" + str(i), "b"] }
+}
+
+fn rename(mut r: Rec, to: text) {
+    r.name = to
+}
+
+fn touch(mut r: Rec, all: list[Rec]) -> int {
+    r.name = r.name + "+"
+    r.tags = []
+    var t = 0
+    for x in all {
+        t = t + len(x.name) + len(x.tags)
+    }
+    return t
+}
+
+fn swap_names(mut a: Rec, mut b: Rec) {
+    var t = a.name
+    a.name = b.name
+    b.name = t
+}
+
+fn first_big(rs: list[Rec], least: int) -> option[Rec] {
+    for r in rs {
+        if r.n >= least {
+            return some(r)
+        }
+    }
+    return none
+}
+
+fn find(rs: list[Rec], name: text) -> result[Rec] {
+    for r in rs {
+        if r.name == name {
+            return ok(r)
+        }
+    }
+    return err("no " + name)
+}
+
+fn use_find(rs: list[Rec]) -> result[int] {
+    var a = find(rs, "r2")?
+    var b = find(rs, "zz")?
+    return ok(a.n + b.n)
+}
+
+fn names(rs: list[Rec]) -> list[text] {
+    return map(rs, |r| r.name)
+}
+
+fn main() {
+    var rs: list[Rec] = []
+    for i in 0..6 {
+        push(rs, mk(i))
+    }
+    print(str(touch(rs[2], rs)))
+    print(str(rs[2]))
+    rename(rs[0], rs[1].name)
+    print(rs[0].name + rs[1].name)
+    var bx = Box { r: rs[4], label: "four" }
+    rename(bx.r, "inner")
+    print(str(bx) + " " + rs[4].name)
+    var p = Pair { a: mk(1), b: mk(2) }
+    swap_names(p.a, p.b)
+    print(str(p))
+    var m: map[text, Rec] = {}
+    for r in rs {
+        m[r.name] = r
+    }
+    rename(m["r3"], "three")
+    print(m["r3"].name + " " + rs[3].name)
+    var got = m["r5"]
+    got.n = 500
+    print(str(got.n) + " " + str(m["r5"].n))
+    match first_big(rs, 4) {
+        some(r) { print("big " + r.name) }
+        none { print("none") }
+    }
+    match first_big(rs, 40) {
+        some(r) { print("big " + r.name) }
+        none { print("none") }
+    }
+    match use_find(rs) {
+        ok(n) { print(str(n)) }
+        err(e) { print(e) }
+    }
+    print(join(names(rs), ","))
+    var big = filter(rs, |r| r.n > 2)
+    print(str(len(big)) + " " + big[0].name)
+    var keyed: map[Rec, int] = {}
+    keyed[mk(1)] = 10
+    keyed[mk(2)] = 20
+    print(str(keyed[mk(2)]) + " " + str(has(keyed, mk(3))) + " " + str(has(keyed, mk(1))))
+    insert(rs, 1, mk(50))
+    var gone = remove_at(rs, 0)
+    print(gone.name + " " + rs[0].name)
+    reverse(rs)
+    print(rs[0].name)
+    var both = rs + rs
+    print(str(len(both)))
+    truncate(both, 3)
+    print(both[2].name)
+    var rep = repeat(mk(9), 3)
+    rep[1].name = "mid"
+    print(rep[0].name + rep[1].name + rep[2].name)
+    var grid: list[list[Rec]] = [[mk(1)], [mk(2), mk(3)]]
+    grid[1][0].name = "g"
+    push(grid[0], mk(8))
+    print(str(grid))
+    var f = |x: int| mk(x).name + rs[0].name
+    print(f(3))
+    var i = 0
+    while i < len(rs) {
+        rs[i].n = rs[i].n * 2
+        push(rs[i].tags, "w")
+        i += 1
+    }
+    print(str(rs[1]))
+    var vals = values(m)
+    print(str(len(vals)) + " " + vals[0].name)
+    var e: list[Rec] = []
+    print(str(len(e)) + str(e == rs) + str(rs == rs))
+}

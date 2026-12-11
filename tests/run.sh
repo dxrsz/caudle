@@ -230,6 +230,18 @@ CAUDLE_RC_CHECK=1 check fnname /dev/null "$W/want" "built-ins and functions with
 load sortin
 { cat tests/sortin.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check sortin /dev/null "$W/want" "sort_by with the function written in place, on variables, fields, items and mut parameters"
+load flatrefs1
+{ cat tests/flatrefs1.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check flatrefs1 /dev/null "$W/want" "structs with texts and lists held as their fields: made, changed through mut, compared, sorted, popped"
+load flatrefs2
+{ cat tests/flatrefs2.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check flatrefs2 /dev/null "$W/want" "such structs in maps, options, results, closures, keys, nested lists and struct fields"
+load flatrefs3
+{ cat tests/flatrefs3.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check flatrefs3 /dev/null "$W/want" "a let read out of a parameter, another let or a loop item is lent what it holds"
+load flatrefs4
+{ cat tests/flatrefs4.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check flatrefs4 /dev/null "$W/want" "such structs swapped, copied and replaced in loops over lists that hold their fields"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -904,8 +916,8 @@ r4 'fn main() {\n  let t = """\n    one\n  two\n    """\n}\n' | grep -q 'line 4:
 r4 'fn inc(x: int) -> int { return x + 1 }\nfn dbl(x: int) -> int { return x * 2 }\nfn none0() -> int { return 7 }\nfn callit(mut f: fn(int) -> int, mut g: fn() -> int) {\n  print(f(5) + g())\n  f = dbl\n  print(f(5))\n}\nfn main() {\n  var fi = inc\n  var z = none0\n  callit(fi, z)\n  print(fi(1))\n}\n' > /dev/null
 "$T" --db "$W/r4.db" warm > /dev/null 2>&1; [ "$("$T" --db "$W/r4.db" run 2>&1 | tr '\n' ' ')" = "13 10 2 " ] && CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/mutf" > /dev/null 2>&1 && [ "$("$W/mutf" | tr '\n' ' ')" = "13 10 2 " ] && both "13 10 2 "; reg $? "a function held in a mut parameter is called, and changed for the caller, in compiled code"
 
-r4 'struct B { at: int, size: text }\nfn s::fill(n: int) -> list[B] {\n  var out: list[B] = []\n  for i in 0..n {\n    push(out, B { at: i, size: "2" })\n  }\n  return out\n}\nfn main() { print(len(s::fill(50000))) }\n' > /dev/null
-"$T" --db "$W/r4.db" run --no-warm --lines > "$W/lines.out" 2> "$W/lines.err"; grep -q '^50000$' "$W/lines.out" && grep -q 'blocks made (500[0-9][0-9] in all)' "$W/lines.err" && grep -q ' 500[0-9][0-9]  s::fill, line 4: push(out, B { at: i, size: "2" })' "$W/lines.err" && grep -q '^  time:' "$W/lines.err"; reg $? "run --lines: the line that makes the blocks, named as show prints it"
+r4 'fn s::fill(n: int) -> list[(int, text)] {\n  var out: list[(int, text)] = []\n  for i in 0..n {\n    push(out, (i, "2"))\n  }\n  return out\n}\nfn main() { print(len(s::fill(50000))) }\n' > /dev/null
+"$T" --db "$W/r4.db" run --no-warm --lines > "$W/lines.out" 2> "$W/lines.err"; grep -q '^50000$' "$W/lines.out" && grep -q 'blocks made (500[0-9][0-9] in all)' "$W/lines.err" && grep -q ' 500[0-9][0-9]  s::fill, line 4: push(out, (i, "2"))' "$W/lines.err" && grep -q '^  time:' "$W/lines.err"; reg $? "run --lines: the line that makes the blocks, named as show prints it"
 r4 'fn s::h(x: int) -> int { return x }\nfn s::g(xs: list[int]) -> int { return h(xs[3]) }\nfn main() { print(s::g([1])) }\n' > /dev/null
 "$T" --db "$W/r4.db" run --no-warm 2>&1 | grep -q 'at s::g, line 2 of `caudle show s::g`: return h(xs\[3\])'; reg $? "a fault's line is printed with the names show uses"
 
@@ -1171,4 +1183,15 @@ reg $? "a refused rm-field says nothing of success"
 r4 'fn count(t: text, p: text) -> int {\n  var n = 0\n  for i in 0..len(t) + 2 {\n    if starts_with(t, p, i - 1) { n += 1 }\n  }\n  return n\n}\nfn main() {\n  print(str(count("abcabca", "abc")) + " " + str(count("aaa", "")) + " " + str(starts_with("abc", "c", 2)) + str(starts_with("abc", "cd", 2)) + str(starts_with("abc", "", 3)) + str(starts_with("abc", "", 4)) + str(starts_with("abc", "a", -1)) + str(starts_with("abc", "ab")))\n}\n' > /dev/null
 both "2 4 truefalsetruefalsefalsetrue "
 reg $? "starts_with at a position, inside and outside the text"
+r4 'fn cmp(a: int, b: int) -> bool {\n  return a < b\n}\nfn srt(mut xs: list[int], cmp: fn(int, int) -> bool) {\n  sort_by(xs, cmp)\n}\nfn main() {\n  var xs = [5, 1, 4]\n  srt(xs, |a, b| a > b)\n  let cmp = |a: int, b: int| a > b\n  var ys = [2, 9, 3]\n  sort_by(ys, cmp)\n  print(str(xs) + str(ys))\n}\n' > /dev/null
+both "[5, 4, 1][9, 3, 2] "
+reg $? "sort_by with a variable or parameter that hides a function of the same name uses the variable"
+printf 'struct S { a: int }\nfn g() -> S {\n  return S { a: 1 }\n}\nfn f(n: int) -> int {\n  return len(str(n))\n}\nfn main() {\n  print(g().a + f(2))\n}\n' > "$W/rw.cdl"
+rm -rf "$W/rw.db"; "$T" --db "$W/rw.db" put "$W/rw.cdl" > /dev/null 2>&1
+[ -z "$("$T" --db "$W/rw.db" add-field S 'c: int' --default nosuch 2>/dev/null)" ] && [ -z "$("$T" --db "$W/rw.db" add-param 'q: int' f --default '"x"' 2>/dev/null)" ] && [ -z "$("$T" --db "$W/rw.db" replace 'len(' 'lenx(' 2>/dev/null)" ] \
+  && "$T" --db "$W/rw.db" add-field S 'c: int' --default 0 | grep -q "gains"
+reg $? "a refused add-field, add-param or replace says nothing of success"
+r4 'fn main() {\n  print(starts_with("abc", "bc", 1))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show main > "$W/sw.cdl"; grep -q 'starts_with("abc", "bc", 1)' "$W/sw.cdl" && "$T" --db "$W/r4.db" put "$W/sw.cdl" 2>&1 | grep -q unchanged && both "true "
+reg $? "starts_with at a position is shown as it is written"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

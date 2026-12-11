@@ -1,0 +1,112 @@
+struct Tag { k: text, v: text }
+struct Item { name: text, tags: list[Tag], n: int }
+struct Shelf { label: text, items: list[Item], notes: list[text], cap: int, owner: text }
+struct Store { shelves: list[Shelf], names: map[text, int], log: list[text] }
+
+fn item(i: int) -> Item {
+    return Item { name: "i" + str(i), tags: [Tag { k: "k" + str(i), v: "v" }, Tag { k: "z", v: str(i * 2) }], n: i }
+}
+
+fn shelf(i: int) -> Shelf {
+    return Shelf { label: "s" + str(i), items: [item(i), item(i + 1), item(i + 2)], notes: ["n" + str(i)], cap: 10, owner: "o" }
+}
+
+fn pick(st: Store, si: int, ii: int) -> Tag {
+    let sh = st.shelves[si]
+    let it = sh.items[ii]
+    let tg = it.tags[0]
+    return tg
+}
+
+fn pick_many(st: Store) -> list[Tag] {
+    var out: list[Tag] = []
+    for sh in st.shelves {
+        let first = sh.items[0]
+        for it in sh.items {
+            let tg = it.tags[1]
+            push(out, tg)
+            if it.n % 2 == 0 {
+                push(out, first.tags[0])
+            }
+        }
+    }
+    return out
+}
+
+fn find_item(st: Store, name: text) -> result[Item] {
+    for sh in st.shelves {
+        for it in sh.items {
+            if it.name == name {
+                return ok(it)
+            }
+        }
+    }
+    return err("no item " + name)
+}
+
+fn two(st: Store) -> result[text] {
+    let a = find_item(st, "i1")?
+    let t = a.tags[0]
+    let b = find_item(st, "nope")?
+    return ok(t.k + b.name)
+}
+
+fn grow(mut st: Store, i: int) {
+    let before = st.shelves[0]
+    push(st.shelves, shelf(i))
+    st.shelves[0].label = st.shelves[0].label + "!"
+    push(st.shelves[0].items, item(100 + i))
+    push(st.log, before.label + "/" + str(len(before.items)))
+}
+
+fn relabel(mut sh: Shelf, to: text) -> text {
+    let old = sh.label
+    sh.label = to
+    sh.items[0].name = to + "-first"
+    return old
+}
+
+fn main() {
+    var st = Store { shelves: [], names: {}, log: [] }
+    for i in 0..4 {
+        push(st.shelves, shelf(i * 10))
+        st.names["s" + str(i * 10)] = i
+    }
+    print(str(pick(st, 1, 2)))
+    print(str(len(pick_many(st))) + " " + str(pick_many(st)[3]))
+    match two(st) {
+        ok(t) { print(t) }
+        err(e) { print(e) }
+    }
+    grow(st, 7)
+    grow(st, 8)
+    print(join(st.log, " "))
+    print(st.shelves[0].label + " " + str(len(st.shelves[0].items)) + " " + str(len(st.shelves)))
+    print(relabel(st.shelves[2], "new") + " " + st.shelves[2].label + " " + st.shelves[2].items[0].name)
+    let snap = st.shelves[1]
+    let it = snap.items[1]
+    st.shelves[1].items[1].name = "changed"
+    st.shelves[1] = shelf(99)
+    print(it.name + " " + snap.label + " " + st.shelves[1].label + " " + st.shelves[1].items[1].name)
+    var keep: list[Item] = []
+    for sh in st.shelves {
+        let it2 = sh.items[len(sh.items) - 1]
+        push(keep, it2)
+    }
+    st = Store { shelves: [], names: {}, log: [] }
+    print(str(len(keep)) + " " + keep[0].name + " " + str(keep[4].tags))
+    let f = |i: int| keep[i].tags[0].k
+    print(f(2))
+    var copy = keep
+    copy[0].tags[0].k = "edited"
+    print(keep[0].tags[0].k + " " + copy[0].tags[0].k)
+    let sorted = sorted_by(keep, |a, b| a.n > b.n)
+    print(sorted[0].name + " " + keep[0].name)
+    var m: map[text, Shelf] = {}
+    m["a"] = shelf(1)
+    let got = m["a"]
+    let inner = got.items[0]
+    m["a"].items[0].name = "mm"
+    remove(m, "a")
+    print(inner.name + " " + got.label)
+}

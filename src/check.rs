@@ -2638,7 +2638,10 @@ impl<'a> Ck<'a> {
         // `sort_by(xs, |a, b| ...)` with the function written in place is
         // `xs = sorted_by(xs, |a, b| ...)`, which is what it becomes.
         if let SK::Expr(Expr { kind: EK::Call(name, args, _), .. }) = &s.kind {
-            if name == "sort_by" && args.len() == 2 && matches!(args[1].kind, EK::Lambda(_)) && matches!(args[0].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) && rereadable(&args[0]) && self.env.fns.contains_key("std::sorted_by") && !self.env.fns.contains_key("sort_by") {
+            // (So is one whose rule is a variable or parameter that holds a
+            // function: a variable hides a definition of the same name.)
+            let held = args.len() == 2 && (matches!(&args[1].kind, EK::Lambda(_)) || matches!(&args[1].kind, EK::Local(n, _) if self.lookup(n).is_some()));
+            if name == "sort_by" && args.len() == 2 && held && matches!(args[0].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) && rereadable(&args[0]) && self.env.fns.contains_key("std::sorted_by") && !self.env.fns.contains_key("sort_by") {
                 let SK::Expr(call) = std::mem::replace(&mut s.kind, SK::Break) else { unreachable!() };
                 let Expr { kind: EK::Call(_, args, _), ty, line: at } = call else { unreachable!() };
                 let target = args[0].clone();
@@ -4063,8 +4066,9 @@ impl<'a> Ck<'a> {
             self.expr(list, None)?;
             let Ty::List(t) = list.ty.clone() else { return e(line, format!("`sort_by` needs a list, found {}", list.ty)) };
             let fname = match &by.kind {
+                EK::Local(n, _) if self.lookup(n).is_some() => return e(by.line, format!("`sort_by` with a function held in a variable (`{n}`) sorts a variable, a field or an item of one at a position that is a name or a number (`sort_by(xs, {n})`, as a statement). For anything else use `sorted_by`, which gives the sorted list: `let ys = sorted_by(make(), {n})`")),
                 EK::Local(n, _) | EK::FnRef(n, _) => n.clone(),
-                EK::Lambda(_) => return e(by.line, "`sort_by` with a function written in place sorts a variable, a field or an item of one (`sort_by(xs, |a, b| ...)`, as a statement). For anything else use `sorted_by`, which gives the sorted list: `let ys = sorted_by(make(), |a, b| ...)`".into()),
+                EK::Lambda(_) => return e(by.line, "`sort_by` with a function written in place sorts a variable, a field or an item of one at a position that is a name or a number (`sort_by(xs, |a, b| ...)`, `sort_by(grid[i], ...)`, as a statement; for `grid[i + 1]`, name the position first: `let j = i + 1`). For anything else use `sorted_by`, which gives the sorted list: `let ys = sorted_by(make(), |a, b| ...)`".into()),
                 _ => return e(by.line, "the second argument of `sort_by` is the name of a function".into()),
             };
             let Some((id, params, ret)) = env.fns.get(&fname) else {

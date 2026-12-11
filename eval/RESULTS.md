@@ -2452,3 +2452,64 @@ that; the spec now says it where it describes blocks. Not fixed.
 Wanted: byte access without a bounds check in a checked loop, structs
 laid side by side in lists, comparing part of a text without making
 one, a time limit for `run`.
+
+## Structs that hold texts and lists, kept as their fields
+
+A struct of up to sixteen fields is now held as its fields in a built
+program whatever the fields are: in a variable or parameter it is a C
+struct, and a list of them holds the fields of every item side by side.
+Before, that was so only for structs of numbers; one with a text or a
+list was a block of its own, which three builders in a row named as
+their largest forced cost. The list's header says which fields are
+references; taking a copy takes one for each, so three things that
+cannot change lend instead: the item of `for r in rows`, a `let` read
+out of a parameter, another `let` or such an item, and a block read as
+its fields. `CAUDLE_REFS=0` builds the old way, for measuring.
+
+The three builders' programs, first design and tuned, unchanged source,
+user time (least of three):
+
+| program | blocks | fields | |
+|---|---|---|---|
+| editor, first design | 4.10 s | 2.70 s | 34% less |
+| editor, tuned | 2.42 s | 2.09 s | 14% less |
+| package manager, first design | 1.84 s | 1.73 s | 6% less |
+| package manager, tuned | 0.66 s | 0.70 s | 6% more |
+| log analytics, first design | 1.80 s | 1.82 s | the same |
+| log analytics, tuned | 0.96 s | 1.01 s | 5% more |
+
+Output identical in all six. The editor's first design is now faster
+than its tuned version was (2.42 s), without the builder's workaround.
+The two that lose a little pass structs of five to sixteen fields to
+small functions in their inner loops, which now copies the fields where
+it passed one word; passing those by address is not done. Peak memory
+was within a few percent either way.
+
+Found on the way: the own test suite caught one wrong answer (a list
+changed in place after a function had replaced it through a `mut`
+struct held as its fields: the note that the list was this code's own
+outlived the call), fixed before anything was committed. A first
+version took its own references when lending an item to a `mut`
+parameter and was twice as slow on the editor (every change then
+copied the list); lists reached through such a struct were not lifted
+out of loops until that was added.
+
+## Round thirty-eight: hunt on `starts_with` at a position and round thirty-seven's fixes
+
+About 7,500 `starts_with(t, p, at)` cases against `substr` and Python,
+960 sorts, 185 generic-key map programs, 60 function-value cases, 25
+refused writes. Two faults:
+
+- `sort_by(xs, cmp)` where `cmp` is a variable or parameter that hides
+  a function of the same name sorted by the function (a silent wrong
+  order). Fixed: it sorts by the variable.
+- A refused `add-field`, `add-param` or `replace` printed what it would
+  have done before the refusal. Fixed: a refused write prints nothing
+  on standard output.
+
+Also: `show` printed the three-argument `starts_with` as `starts_at`
+(fixed), and the refusal of `sort_by` on a place found by a sum now
+says what the rule is. Left: `let f = trim` without a type is refused
+with a message that says a built-in is not a value; an unused `let` of
+a function says "changed but never read"; `mv f while` says the name
+is taken.

@@ -1474,7 +1474,11 @@ fn real_main() -> R<()> {
         let _ = f.seek(std::io::SeekFrom::Start(0));
         let _ = f.read_to_end(&mut text);
         log(&dir, &args, result.as_ref().err().map_or("ok", |e| e.as_str()));
-        let _ = std::io::stdout().write_all(&text);
+        // (A refused write changed nothing, so what it said it did while
+        // working that out is not said.)
+        if !result.as_ref().err().is_some_and(|e| e.contains("nothing was changed")) {
+            let _ = std::io::stdout().write_all(&text);
+        }
         let _ = std::io::stdout().flush();
         return result;
     }

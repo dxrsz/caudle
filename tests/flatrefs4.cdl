@@ -1,0 +1,106 @@
+struct P { name: text, hp: int, items: list[text], pos: (int, int) }
+struct Team { ps: list[P], label: text }
+
+fn mk(i: int) -> P {
+    return P { name: "p" + str(i), hp: 10 + i, items: ["a" + str(i)], pos: (i, i * 2) }
+}
+
+fn heal(mut ps: list[P], by: int) {
+    for i in 0..len(ps) {
+        ps[i].hp = ps[i].hp + by
+        if ps[i].hp % 2 == 0 {
+            ps[i].name = ps[i].name + "*"
+            push(ps[i].items, "med" + str(i))
+        }
+    }
+}
+
+fn swap(mut ps: list[P], i: int, j: int) {
+    let t = ps[i]
+    ps[i] = ps[j]
+    ps[j] = t
+}
+
+fn rot(mut ps: list[P]) {
+    var i = 0
+    while i + 1 < len(ps) {
+        swap(ps, i, i + 1)
+        i += 1
+    }
+}
+
+fn dup_all(ps: list[P]) -> list[P] {
+    var out: list[P] = []
+    for i in 0..len(ps) {
+        push(out, ps[i])
+        var c = ps[i]
+        c.name = c.name + "'"
+        c.items = c.items + ["copy"]
+        push(out, c)
+    }
+    return out
+}
+
+fn longest(ps: list[P]) -> P {
+    var best = ps[0]
+    for p in ps {
+        if len(p.items) > len(best.items) || (len(p.items) == len(best.items) && p.hp > best.hp) {
+            best = p
+        }
+    }
+    return best
+}
+
+fn by_name(ps: list[P]) -> map[text, P] {
+    var m: map[text, P] = {}
+    for p in ps {
+        m[p.name] = p
+    }
+    return m
+}
+
+fn main() {
+    var t = Team { ps: [], label: "red" }
+    for i in 0..7 {
+        push(t.ps, mk(i))
+    }
+    heal(t.ps, 3)
+    rot(t.ps)
+    print(str(t.ps[0]) + " " + str(t.ps[6]))
+    var d = dup_all(t.ps)
+    print(str(len(d)) + " " + d[1].name + " " + str(d[1].items) + " " + str(d[0].items))
+    print(str(longest(d)))
+    var m = by_name(d)
+    m["p1*"].hp = 0
+    print(str(m["p1*"].hp) + " " + str(d[0].hp) + " " + str(len(m)))
+    d[3] = d[5]
+    d[5].items = d[3].items + d[4].items
+    print(str(d[3].items) + str(d[5].items))
+    var total = 0
+    for i in 0..len(d) {
+        total += d[i].hp + len(d[i].items) + d[i].pos.1
+        if i % 3 == 0 {
+            d[i] = P { name: "new", hp: i, items: [], pos: (0, 0) }
+        }
+    }
+    print(total)
+    var stack: list[P] = []
+    for p in d {
+        push(stack, p)
+        if len(stack) > 3 {
+            let top = pop(stack)
+            let under = pop(stack)
+            push(stack, P { name: top.name + under.name, hp: top.hp + under.hp, items: top.items + under.items, pos: under.pos })
+        }
+    }
+    print(str(len(stack)) + " " + stack[2].name + " " + str(len(stack[2].items)))
+    truncate(d, 2)
+    insert(d, 1, stack[0])
+    let r = remove_at(d, 2)
+    print(r.name + " " + str(len(d)) + " " + d[1].name + " " + str(index_of(d, stack[0])) + str(contains(d, r)))
+    var teams = [t, Team { ps: d, label: "blue" }]
+    teams[0].ps[0].name = "cap"
+    heal(teams[1].ps, 1)
+    print(t.ps[0].name + " " + teams[0].ps[0].name + " " + str(teams[1].ps[0].hp) + " " + str(d[0].hp))
+    print(str(teams[1] == Team { ps: d, label: "blue" }) + str(teams[0] == teams[0]))
+}

@@ -1,0 +1,45 @@
+struct Rec { name: text, n: int, tags: list[text] }
+
+fn mk(i: int) -> Rec {
+    return Rec { name: "r" + str(i), n: i, tags: ["a" + str(i), "b"] }
+}
+
+fn bump(mut r: Rec) {
+    r.n = r.n + 1
+    r.name = r.name + "!"
+    push(r.tags, "x")
+}
+
+fn total(rs: list[Rec]) -> int {
+    var t = 0
+    for r in rs {
+        t = t + r.n + len(r.name) + len(r.tags)
+    }
+    return t
+}
+
+fn main() {
+    var rs: list[Rec] = []
+    for i in 0..10 {
+        push(rs, mk(i))
+    }
+    print(total(rs))
+    bump(rs[3])
+    print(rs[3].name)
+    print(str(rs[3]))
+    var copy = rs
+    rs[0].name = "changed"
+    rs[1] = mk(100)
+    print(copy[0].name + " " + rs[0].name + " " + str(copy[1].n) + " " + str(rs[1].n))
+    var last = pop(rs)
+    print(last.name + " " + str(len(rs)))
+    var one = mk(7)
+    bump(one)
+    print(str(one))
+    print(str(one == mk(7)))
+    print(str(mk(7) == mk(7)))
+    print(str(slice(rs, 2, 4)))
+    sort_by(rs, |a, b| a.n > b.n)
+    print(rs[0].name)
+    print(str(contains(rs, mk(5))))
+}

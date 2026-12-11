@@ -175,6 +175,7 @@ pub fn short_name(n: &str) -> Option<&'static str> {
         "list_len" | "text_len" | "map_len" => "len",
         "int_to_text" | "bool_to_text" | "any_to_text" => "str",
         "map_has" => "has",
+        "starts_at" => "starts_with",
         "map_get_or" => "get",
         "map_remove" => "remove",
         "map_keys" => "keys",

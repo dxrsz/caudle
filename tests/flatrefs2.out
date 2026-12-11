@@ -1,0 +1,23 @@
+24
+Rec { name: "r2+", n: 2, tags: [] }
+r1r1
+Box { r: Rec { name: "inner", n: 4, tags: ["a4", "b"] }, label: "four" } r4
+Pair { a: Rec { name: "r2", n: 1, tags: ["a1", "b"] }, b: Rec { name: "r1", n: 2, tags: ["a2", "b"] } }
+three r3
+500 5
+big r4
+none
+no r2
+r1,r1,r2+,r3,r4,r5
+3 r3
+20 false true
+r1 r50
+r5
+12
+r3
+r9midr9
+[[Rec { name: "r1", n: 1, tags: ["a1", "b"] }, Rec { name: "r8", n: 8, tags: ["a8", "b"] }], [Rec { name: "g", n: 2, tags: ["a2", "b"] }, Rec { name: "r3", n: 3, tags: ["a3", "b"] }]]
+r3r5
+Rec { name: "r4", n: 8, tags: ["a4", "b", "w"] }
+5 r1
+0falsetrue

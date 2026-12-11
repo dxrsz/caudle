@@ -1338,14 +1338,19 @@ and not evenly. A line is charged for the built-ins it calls, for freeing
 what it lets go of (`xs = []` pays for the old list; a `return` pays for
 the variables the function still holds), and a function's own
 lines for the time in it, not the line that called it. A block
-is made for each list, map and text built, and for each struct, enum
-value with fields and tuple that is not all numbers; one that is all
-numbers makes a block only when it is put in a field, a map or an option
-(or, for a tuple, a list). A line that makes one per item of a long loop
-is where to look first. So a list of structs that hold a text or a list
-is a list of separate blocks, and a loop that reads one number from each
-pays for reaching each block: where such a loop is hot, keep that number
-in a list of its own beside (`sizes: list[int]`). `run --interp --lines` measures the interpreter
+is made for each list, map and text built, and for each tuple and enum
+value with fields that is not all numbers. A struct of up to sixteen
+fields makes none while it is in a variable, a parameter or a list: it is
+kept as its fields, and a list of them holds the fields of every item
+side by side, so `rows[i].n` in a loop reads straight out of the list. It
+becomes a block when it is put in a field of another struct, a map, an
+option or a tuple (so does a tuple or enum value that is all numbers; a
+tuple also in a list). A line that makes a block per item of a long loop
+is where to look first. Copying such a struct that holds texts or lists
+(`var a = rows[i]`, passing it on to be kept) takes hold of each of
+those, which is quick but not free; a `let` read out of a parameter,
+another `let` or a loop's item (`let r = rows[i]`), and the item of
+`for r in rows`, take hold of nothing. `run --interp --lines` measures the interpreter
 instead, where every such value is a block.
 
 A value held in two places is copied when one of them is changed. That is
