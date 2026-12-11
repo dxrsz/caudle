@@ -1334,7 +1334,8 @@ It builds the program as `caudle build` does (which takes a second or so
 first) and measures that, so the shares are those of the program you
 would ship; a development run is some thirty times slower on tight loops,
 and not evenly. A line is charged for the built-ins it calls, for freeing
-what it lets go of (`xs = []` pays for the old list), and a function's own
+what it lets go of (`xs = []` pays for the old list; a `return` pays for
+the variables the function still holds), and a function's own
 lines for the time in it, not the line that called it. A block
 is made for each list, map and text built, and for each struct, enum
 value with fields and tuple that is not all numbers; one that is all
