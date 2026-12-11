@@ -147,6 +147,10 @@ fn apply_journal(dir: &Path, journal: &[u8]) -> R<()> {
     Ok(())
 }
 
+thread_local! {
+    static PUT_RM: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Db {
     /// Opens the database. `write` keeps an exclusive lock until the process
     /// ends. Otherwise a shared lock is kept, so that the definitions read
@@ -437,7 +441,20 @@ impl Db {
     }
 
     /// Adds or replaces definitions. All or nothing.
+    /// `put --rm NAME`: what the next `put` also removes, in the same
+    /// checked write.
+    pub fn removing(names: &[String]) {
+        PUT_RM.with(|r| *r.borrow_mut() = names.to_vec());
+    }
+
     pub fn put(&mut self, text: &str) -> R<Vec<String>> {
+        let remove: Vec<String> = PUT_RM.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        for n in &remove {
+            let d = self.get(n).map_err(|e| format!("{e}\nnothing was changed"))?;
+            if crate::rust::is_rust(&d.item) {
+                return Err(format!("`{n}` is Rust: remove it with `caudle rm`, on its own\nnothing was changed"));
+            }
+        }
         let mut items = parse_items(text).map_err(|e| format!("syntax error, {e}\nnothing was changed"))?;
         let apart: Vec<(u32, usize)> = APART.with(|a| a.borrow().clone());
         if items.is_empty() {
@@ -450,7 +467,10 @@ impl Db {
         // on every name is the full path, which is what the checker, the
         // stored form and every other command work with. This comes first:
         // whether an interface has changed is a question about full names.
-        let mut all: std::collections::HashSet<String> = self.names.keys().cloned().collect();
+        let mut all: std::collections::HashSet<String> = self.names.keys().filter(|n| !remove.contains(n)).cloned().collect();
+        if let Some(both) = items.iter().find(|i| remove.contains(&i.name)) {
+            return Err(format!("`{}` is in the input and after `--rm` too: one or the other\nnothing was changed", both.name));
+        }
         all.extend(items.iter().map(|i| i.name.clone()));
         // A `match` whose arms name constants is the `if` chain that compares
         // with each, as one on numbers or text is.
@@ -521,6 +541,37 @@ impl Db {
         // (What a type holds decides what can be done with it, compared
         // for one: so the users of a type that holds a changed type are
         // looked at again too.)
+        // (What is removed with this write: whatever used it is looked at
+        // again, and must have stopped.)
+        let mut gone: Vec<usize> = Vec::new();
+        let mut gone_report: Vec<String> = Vec::new();
+        let mut still: Vec<String> = Vec::new();
+        for n in &remove {
+            let users: Vec<String> = self
+                .dependents(n)
+                .into_iter()
+                .filter(|id| !submitted.iter().any(|s| s.0 == *id))
+                .filter_map(|id| self.defs.get(&id).map(|d| d.item.name.clone()))
+                .filter(|u| !remove.contains(u))
+                .collect();
+            if !users.is_empty() {
+                still.push(format!("`{n}` is still used by: {} (give each again without it in this write, or remove it too with another `--rm`)", users.join(", ")));
+            }
+        }
+        if !still.is_empty() {
+            still.push("nothing was changed".into());
+            return Err(still.join("\n"));
+        }
+        for n in &remove {
+            let id = self.names[n];
+            self.load(&[id])?;
+            gone_report.push(format!("ok  {} (removed)", stored().sig(&self.defs[&id].item)));
+            self.defs.remove(&id);
+            self.names.remove(n);
+            todo.remove(&id);
+            rechecked.remove(&id);
+            gone.push(id);
+        }
         let mut names: Vec<String> = changed.iter().cloned().collect();
         let mut seen: BTreeSet<String> = names.iter().cloned().collect();
         while let Some(name) = names.pop() {
@@ -649,14 +700,15 @@ impl Db {
         if write.iter().any(|id| crate::rust::is_rust(&self.defs[id].item)) {
             crate::rust::verify(self).map_err(|e| format!("{e}\nnothing was changed"))?;
         }
-        if !write.is_empty() {
-            self.commit(&write, &[])?;
+        if !write.is_empty() || !gone.is_empty() {
+            self.commit(&write, &gone)?;
         }
         let mut report: Vec<String> = submitted
             .iter()
             .filter(|(id, _)| write.contains(id))
             .map(|(id, note)| format!("ok  {} ({note})", stored().sig(&self.defs[id].item)))
             .collect();
+        report.extend(gone_report);
         for (line, n) in apart {
             let which = if n == 1 { format!("the comment on line {line} is") } else { format!("the {n} comment lines from line {line} are") };
             report.push(format!("note: {which} not directly above a definition (a blank line, a `scope` line or the end of the input comes first), so not kept: a definition's documentation is the comment directly above it"));
@@ -726,7 +778,7 @@ impl Db {
                 .map(|id| self.defs[id].item.name.as_str())
                 .collect();
             if !users.is_empty() {
-                errors.push(format!("`{n}` is still used by: {}", users.join(", ")));
+                errors.push(format!("`{n}` is still used by: {} (to remove it together with new code that no longer uses it: `caudle put --rm {n} FILE`)", users.join(", ")));
             }
         }
         if !errors.is_empty() {

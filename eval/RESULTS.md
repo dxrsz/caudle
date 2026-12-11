@@ -2533,6 +2533,48 @@ six measured programs executed the same instructions as before the fix.
 The reference-count check did not see this use after free; it reported
 nothing never freed. Everything else aimed at held.
 
+## Round forty: an order-matching engine, against Rust
+
+A builder with only the spec wrote a limit-order book (price-time
+priority, amend, cancel, market orders, own-trade refusal, reports),
+then the same in Rust, a generator, and tuned the Caudle one. No wrong
+output, crash, C error or leak in any way of running. On three million
+commands (least of three, user seconds; peak memory):
+
+| program | time | memory |
+|---|---|---|
+| Caudle, first design | 4.60 s | 309 MB |
+| Caudle, tuned | 1.44 s | 305 MB |
+| Rust | 1.43 s | 49 MB |
+
+So level on time once tuned (first design 3.2 times Rust: the sorted
+map's `entries` in an inner loop, and get-change-set on its values),
+and six times the memory. What was done about the report:
+
+- Memory: `for line in input()` now reads a line at a time in every way
+  of running, with no change to the program, and `has_line()`,
+  `read_line()` and `write(t)` are new. The same two programs, not
+  edited, now peak at 129 MB and 131 MB (times 4.60 s and 1.47 s; Rust
+  1.44 s on the same run). The rest is maps: about 78 bytes an entry
+  for `map[int, bool]` at its peak against Rust's 20 or so. Entries of
+  24 bytes in place of 32 were tried and taken out again: the peak went
+  up 30% and instructions 8%, because with 32 the block of entries
+  let go at each doubling is just the size of the next index and is
+  used again, and with 24 nothing fits anything. Still open.
+- `return f()` in a function that returns nothing, where `f` returns
+  nothing too (twenty-seven of the builder's first errors), said to add
+  `-> type`. It now says to write the call and then `return`.
+- A helper that new code stops using could be neither removed (`rm`:
+  still used by the stored callers) nor left (`put`: it no longer
+  checks). `caudle put --rm NAME FILE` removes it in the same write.
+- `run --lines` shares differed from a sampling profiler's by ten
+  points on the top line; the spec claimed more exactness than that and
+  now says what to expect. (The report of program output on standard
+  error was the shell's doing, not the tool's.)
+
+Not done: changing a `sorted::Map` value where it is, a set type, a way
+for a test to read what was printed.
+
 ## Round thirty-nine, generated: the same fault, and one more
 
 Six hundred and nine generated programs of two to five structs (one to

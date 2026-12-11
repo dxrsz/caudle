@@ -191,6 +191,9 @@ pub const RT: &[(&str, usize)] = &[
     ("is_ok", 1),
     ("pad_right", 3),
     ("read_all", 0),
+    ("has_line", 0),
+    ("read_line", 0),
+    ("write", 1),
     ("trim_left", 1),
     ("trim_right", 1),
     ("bit_and", 2),
@@ -2944,6 +2947,9 @@ impl<'a> Ck<'a> {
                 match v {
                     Some(x) => {
                         if ret == Ty::Unit {
+                            if matches!(x.kind, EK::Call(..)) {
+                                return e(line, "this function returns nothing, so its `return` takes no value: to end after a call that returns nothing too, write the call on its own line and `return` on the next (or, if the function is to return what the call does, add `-> type` to its signature)".into());
+                            }
                             return e(line, "this function returns nothing; add `-> type` to its signature".into());
                         }
                         self.want(x, &ret, "the returned value")?;
@@ -3773,6 +3779,9 @@ impl<'a> Ck<'a> {
                 match v {
                     Some(x) => {
                         if ret == Ty::Unit {
+                            if matches!(x.kind, EK::Call(..)) {
+                                return e(line, "this function returns nothing, so its `return` takes no value: to end after a call that returns nothing too, write the call on its own line and `return` on the next (or, if the function is to return what the call does, add `-> type` to its signature)".into());
+                            }
                             return e(line, "this function returns nothing; add `-> type` to its signature".into());
                         }
                         self.want(x, &ret, "the returned value")?;
@@ -4253,6 +4262,9 @@ impl<'a> Ck<'a> {
             ("pad_left", [Text, Int, Text]) => ("pad_left", Text),
             ("pad_right", [Text, Int, Text]) => ("pad_right", Text),
             ("read_all", []) => ("read_all", Text),
+            ("has_line", []) => ("has_line", Bool),
+            ("read_line", []) => ("read_line", Text),
+            ("write", [Text]) => ("write", Unit),
             ("bit_and", [Int, Int]) => ("bit_and", Int),
             ("bit_or", [Int, Int]) => ("bit_or", Int),
             ("bit_xor", [Int, Int]) => ("bit_xor", Int),
@@ -4366,6 +4378,9 @@ fn usage(name: &str) -> &'static str {
         "pad_left" => "pad_left(text, width, fill text) -> text",
         "pad_right" => "pad_right(text, width, fill text) -> text",
         "read_all" => "read_all() -> text",
+        "has_line" => "has_line() -> bool",
+        "read_line" => "read_line() -> text",
+        "write" => "write(text)",
         "bit_and" | "bit_or" | "bit_xor" => "(int, int) -> int",
         "shift_left" | "shift_right" => "(int, number of bits) -> int",
         "words" => "words(text) -> list[text]",

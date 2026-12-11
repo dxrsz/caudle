@@ -1208,4 +1208,19 @@ reg $? "starts_with at a position is shown as it is written"
 r4 'fn main() {\n  var n = 0\n  var xs = [1]\n  while true {\n    n += xs[0]\n  }\n}\n' > /dev/null
 "$T" --db "$W/r4.db" run --interp --no-warm --limit 1 2>&1 | grep -q "fault: the time limit of 1 s has passed" && "$T" --db "$W/r4.db" build -o "$W/tl" > /dev/null 2>&1 && { CAUDLE_TIME_LIMIT=1 "$W/tl" 2> "$W/tl.err"; [ $? = 2 ]; } && grep -q "time limit of 1 s" "$W/tl.err" && "$T" --db "$W/r4.db" run --limit 2>&1 | grep -q "takes a number of seconds"
 reg $? "a time limit ends a program that does not, as a fault, interpreted and built"
+r4 'fn main() {\n  var n = 0\n  while has_line() {\n    let l = read_line()\n    n += len(l)\n    write(l)\n    write("|")\n  }\n  print("")\n  print(n)\n}\n' > /dev/null
+[ "$(printf 'ab\r\n\ncde\nlast' | "$T" --db "$W/r4.db" run --interp --no-warm | tr '\n' ' ')" = "ab||cde|last| 9 " ] && "$T" --db "$W/r4.db" build -o "$W/rl" > /dev/null 2>&1 && [ "$(printf 'ab\r\n\ncde\n' | "$W/rl" | tr '\n' ' ')" = "ab||cde| 5 " ] && [ "$("$W/rl" < /dev/null | tr '\n' ' ')" = " 0 " ]
+reg $? "input a line at a time, and output with no line break added"
+r4 'fn main() {\n  print(read_line())\n}\n' > /dev/null
+"$T" --db "$W/r4.db" run --interp --no-warm < /dev/null 2>&1 | grep -q "fault: read_line: there is no more input"
+reg $? "read_line past the end is a fault that says to ask has_line"
+r4 'struct S { a: int }\nfn helper(s: S) -> int { return s.a }\nfn user(s: S) -> int { return helper(s) }\nfn main() { print(user(S { a: 1 })) }\n' > /dev/null
+"$T" --db "$W/r4.db" rm helper 2>&1 | grep -q 'put --rm helper' && printf 'fn main() { print(2) }\n' | "$T" --db "$W/r4.db" put --rm helper 2>&1 | grep -q '`helper` is still used by: user' && printf 'struct S { b: text }\nfn user(s: S) -> int { return len(s.b) }\nfn main() { print(user(S { b: "x" })) }\n' | "$T" --db "$W/r4.db" put --rm helper | grep -q 'fn helper(s: S) -> int (removed)' && [ "$("$T" --db "$W/r4.db" run --interp --no-warm)" = 1 ] && "$T" --db "$W/r4.db" check | grep -q '^ok: all'
+reg $? "put --rm removes a definition in the write that stops using it"
+r4 'fn note(t: text) {\n  print(t)\n}\nfn check(n: int) {\n  if n < 0 { return note("neg") }\n  print(n)\n}\nfn main() { check(3) }\n' 2>&1 | grep -q 'write the call on its own line and `return` on the next'
+reg $? "return of a call in a function that returns nothing says how to write it"
+r4 'fn first_long(n: int) -> text {\n  for line in input() {\n    if len(line) > n { return line }\n  }\n  return "-"\n}\nfn main() {\n  var keep: list[text] = []\n  for line in input() {\n    if line == "skip" { continue }\n    if line == "stop" { break }\n    push(keep, line)\n  }\n  print(str(keep))\n  print(first_long(3))\n  for line in input() {\n    print("rest: " + line)\n  }\n  print(len(input()))\n}\n' > /dev/null
+printf 'a\nskip\nbb\nstop\nx\nlonger\ny\r\nz' > "$W/il.in"; printf '["a", "bb"]\nlonger\nrest: y\nrest: z\n0\n' > "$W/il.want"
+"$T" --db "$W/r4.db" run --interp --no-warm < "$W/il.in" | cmp -s - "$W/il.want" && "$T" --db "$W/r4.db" run --mix 1 < "$W/il.in" | cmp -s - "$W/il.want" && CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/il" > /dev/null 2>&1 && CAUDLE_RC_CHECK=1 CAUDLE_RC_STATS=1 "$W/il" < "$W/il.in" 2> "$W/il.err" | cmp -s - "$W/il.want" && grep -q " 0 never freed" "$W/il.err"
+reg $? "a loop over input() reads a line at a time: break, continue and return leave the rest unread"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

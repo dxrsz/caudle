@@ -1097,6 +1097,21 @@ impl<'a> Machine<'a> {
                         i = if gap > step.unsigned_abs() { i.wrapping_add(step) } else { hi };
                     }
                 }
+                // `for line in input()`: a line at a time, as compiled code reads it.
+                SK::ForEach { slot, list: Expr { kind: EK::Call(_, args, Callee::Rt(i)), .. }, body, .. } if RT[*i].0 == "input" && args.is_empty() => {
+                    let has = RT.iter().position(|r| r.0 == "has_line").unwrap();
+                    let read = RT.iter().position(|r| r.0 == "read_line").unwrap();
+                    while self.rt(has, &[]) != 0 {
+                        unsafe { *self.at = tag + s.line as i64 };
+                        let item = self.rt(read, &[]);
+                        self.put(f, *slot, item, true);
+                        match self.inner(body, f, tag) {
+                            Flow::Break => break,
+                            Flow::Ret(v) => return Flow::Ret(v),
+                            _ => {}
+                        }
+                    }
+                }
                 SK::ForEach { slot, list, body, .. } => {
                     let l = self.eval(list, f);
                     stop!(self);

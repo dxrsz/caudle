@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-68";
+pub const VERSION: &str = "cgen-70";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2929,6 +2929,28 @@ impl<'a> Gen<'a> {
                 let hi = self.expr(&args[1]);
                 let hi = self.temp(&hi);
                 self.count(s, *slot, &lo, &hi, step, body, false);
+                self.ind -= 1;
+                self.line("}");
+            }
+            // `for line in input()`: a line at a time, never the whole
+            // input as a list.
+            SK::ForEach { slot, list: Expr { kind: EK::Call(_, args, Callee::Rt(i)), .. }, body, .. } if RT[*i].0 == "input" && args.is_empty() => {
+                self.line("while (tr_has_line()) {");
+                self.scopes.push(Vec::new());
+                self.ind += 1;
+                if self.marks() {
+                    self.line(&format!("tr_at = INT64_C({});", self.tag + s.line as i64));
+                }
+                let item = self.temp("tr_read_line()");
+                if self.owns[*slot] {
+                    self.init(*slot, &item);
+                } else {
+                    self.line(&format!("v{slot} = {item};"));
+                    let free = self.free_of(*slot);
+                    self.scopes.last_mut().unwrap().push(free);
+                }
+                self.stmts(body);
+                self.end_scope();
                 self.ind -= 1;
                 self.line("}");
             }

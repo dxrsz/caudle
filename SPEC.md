@@ -16,7 +16,7 @@ directory is `$CAUDLE_DB`, or `./caudle.db`.
 | `caudle find ...` | Definitions by `--name PATTERN` (`*` matches anything), `--sig TEXT` (text in the signature, such as a type's name), `--text TEXT` (text in the body, with the lines), `--uses NAME` (direct users) or `--reaches NAME` (uses it through any chain of calls). `--makes STRUCT` lists where a struct is constructed. `--in SCOPE` limits the search. Options combine. `--text` searches bodies, not the comment above a definition or its first line. |
 | `caudle ls [TEXT]` | One-line signatures of all definitions (or those whose name contains TEXT). |
 | `caudle show NAME...` | The text of definitions, ready to edit and `put` back. A scope's name (`money` or `money::`) shows everything in it; `--all` shows everything. |
-| `caudle put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). |
+| `caudle put [FILE...]` | Add or replace the definitions in the given text (stdin without FILE). `--rm NAME` (repeatable) also removes a definition, in the same checked write: for a helper the new code no longer calls, which `rm` alone refuses while the stored callers still use it and `put` alone refuses when the helper no longer checks. |
 | `caudle rm NAME...` | Remove definitions (`SCOPE::` for a whole scope). Refused while anything else uses them. |
 | `caudle mv OLD NEW` | Rename a definition and every reference to it. The new name may be in another scope. `caudle mv NAME... SCOPE::` moves several into a scope, keeping their names; `caudle mv OLD:: NEW::` moves a whole scope. |
 | `caudle add-param 'NAME: TYPE' FN...` | Give functions a new last parameter and make every caller supply it, through as many levels of callers as it takes. See "Changing many definitions at once". |
@@ -74,6 +74,8 @@ fn main() {
 - Function names and variable names start with a lowercase letter or `_`.
   Struct names start with a capital letter.
 - Parameter types are required. Omit `-> type` when a function returns nothing.
+  Such a function's `return` takes no value, not even a call to another
+  that returns nothing: write the call, then `return` on the next line.
 - A function takes at most 16 parameters.
 - A function that returns a value must end in `return` on every path (or in a
   call to `fault`).
@@ -1094,7 +1096,7 @@ Output and input:
 | Call | Result |
 |---|---|
 | `print(x)` | Prints an int, bool, text, float or big, then a line break. |
-| `input()` | Every line of standard input as `list[text]`, without line ends. A final line break does not add an empty line (input of just one line break is one empty line); a last line without one is still returned; a `\r` directly before a line break is removed (any other `\r` is kept). Empty input gives an empty list. It reads everything the first time it is called; a second call gives an empty list. |
+| `input()` | Every line of standard input as `list[text]`, without line ends. Written as the list of a loop, `for line in input() { ... }`, it is read a line at a time and never held whole (so input of any size takes no more memory than its longest line; what the body itself reads from standard input comes out of the lines not yet reached). A final line break does not add an empty line (input of just one line break is one empty line); a last line without one is still returned; a `\r` directly before a line break is removed (any other `\r` is kept). Empty input gives an empty list. It reads everything the first time it is called; a second call gives an empty list. |
 | `fault(t)` | Stops the program with the message `t`. |
 
 Text (positions count bytes, from 0):
@@ -1116,6 +1118,8 @@ Text (positions count bytes, from 0):
 | `ushift_right(a, n)`, `rotate_left(a, n)` | A shift right that brings in zeros, and a turn of all 64 bits: what hashes and random generators are written with. |
 | `trim_left(t)`, `trim_right(t)` | `t` without blanks (spaces, tabs, line ends) at the start, or at the end. |
 | `pad_right(t, width, fill)` | The same, with the fill added on the right. |
+| `has_line()`, `read_line()` | Standard input a line at a time, for input too large to hold whole: `while has_line() { let line = read_line() ... }`. A line is as `input()` gives it. `read_line()` with no input left is a fault. |
+| `write(t)` | The text on standard output with nothing added: no line break. For a line built from parts without joining them first. |
 | `read_all()` | Everything on standard input as one text, byte for byte: nothing removed, nothing split. Use it instead of `input()` when line ends or a missing last line break matter. |
 | `pad_left(t, width, fill)` | `t` with the one-byte text `fill` added on the left until it is `width` bytes long: `pad_left(str(7), 3, "0")` is `"007"`. Longer text is returned unchanged. |
 | `join(parts, sep)` | The texts of a `list[text]` with `sep` between them. |
@@ -1332,9 +1336,12 @@ lines that made the most blocks of memory, each as `show` prints it:
 ```
 
 It builds the program as `caudle build` does (which takes a second or so
-first) and measures that, so the shares are those of the program you
-would ship; a development run is some thirty times slower on tight loops,
-and not evenly. A line is charged for the built-ins it calls, for freeing
+first) and measures that, so the shares are close to those of the
+program you would ship (noting which line it is on makes the measured
+run slower, up to twice on code that is all short lines, so a share is
+good to a few points in ten, and with fewer than a few hundred looks only
+the top lines mean anything: give it more input); a development run is
+some thirty times slower on tight loops, and not evenly. A line is charged for the built-ins it calls, for freeing
 what it lets go of (`xs = []` pays for the old list; a `return` pays for
 the variables the function still holds), and a function's own
 lines for the time in it, not the line that called it. A block

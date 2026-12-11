@@ -15,6 +15,8 @@ usage: caudle [--db DIR] COMMAND        (DIR defaults to $CAUDLE_DB, then ./caud
 write
   put [FILE...]       add or replace definitions (reads stdin without FILE);
                       checked first, applied only if the whole database still checks
+                      --rm NAME (repeatable) removes a definition in the same
+                      write: for one the new code no longer uses
   rm NAME...          remove definitions nothing else uses (`SCOPE::` for all in a scope)
   mv OLD NEW          rename a definition and every reference to it; the new
                       name may be in another scope (--dry-run lists who uses it)
@@ -94,6 +96,25 @@ help
 ";
 
 static PUT_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The files `put` is given, and the names after each `--rm`.
+fn put_files(rest: &[String]) -> R<(Vec<String>, Vec<String>)> {
+    let (mut files, mut remove) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i] == "--rm" {
+            match rest.get(i + 1) {
+                Some(n) => remove.push(n.clone()),
+                None => return Err("`put --rm` takes the name of a definition to remove in the same write: `caudle put --rm old_helper new.cdl`".into()),
+            }
+            i += 2;
+        } else {
+            files.push(rest[i].clone());
+            i += 1;
+        }
+    }
+    Ok((files, remove))
+}
 
 fn read_inputs(files: &[String]) -> R<String> {
     let mut text = String::new();
@@ -1444,7 +1465,7 @@ fn real_main() -> R<()> {
     // `caudle show x | sed ... | caudle put`, the `show` needs the database too,
     // and would wait for ever for a `put` that was waiting for it.
     if cmd == "put" {
-        let _ = PUT_TEXT.set(read_inputs(rest)?);
+        let _ = PUT_TEXT.set(read_inputs(&put_files(rest)?.0)?);
     }
     // The library is in every database from its first use, whatever that is.
     let fresh = !caudle::stdlib::current(&dir);
@@ -1654,7 +1675,9 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let text = PUT_TEXT.get().cloned().ok_or("no input")?;
             // With several files, a line number counts across them all.
             // Say which file, and which line of it.
-            let files: Vec<&String> = rest.iter().collect();
+            let (files, remove) = put_files(rest)?;
+            db::Db::removing(&remove);
+            let files: Vec<&String> = files.iter().collect();
             let located = |message: String| -> String {
                 if files.len() < 2 {
                     return message;

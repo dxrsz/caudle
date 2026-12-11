@@ -1088,10 +1088,56 @@ API int64_t tr_print_bool(int64_t b) {
 /* One byte of input. Not `getchar` where there is better: it takes a lock
  * for every byte. (A page has only `getchar`.) */
 #ifdef __wasm__
-#define TR_GETC() getchar()
+/* (With one byte that can be looked at and put back, for `has_line`.) */
+static int tr_back = -2;
+static int tr_getc_back(void) {
+  if (tr_back != -2) {
+    int c = tr_back;
+    tr_back = -2;
+    return c;
+  }
+  return getchar();
+}
+#define TR_GETC() tr_getc_back()
 #else
 #define TR_GETC() getc_unlocked(stdin)
 #endif
+
+/* Standard input a line at a time: whether there is another, and the next
+ * one, without its line end (as `input` gives them). */
+API int64_t tr_has_line(void) {
+  int c = TR_GETC();
+  if (c == EOF) return 0;
+#ifdef __wasm__
+  tr_back = c;
+#else
+  ungetc(c, stdin);
+#endif
+  return 1;
+}
+
+API int64_t tr_read_line(void) {
+  static char *buf;
+  static size_t cap;
+  size_t len = 0;
+  int c = TR_GETC();
+  if (c == EOF) tr_die("read_line: there is no more input (ask `has_line()` first)");
+  if (!buf) buf = malloc(cap = 256);
+  for (; c != EOF && c != '\n'; c = TR_GETC()) {
+    if (len == cap) buf = realloc(buf, cap *= 2);
+    buf[len++] = (char)c;
+  }
+  if (len && c == '\n' && buf[len - 1] == '\r') len--;
+  return tr_text_new((int64_t)buf, (int64_t)len);
+}
+
+/* A text on standard output, with nothing added. */
+API int64_t tr_write(int64_t tw) {
+  TR_USE(tw);
+  tr_text *t = (tr_text *)tw;
+  fwrite(t->d, 1, (size_t)t->len, stdout);
+  return 0;
+}
 
 /* All lines of standard input, without line ends. */
 API int64_t tr_input(void) {
@@ -2286,7 +2332,7 @@ API int64_t tr_read_all(void) {
   char *buf = tr_mem_bytes(cap);
 #ifdef __wasm__
   int c;
-  while ((c = getchar()) != EOF) {
+  while ((c = TR_GETC()) != EOF) {
     if (len == cap) {
       cap *= 2;
       buf = tr_grow(buf, cap);
