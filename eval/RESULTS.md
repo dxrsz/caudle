@@ -2366,3 +2366,39 @@ the name again. Checked in all seven ways of running; the shown and
 stored forms go back unchanged; a definition later given the name of the
 built-in does not change what stored code means (`show` then writes the
 long form with `@len`). Not yet attacked by a hunt.
+
+## Round thirty-five: a package manager's core, and a hunt
+
+Builder: versions and constraints, a registry format, a backtracking
+solver that learns which choices cannot go together, lockfiles, build
+plans, workspaces; 134 definitions and 134 tests in 27 minutes and about
+70 tool calls. No compiler, runtime or library bug; six ways of running
+agreed and matched C.
+
+| `bench 5000` | time | peak memory |
+|---|---|---|
+| first design | 1.86 to 2.68 s | 46 to 49 MB |
+| tuned | 0.68 s | 45 MB |
+| C, the first design's algorithms | 1.10 to 1.28 s | 30 to 32 MB |
+| C, with the same tuning | 0.57 to 0.62 s | 30 to 31 MB |
+
+The first design was correct first time and about twice C; tuned, 1.1
+to 1.2 times C in time and 1.5 times in memory. Four of eight tuning
+steps were forced by Caudle: a list of structs with a text in them is a
+list of separate blocks; a field read through a parameter is read again
+on each turn of a loop; every `[]` and every tuple holding a list is a
+block; a struct still held by a map is copied when changed. The
+developer's judgement: quicker to get right than Rust, "roughly Go
+territory", "Rust would win on memory layout with less effort".
+None of those four is acted on yet.
+
+Hunt (620 generated enum programs, 220 text-list programs, about 60
+command sequences): no wrong answer at run time anywhere; comparison
+against a variant that holds nothing, list search on texts, floats as a
+generic key type and `str` all held. Four faults in the tools, fixed:
+the note for an old file put again was missed after two edits of one
+definition, and after an edit whose output was cut off (`caudle replace
+... | head -1` ended the command with its record half written: a write
+command now prints once all of it is done); `show` wrote an empty struct
+as `U {  }`, which `replace 'U {}'` then could not find; a function
+written in place over `[One.A, One.B]` was refused.

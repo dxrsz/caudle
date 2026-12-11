@@ -3867,9 +3867,19 @@ impl<'a> Ck<'a> {
             };
             // A function written in place takes its parameters' types from
             // the other arguments, so it waits for them too.
+            // (A variant that holds nothing, of an enum with no type
+            // parameters, says its type; so does a list of them.)
+            fn settled(env: &Env, a: &Expr) -> bool {
+                match &a.kind {
+                    EK::Variant(en, _, args, _) => args.is_empty() && en != "option" && en != "result" && env.enums.get(en.as_str()).map_or(false, |(_, vs)| enum_count(vs) == 0),
+                    EK::ListLit(xs) => !xs.is_empty() && xs.iter().all(|x| settled(env, x)),
+                    _ => false,
+                }
+            }
             let turn = |a: &Expr| match &a.kind {
                 _ if chosen.is_empty() => 0,
                 EK::Lambda(_) => 1,
+                _ if settled(env, a) => 0,
                 _ if empty(a) => 2,
                 _ => 0,
             };

@@ -1147,4 +1147,13 @@ r4 'fn main() {\n  let f: fn(text) -> int = len\n  print(str(map(["a", "bcd"], l
   && "$T" --db "$W/r4.db" show --stored main > "$W/fn2.cdl" && "$T" --db "$W/r4.db" put "$W/fn2.cdl" 2>&1 | grep -q "unchanged" \
   && r4x 'fn len(t: text) -> int {\n  return 99\n}\n' > /dev/null && [ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1)" = "[1, 3]2" ]
 reg $? "a built-in named as a value is shown as its name, goes back unchanged in both forms, and keeps its meaning when a definition takes the name"
+printf 'struct P { x: int }\nfn h(n: int) -> int {\n  return n * 3\n}\nfn main() {\n  print(h(P { x: 2 }.x))\n}\n' > "$W/ue.cdl"
+rm -rf "$W/ue.db"; "$T" --db "$W/ue.db" put "$W/ue.cdl" > /dev/null 2>&1
+"$T" --db "$W/ue.db" add-field P 'z: int' --default 0 > /dev/null 2>&1; "$T" --db "$W/ue.db" add-field P 'w: int' --default 0 > /dev/null 2>&1
+"$T" --db "$W/ue.db" replace 'n * 3' 'n * 4' > /dev/null 2>&1; "$T" --db "$W/ue.db" replace 'n * 4' 'n * 5' | head -1 > /dev/null 2>&1
+"$T" --db "$W/ue.db" put "$W/ue.cdl" 2>&1 | grep -q 'note: this put set `P`, `h`, `main` back' && ! "$T" --db "$W/ue.db" put "$W/ue.cdl" 2>&1 | grep -q "note: this put"
+reg $? "putting an old file after several edits of one definition, the last cut off by a closed pipe, is noted once"
+r4 'enum One { A, B }\nstruct U {}\nfn mk() -> U {\n  return U {}\n}\nfn main() {\n  print(len(filter([One.A, One.B, One.A], |u| u == One.A)))\n}\n' > /dev/null
+both "2 " && "$T" --db "$W/r4.db" show mk | grep -q 'return U {}$'
+reg $? "a function written in place over a list of variants that hold nothing; show of a struct with no fields"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

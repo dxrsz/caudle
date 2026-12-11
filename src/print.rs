@@ -376,7 +376,7 @@ impl<'a> Pr<'a> {
                     format!("{name}({})", f.join(", "))
                 } else {
                     let f: Vec<String> = fields.iter().map(|(k, v, _)| format!("{k}: {}", self.expr(v, 1))).collect();
-                    format!("{name} {{ {} }}", f.join(", "))
+                    if f.is_empty() { format!("{name} {{}}") } else { format!("{name} {{ {} }}", f.join(", ")) }
                 }
             }
             EK::ListLit(items) => {
@@ -753,7 +753,7 @@ impl<'a> Pr<'a> {
                 let p: Vec<String> = fields.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
                 let types = crate::syntax::struct_tparams(fields);
                 let types = if types.is_empty() { String::new() } else { format!("[{}]", types.join(", ")) };
-                format!("struct {name}{types} {{ {} }}", p.join(", "))
+                if p.is_empty() { format!("struct {name}{types} {{}}") } else { format!("struct {name}{types} {{ {} }}", p.join(", ")) }
             }
             ItemKind::RustFn { params, ret, .. } => {
                 let p: Vec<String> = params.iter().map(|p| format!("{}{}: {}", if p.mutable { "mut " } else { "" }, p.name, self.ty(&p.ty))).collect();

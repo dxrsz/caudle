@@ -1443,6 +1443,47 @@ fn real_main() -> R<()> {
         caudle::stdlib::ensure(&mut db)?;
     }
     let before: std::collections::HashMap<usize, String> = if writes { db.defs.iter().map(|(id, d)| (*id, d.own.clone())).collect() } else { Default::default() };
+    // A command that writes says what it did only once all of it is done:
+    // `caudle replace ... | head -1` closes the pipe after one line, which
+    // would otherwise end the command with its change half recorded.
+    #[cfg(unix)]
+    let held = if writes {
+        use std::os::fd::AsRawFd;
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let path = dir.join(format!("out.{}", std::process::id()));
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).ok().map(|f| {
+            let _ = std::fs::remove_file(&path);
+            let saved = unsafe { dup(1) };
+            unsafe { dup2(f.as_raw_fd(), 1) };
+            (f, saved)
+        })
+    } else {
+        None
+    };
+    let result = written(&mut db, &dir, &cmd, rest, writes, &before);
+    #[cfg(unix)]
+    if let Some((mut f, saved)) = held {
+        use std::io::{Read, Seek, Write};
+        let _ = std::io::stdout().flush();
+        unsafe {
+            dup2(saved, 1);
+            close(saved);
+        }
+        let mut text = Vec::new();
+        let _ = f.seek(std::io::SeekFrom::Start(0));
+        let _ = f.read_to_end(&mut text);
+        log(&dir, &args, result.as_ref().err().map_or("ok", |e| e.as_str()));
+        let _ = std::io::stdout().write_all(&text);
+        let _ = std::io::stdout().flush();
+        return result;
+    }
+    log(&dir, &args, result.as_ref().err().map_or("ok", |e| e.as_str()));
+    result
+}
+
+fn written(db: &mut Db, _dir: &Path, cmd: &str, rest: &[String], writes: bool, before: &std::collections::HashMap<usize, String>) -> R<()> {
+    let mut db = db;
     let mut result = command(&mut db, &cmd, rest);
     if result.is_ok() && writes && !rest.iter().any(|a| a == "--dry-run") {
         undone_edits(&db, &cmd, &before);
@@ -1453,7 +1494,6 @@ fn real_main() -> R<()> {
             result = test_report(&mut db, &[], false, Some(std::time::Duration::from_secs(3)), true).map(|_| ());
         }
     }
-    log(&dir, &args, result.as_ref().err().map_or("ok", |e| e.as_str()));
     result
 }
 
@@ -1533,10 +1573,11 @@ fn bundle_command(db: &mut Db, rest: &[String]) -> R<()> {
 /// directory, in `edited`.
 fn undone_edits(db: &Db, cmd: &str, before: &std::collections::HashMap<usize, String>) {
     let path = db.dir.join("edited");
-    let mut was: std::collections::BTreeMap<usize, String> = std::fs::read_to_string(&path)
+    // (For each definition, what it was before each of its last few edits.)
+    let mut was: std::collections::BTreeMap<usize, Vec<String>> = std::fs::read_to_string(&path)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| l.split_once(' ').and_then(|(id, h)| Some((id.parse().ok()?, h.to_string()))))
+        .filter_map(|l| l.split_once(' ').and_then(|(id, h)| Some((id.parse().ok()?, h.split(' ').map(str::to_string).collect()))))
         .collect();
     let start = was.clone();
     let mut undone: Vec<&str> = Vec::new();
@@ -1549,11 +1590,17 @@ fn undone_edits(db: &Db, cmd: &str, before: &std::collections::HashMap<usize, St
             continue;
         }
         if cmd == "put" {
-            if was.remove(id).is_some_and(|h| h == d.own) {
+            if was.remove(id).is_some_and(|h| h.contains(&d.own)) {
                 undone.push(&d.item.name);
             }
         } else if cmd != "mv" {
-            was.insert(*id, old.clone());
+            let h = was.entry(*id).or_default();
+            if !h.contains(old) {
+                h.push(old.clone());
+                if h.len() > 12 {
+                    h.remove(0);
+                }
+            }
         }
     }
     if !undone.is_empty() {
@@ -1568,7 +1615,7 @@ fn undone_edits(db: &Db, cmd: &str, before: &std::collections::HashMap<usize, St
         );
     }
     if was != start {
-        let text: String = was.iter().map(|(id, h)| format!("{id} {h}\n")).collect();
+        let text: String = was.iter().map(|(id, h)| format!("{id} {}\n", h.join(" "))).collect();
         let _ = std::fs::write(&path, text);
     }
 }
@@ -2017,6 +2064,7 @@ fn log(dir: &Path, args: &[String], outcome: &str) {
 
 extern "C" {
     fn signal(sig: i32, handler: usize) -> usize;
+    fn dup(fd: i32) -> i32;
 }
 
 fn main() {
