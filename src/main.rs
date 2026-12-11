@@ -1039,7 +1039,7 @@ fn add_param(db: &mut Db, rest: &[String]) -> R<()> {
 /// `caudle replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]`: the same
 /// edit to the text of many definitions, as one checked write.
 fn replace(db: &mut Db, rest: &[String]) -> R<()> {
-    const USAGE: &str = "usage: caudle replace OLD NEW [--in SCOPE] [--name PATTERN] [--dry-run]";
+    const USAGE: &str = "usage: caudle replace OLD NEW [OLD2 NEW2 ...] [--in SCOPE] [--name PATTERN] [--dry-run]";
     let (mut scope, mut name, mut dry) = (String::new(), None, false);
     let mut plain = Vec::new();
     let mut i = 0;
@@ -1062,13 +1062,22 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         }
         i += 1;
     }
-    let [old, new] = plain.as_slice() else { return Err(USAGE.into()) };
-    if old.is_empty() {
+    // Several OLD NEW pairs are one write: each definition gets them in
+    // the order given, and the tests run once, on the result.
+    if plain.len() < 2 || plain.len() % 2 != 0 {
         return Err(USAGE.into());
     }
-    if old == new {
-        return Err("OLD and NEW are the same: there is nothing to replace".into());
+    let pairs: Vec<(&String, &String)> = plain.chunks(2).map(|c| (&c[0], &c[1])).collect();
+    for (old, new) in &pairs {
+        if old.is_empty() {
+            return Err(USAGE.into());
+        }
+        if old == new {
+            return Err("OLD and NEW are the same: there is nothing to replace".into());
+        }
     }
+    let (old, _) = pairs[0];
+    let mut hits = vec![0usize; pairs.len()];
     let mut names = db.in_scope(&scope);
     // (The library is not the program's to edit: left out unless its scope is asked for.)
     if scope != "std" && !scope.starts_with("std::") {
@@ -1087,7 +1096,15 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         let scope = syntax::scope_of(&item.name).to_string();
         let user = |n: &str| db.lookup(&scope, n).is_some_and(|f| f != "std::unique");
         let shown = print::Pr { user: &user, ..print::short() }.item(&item);
-        if !shown.contains(old.as_str()) {
+        // (A later pair may match only what an earlier one wrote.)
+        let mut after = shown.clone();
+        for (k, (old, new)) in pairs.iter().enumerate() {
+            if after.contains(old.as_str()) {
+                hits[k] += 1;
+                after = after.replace(old.as_str(), new);
+            }
+        }
+        if after == shown {
             if defs == 0 {
                 seen.push((item.name.clone(), shown));
             }
@@ -1097,7 +1114,6 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
         defs += 1;
         // What goes and what comes, as whole lines: the text may span
         // several, in either direction.
-        let after = shown.replace(old.as_str(), new);
         let (a, b): (Vec<&str>, Vec<&str>) = (shown.lines().collect(), after.lines().collect());
         let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
         let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
@@ -1170,6 +1186,9 @@ fn replace(db: &mut Db, rest: &[String]) -> R<()> {
             _ => String::new(),
         };
         return Err(format!("`{old}` appears in no definition{}{near}\nnothing was changed", if scope.is_empty() { String::new() } else { format!(" in `{scope}`") }));
+    }
+    if let Some(k) = hits.iter().position(|h| *h == 0) {
+        return Err(format!("`{}` (pair {} of {}) appears in no definition; `replace` matches text as `show` prints it\nnothing was changed", pairs[k].0, k + 1, pairs.len()));
     }
     println!("{lines} line(s) in {defs} definition(s):");
     for s in &sample {

@@ -995,4 +995,11 @@ fn main() {
 }' > /dev/null
 both "true true true 0 3xx 122956 285286 false "
 reg $? "map equality ignores order; the lowest int wraps under abs and / -1; a key asked for again after a removal or a change is found afresh"
+r4 'struct Acct { cents: int }\nfn total(a: Acct) -> int { return a.cents + 0 }\nfn fee(a: Acct) -> int { return a.cents / 100 }\ntest sums { expect total(Acct { cents: 500 }) + fee(Acct { cents: 500 }) == 505 }\n' > /dev/null
+"$T" --db "$W/r4.db" replace 'a.cents / 100' 'a.cents / 50' 'a.cents + 0' 'a.cents + 5' '== 505' '== 515' > "$W/out" 2>&1
+grep -q "3 definition(s)" "$W/out" && grep -q "1 pass" "$W/out" && "$T" --db "$W/r4.db" show fee | grep -q "a.cents / 50" && "$T" --db "$W/r4.db" show total | grep -q "a.cents + 5"
+reg $? "replace with three pairs is one write: the test that needs all of them passes, once"
+"$T" --db "$W/r4.db" replace 'a.cents / 50' 'a.cents / 25' 'no such text' 'x' > "$W/out" 2>&1
+[ $? = 1 ] && grep -q "pair 2 of 2" "$W/out" && "$T" --db "$W/r4.db" show fee | grep -q "a.cents / 50"
+reg $? "replace with a pair that matches nothing changes nothing and says which pair"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
