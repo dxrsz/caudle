@@ -638,6 +638,17 @@ fn vague(a: &Expr) -> u8 {
     if parts.iter().any(|p| vague(p) < 2) { 1 } else { 2 }
 }
 
+/// Whether a place can be read twice with nothing else happening: names,
+/// fields and items at positions that are themselves such, or written out.
+fn rereadable(a: &Expr) -> bool {
+    match &a.kind {
+        EK::Local(..) | EK::Int(_) | EK::Str(..) | EK::Bool(_) => true,
+        EK::Field(x, ..) => rereadable(x),
+        EK::Index(x, i) => rereadable(x) && rereadable(i),
+        _ => false,
+    }
+}
+
 fn untyped(a: &Expr) -> bool {
     match &a.kind {
         // (Or a list of such things, or a tuple with one among its parts.)
@@ -2009,7 +2020,7 @@ impl<'a> Ck<'a> {
     /// how the printer knows to write the name alone again.)
     fn named_fn(&self, x: &mut Expr, n: usize) {
         let (EK::Local(name, _) | EK::FnRef(name, _)) = &x.kind else { return };
-        if n == 0 || n > 6 || name == "none" || self.scopes.iter().flatten().any(|v| &v.0 == name) || self.env.contexts.contains_key(name.as_str()) {
+        if n > 6 || name == "none" || self.scopes.iter().flatten().any(|v| &v.0 == name) || self.env.contexts.contains_key(name.as_str()) {
             return;
         }
         let known = match self.env.fns.get(name.as_str()) {
@@ -2155,10 +2166,13 @@ impl<'a> Ck<'a> {
                     self.ty(&t, line)?;
                     t
                 }
-                (None, Some(Ty::Mut(_))) => return e(line, "a function that changes its argument cannot be written with `|...|`; write a named function with a `mut` parameter".into()),
+                (None, Some(Ty::Mut(_))) => return e(line, "a function that changes its argument cannot be written with `|...|`, nor can a built-in that does be named as a value; write a named function with a `mut` parameter".into()),
                 (None, Some(t)) if *t != Ty::Error => t.clone(),
                 _ => {
                     let name = &l.params[i].0;
+                    if name.starts_with("__a") {
+                        return e(line, "nothing here says which types this function, named as a value, is to take: write it in place with its parameters' types, `|a: int, b: int| name(a, b)`".into());
+                    }
                     return e(line, format!("nothing here says what `{name}` is; write its type: `|{name}: int| ...`"));
                 }
             };
@@ -2591,13 +2605,39 @@ impl<'a> Ck<'a> {
         Ok(())
     }
 
+    /// A built-in named as a value, kept as `|__a0| len(__a0)`, is shown
+    /// as `len` again. Where a variable of that name is in reach the name
+    /// alone would mean the variable, so there the parameters get names
+    /// the printer leaves as they are.
+    fn keep_long(&self, x: &mut Expr) {
+        let EK::Lambda(l) = &mut x.kind else { return };
+        if l.params.is_empty() || !l.params.iter().enumerate().all(|(i, p)| p.0 == format!("__a{i}")) {
+            return;
+        }
+        let EK::Call(name, args, _) = &mut l.body.kind else { return };
+        let leaf = name.trim_start_matches('@');
+        if !self.scopes.iter().flatten().any(|v| v.0 == leaf) {
+            return;
+        }
+        for (i, p) in l.params.iter_mut().enumerate() {
+            p.0 = format!("__b{i}");
+        }
+        for a in args.iter_mut() {
+            if let EK::Local(n, _) = &mut a.kind {
+                if let Some(rest) = n.strip_prefix("__a") {
+                    *n = format!("__b{rest}");
+                }
+            }
+        }
+    }
+
     fn stmt(&mut self, s: &mut Stmt) -> R<()> {
         let line = s.line;
         self.at.set(line);
         // `sort_by(xs, |a, b| ...)` with the function written in place is
         // `xs = sorted_by(xs, |a, b| ...)`, which is what it becomes.
         if let SK::Expr(Expr { kind: EK::Call(name, args, _), .. }) = &s.kind {
-            if name == "sort_by" && args.len() == 2 && matches!(args[1].kind, EK::Lambda(_)) && matches!(args[0].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) && self.env.fns.contains_key("std::sorted_by") && !self.env.fns.contains_key("sort_by") {
+            if name == "sort_by" && args.len() == 2 && matches!(args[1].kind, EK::Lambda(_)) && matches!(args[0].kind, EK::Local(..) | EK::Field(..) | EK::Index(..)) && rereadable(&args[0]) && self.env.fns.contains_key("std::sorted_by") && !self.env.fns.contains_key("sort_by") {
                 let SK::Expr(call) = std::mem::replace(&mut s.kind, SK::Break) else { unreachable!() };
                 let Expr { kind: EK::Call(_, args, _), ty, line: at } = call else { unreachable!() };
                 let target = args[0].clone();
@@ -3063,6 +3103,7 @@ impl<'a> Ck<'a> {
         if let Some(Ty::Fn(ps, _)) = want {
             self.named_fn(x, ps.len());
         }
+        self.keep_long(x);
         // A part of what a `match mut` opened was made, and typed, by the
         // checker when the arm's name was read; checking it again adds nothing.
         if matches!(&x.kind, EK::Field(_, f, _) if part_name(f).is_some()) && x.ty != Ty::Unit {
@@ -4022,7 +4063,7 @@ impl<'a> Ck<'a> {
             let Ty::List(t) = list.ty.clone() else { return e(line, format!("`sort_by` needs a list, found {}", list.ty)) };
             let fname = match &by.kind {
                 EK::Local(n, _) | EK::FnRef(n, _) => n.clone(),
-                EK::Lambda(_) => return e(by.line, "`sort_by` takes the name of a function. With a function written in place, use `sorted_by`, which gives the sorted list: `xs = sorted_by(xs, |a, b| ...)`".into()),
+                EK::Lambda(_) => return e(by.line, "`sort_by` with a function written in place sorts a variable, a field or an item of one (`sort_by(xs, |a, b| ...)`, as a statement). For anything else use `sorted_by`, which gives the sorted list: `let ys = sorted_by(make(), |a, b| ...)`".into()),
                 _ => return e(by.line, "the second argument of `sort_by` is the name of a function".into()),
             };
             let Some((id, params, ret)) = env.fns.get(&fname) else {

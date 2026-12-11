@@ -1799,11 +1799,11 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let plain: Vec<&String> = rest.iter().filter(|a| !a.starts_with("--")).collect();
             let [target, name] = plain.as_slice() else { return Err("usage: caudle rm-field STRUCT NAME [--dry-run]".into()) };
             let (text, makers, literals) = refactor::rm_field(db, target, name)?;
-            println!("`{target}` loses `{name}`; {literals} place(s) that make one, in {makers} definition(s), no longer set it");
-            println!("note: two `{target}` values that differed only in `{name}` are now equal (`==`, `contains`, `index_of`, `unique`), and as map keys are one key");
             db.own_lines = true;
             db.dry = has("--dry-run");
             let report = db.put(&text).map_err(|e| format!("{e}\n(what still reads `{name}` must stop reading it first)"))?;
+            println!("`{target}` loses `{name}`; {literals} place(s) that make one, in {makers} definition(s), no longer set it");
+            println!("note: two `{target}` values that differed only in `{name}` are now equal (`==`, `contains`, `index_of`, `unique`), and as map keys are one key");
             if db.dry {
                 println!("dry run: nothing was changed");
             } else {

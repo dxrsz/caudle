@@ -53,6 +53,44 @@ fn quote(s: &str) -> String {
 }
 
 thread_local! {
+    /// The names of the variables and parameters of the definition being
+    /// printed. A built-in called where one of them has its name keeps
+    /// its `@`: without it the text, put back, would call the variable.
+    static BOUND: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn bind(params: &[Param], body: &[Stmt]) {
+    let names = std::cell::RefCell::new(std::collections::HashSet::new());
+    for p in params {
+        names.borrow_mut().insert(p.name.clone());
+    }
+    crate::check::walk(
+        body,
+        &mut |e| {
+            if let EK::Lambda(l) = &e.kind {
+                names.borrow_mut().extend(l.params.iter().map(|p| p.0.clone()));
+            }
+        },
+        &mut |s| match &s.kind {
+            SK::Let { name, .. } => {
+                names.borrow_mut().insert(name.clone());
+            }
+            SK::For { var, .. } | SK::ForEach { var, .. } => {
+                names.borrow_mut().insert(var.clone());
+            }
+            SK::LetTuple { names: ns, .. } => names.borrow_mut().extend(ns.iter().map(|n| n.0.clone())),
+            SK::Match { arms, .. } => names.borrow_mut().extend(arms.iter().flat_map(|a| a.binds.iter().map(|b| b.0.clone()))),
+            _ => {}
+        },
+    );
+    BOUND.with(|b| *b.borrow_mut() = names.into_inner());
+}
+
+fn bound(name: &str) -> bool {
+    BOUND.with(|b| b.borrow().contains(name))
+}
+
+thread_local! {
     /// While a signature is being printed: it is one line, whatever it holds.
     static ONE_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -330,7 +368,7 @@ impl<'a> Pr<'a> {
                     None => (self.namer)(n),
                     Some(bare) if self.sugar => {
                         let short = short_name(bare).unwrap_or(bare);
-                        if !self.py && (self.user)(short) { format!("@{short}") } else { short.to_string() }
+                        if !self.py && ((self.user)(short) || bound(short)) { format!("@{short}") } else { short.to_string() }
                     }
                     Some(_) => n.clone(),
                 };
@@ -406,7 +444,7 @@ impl<'a> Pr<'a> {
                     .collect();
                 // (A built-in named where a function is wanted, `map(ws, len)`,
                 // is kept as `|__a0| len(__a0)`: written as the name again.)
-                if self.sugar && !params.is_empty() && l.params.iter().enumerate().all(|(i, p)| p.0 == format!("__a{i}")) {
+                if self.sugar && !params.is_empty() && params.len() <= 6 && l.params.iter().enumerate().all(|(i, p)| p.0 == format!("__a{i}")) {
                     let body = self.expr(&l.body, 0);
                     let names: Vec<&str> = l.params.iter().map(|p| p.0.as_str()).collect();
                     if let Some(name) = body.strip_suffix(&format!("({})", names.join(", "))) {
@@ -808,7 +846,9 @@ impl<'a> Pr<'a> {
             ItemKind::Fn(f) => {
                 out.push_str(&self.sig(item));
                 out.push_str(if self.py { ":\n" } else { " {\n" });
+                bind(&f.params, &f.body);
                 self.block(&f.body, 1, &mut out);
+                bind(&[], &[]);
                 if !self.py {
                     out.push_str("}\n");
                 }
@@ -816,7 +856,9 @@ impl<'a> Pr<'a> {
             ItemKind::Test(f) => {
                 out.push_str(&self.sig(item));
                 out.push_str(if self.py { ":\n" } else { " {\n" });
+                bind(&[], &f.body);
                 self.block(&f.body, 1, &mut out);
+                bind(&[], &[]);
                 if !self.py {
                     out.push_str("}\n");
                 }

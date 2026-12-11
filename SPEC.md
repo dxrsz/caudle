@@ -678,7 +678,8 @@ let open = keep(tasks, is_open)   // T is Task
 - Functions, structs and enums take type parameters.
 - A function with type parameters, like a built-in, is a value only where
   the type of function wanted is known (an argument, a `let` with its
-  type written): `map(rows, len)`, `let f: fn(text) -> int = len`. It
+  type written): `map(rows, len)`, `let f: fn(text) -> int = len`. (Each
+  such naming is a function of its own: two of them are not `==`.) It
   cannot be a `rust fn`, and each type parameter counts as one of its 16
   parameters.
 
@@ -1145,7 +1146,7 @@ Lists:
 | `repeat(v, n)` | A new list of `n` copies of `v`. `repeat(repeat(0, cols), rows)` is a grid whose rows are separate. |
 | `sort(xs)` | Sorts a `list[int]`, `list[float]` or `list[text]` in place, ascending (text in byte order; a float that is not a number comes last; -0.0 and 0.0 are equal). |
 | `order(xs)` | For a `list[int]`, `list[float]` or `list[text]`: the positions of its items in ascending order, as a `list[int]`. Equal items keep their original order (stable). |
-| `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the name of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`, or one written in place, `sort_by(rows, |a, b| a.n > b.n)` (which is kept, and shown, as `rows = sorted_by(rows, |a, b| a.n > b.n)`). Stable. (A rule that contradicts itself still leaves every item in the list, in some order.) |
+| `sort_by(xs, before)` | Sorts any list in place by your own rule. `before` is the name of a function `fn before(a: T, b: T) -> bool` that returns true when `a` must come before `b`, or one written in place, `sort_by(rows, |a, b| a.n > b.n)` (which is kept, and shown, as `rows = sorted_by(rows, |a, b| a.n > b.n)`; the list is then a variable, a field or an item at a position that is a name or written out, not one found by a call). Stable. (A rule that contradicts itself still leaves every item in the list, in some order.) |
 | `heap_push(h, v)`, `heap_pop(h)` | Treat a `list[int]` as a priority queue: `heap_pop` removes and returns the smallest value. To queue pairs, pack them into one int, such as `cost * 100000 + cell`. |
 
 ```

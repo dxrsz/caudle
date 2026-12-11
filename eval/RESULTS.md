@@ -2402,3 +2402,29 @@ definition, and after an edit whose output was cut off (`caudle replace
 command now prints once all of it is done); `show` wrote an empty struct
 as `U {  }`, which `replace 'U {}'` then could not find; a function
 written in place over `[One.A, One.B]` was refused.
+
+## Hunt on function names as values, sort_by in place, small maps, held output
+
+About 160 hand-written cases, 241 generated sorts and 423 generated map
+programs against Python, eight ways of running each. Maps held at every
+size and key type; no disagreement between ways of running and no
+counting error anywhere. Seven faults, the first two serious and both
+mine from the day before:
+
+- `sort_by(PLACE, |a, b| ...)`, kept as `PLACE = sorted_by(PLACE, ...)`,
+  worked the place out twice: `sort_by(ll[pop(st)], ...)` popped twice
+  and wrote into the wrong item, silently, in every way of running. Now
+  only a place that can be read twice with nothing else happening is
+  accepted (names, fields, items at positions that are names or written
+  out); anything else is refused with the reason.
+- `show` wrote `@min(a, b)` as `min(a, b)` where a parameter named `min`
+  was in reach, so the text put back called the parameter (this one was
+  older than the new feature, which made it easier to meet). `show` now
+  keeps the `@` wherever the definition has a variable of that name.
+- `show` wrote a seven-parameter function-in-place as a bare name that
+  `put` refuses; a refused `rm-field` printed its success lines first;
+  two messages named the hidden parameter `__a0` or spoke of a `|...|`
+  nobody wrote. Fixed.
+- Left: `contains(fs, len)`, a generic struct's field given a bare
+  built-in, and `some` as a value are still refused with the older
+  message; two namings of one built-in are not `==` (now in the spec).

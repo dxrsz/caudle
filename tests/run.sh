@@ -1159,4 +1159,13 @@ reg $? "putting an old file after several edits of one definition, the last cut 
 r4 'enum One { A, B }\nstruct U {}\nfn mk() -> U {\n  return U {}\n}\nfn main() {\n  print(len(filter([One.A, One.B, One.A], |u| u == One.A)))\n}\n' > /dev/null
 both "2 " && "$T" --db "$W/r4.db" show mk | grep -q 'return U {}$'
 reg $? "a function written in place over a list of variants that hold nothing; show of a struct with no fields"
+r4 'fn g(min: fn(int, int) -> int) -> int {\n  let h: fn(int, int) -> int = |a: int, b: int| @min(a, b)\n  return h(1, 2) + @len([min(1, 2)])\n}\nfn main() {\n  print(g(max))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show g > "$W/at.cdl"; grep -q '@min(a, b)' "$W/at.cdl" && grep -q ' len(\[min(1, 2)\])' "$W/at.cdl" && "$T" --db "$W/r4.db" put "$W/at.cdl" 2>&1 | grep -q unchanged && both "2 "
+reg $? "show keeps the @ of a built-in where a variable of the definition has its name"
+r4 'fn main() {\n  var ll = [[3, 1], [2, 0]]\n  var st = [0]\n  sort_by(ll[pop(st)], |a, b| a < b)\n  print(str(ll))\n}\n' 2>&1 | grep -q "sorts a variable, a field or an item of one"
+reg $? "sort_by with a function written in place is refused where the place would be worked out twice"
+printf 'struct Basket { count: int, name: text }\nfn total(b: Basket) -> int {\n  return b.count\n}\nfn main() {\n  print(total(Basket { count: 2, name: "a" }))\n}\n' > "$W/rf.cdl"
+rm -rf "$W/rf.db"; "$T" --db "$W/rf.db" put "$W/rf.cdl" > /dev/null 2>&1
+[ -z "$("$T" --db "$W/rf.db" rm-field Basket count 2>/dev/null)" ] && "$T" --db "$W/rf.db" rm-field Basket name 2>&1 | grep -q "loses .name."
+reg $? "a refused rm-field says nothing of success"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
