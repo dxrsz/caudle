@@ -2533,6 +2533,27 @@ six measured programs executed the same instructions as before the fix.
 The reference-count check did not see this use after free; it reported
 nothing never freed. Everything else aimed at held.
 
+## Round forty-one: hunt on the repacked maps and line-at-a-time input
+
+1,850 generated map programs (twelve key types, four value types, 1.67
+million operations, checked against a Python dict every way of running,
+with layered copies, the leak check, maps past 2^24 entries) and 240
+input programs: no difference anywhere in what was aimed at. Three
+faults beside it, all fixed with tests:
+
+- `put --rm std::...` removed library definitions, past repair (plain
+  `rm` and `mv` refused; the new flag did not ask).
+- The same name after `--rm` twice was a panic.
+- Old, not new: int keys that differ only in their high bits (`i << 48`)
+  all hashed to one place, 65,536 inserts taking 1.46 s for 0.001 s.
+  The hash now multiplies twice; ordinary int keys cost about 3% more.
+
+Also: a failing test's printed lines were lost if one byte was not
+UTF-8; the spec now says what `input()` gives after a loop over it that
+stopped early. Left: `printed()` inside a function written in place in
+a test is refused; `repeat({}, n)` does not take its type from where it
+is used.
+
 ## Round forty: an order-matching engine, against Rust
 
 A builder with only the spec wrote a limit-order book (price-time

@@ -1235,4 +1235,10 @@ reg $? "sorted put exchanges a value, so a list in it is changed without a copy"
 r4 'fn report(name: text, n: int) {\n  print("item " + name)\n  write("count ")\n  print(n)\n}\ntest report_prints {\n  expect printed() == ""\n  report("a", 2)\n  expect printed() == "item a\\ncount 2\\n"\n  report("b", 3)\n  expect split(printed(), "\\n")[0] == "item b"\n  expect printed() == ""\n}\ntest report_wrong {\n  report("c", 1)\n  expect printed() == "item c\\ncount 2\\n"\n}\nfn main() {\n  report("x", 1)\n}\n' > "$W/o" 2>&1
 grep -q "1 pass, 1 FAIL" "$W/o" && grep -q 'left:  "item c\\ncount 1\\n"' "$W/o" && printf 'fn main() {\n  print(printed())\n}\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q "is only for tests"
 reg $? "a test reads what it has printed with printed()"
+r4 'fn h() -> int { return 1 }\nfn main() { print(h()) }\n' > /dev/null
+printf 'fn main() { print(1) }\n' | "$T" --db "$W/r4.db" put --rm std::sorted::put 2>&1 | grep -q "the scope .std. is the standard library" && "$T" --db "$W/r4.db" show std::sorted::put > /dev/null 2>&1 && printf 'fn main() { print(1) }\n' | "$T" --db "$W/r4.db" put --rm h --rm h | grep -q "fn h() -> int (removed)" && "$T" --db "$W/r4.db" check | grep -q '^ok: all'
+reg $? "put --rm refuses the library, and takes a name given twice as once"
+r4 'fn main() {\n  var m: map[int, int] = {}\n  for i in 0..65536 {\n    m[i << 48] = i\n  }\n  var n = 0\n  for i in 0..65536 {\n    if has(m, i << 48) { n += 1 }\n    if has(m, (i << 48) + 1) { n += 1 }\n  }\n  print(n)\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --interp --no-warm --limit 5 2>&1)" = 65536 ]
+reg $? "int keys that differ only in their high bits do not all land in one place"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

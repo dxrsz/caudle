@@ -617,7 +617,7 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
             }
             if !pass {
                 // The last of what it printed, after the reason.
-                let said = std::fs::read_to_string(&printed_path).unwrap_or_default();
+                let said = std::fs::read(&printed_path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
                 let lines: Vec<&str> = said.lines().collect();
                 if !lines.is_empty() {
                     let from = lines.len().saturating_sub(5);

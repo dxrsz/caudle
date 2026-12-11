@@ -448,8 +448,13 @@ impl Db {
     }
 
     pub fn put(&mut self, text: &str) -> R<Vec<String>> {
-        let remove: Vec<String> = PUT_RM.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        let mut remove: Vec<String> = PUT_RM.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        remove.sort();
+        remove.dedup();
         for n in &remove {
+            if n.starts_with("std::") && !crate::stdlib::INSTALLING.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("CAUDLE_STD_DEV").is_none() {
+                return Err(crate::stdlib::RESERVED.into());
+            }
             let d = self.get(n).map_err(|e| format!("{e}\nnothing was changed"))?;
             if crate::rust::is_rust(&d.item) {
                 return Err(format!("`{n}` is Rust: remove it with `caudle rm`, on its own\nnothing was changed"));

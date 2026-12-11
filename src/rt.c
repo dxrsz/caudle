@@ -1683,12 +1683,18 @@ static uint64_t tr_hash(const tr_map *m, int64_t k) {
   }
   if (m->text == 2) {
     uint64_t x = tr_hash_any(k, 0x243f6a8885a308d3ull);
+    x ^= x >> 32;
+    x *= 0xd6e8feb86659fd93ull;
     return x ^ (x >> 32);
   }
   if (!m->text) {
-    /* One multiplication, with the high half folded into the low: the
-     * table takes its slot from the low bits and its tag from the high. */
+    /* Two multiplications, each with the high half folded into the low:
+     * the table takes its slot from the low bits and its tag from the
+     * high. (One is not enough: keys that differ only in their top
+     * sixteen bits then differ nowhere in the low sixteen.) */
     uint64_t x = (uint64_t)k * 0x9e3779b97f4a7c15ull;
+    x ^= x >> 32;
+    x *= 0xd6e8feb86659fd93ull;
     return x ^ (x >> 32);
   }
   const tr_text *t = (const tr_text *)k;
