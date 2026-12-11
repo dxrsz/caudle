@@ -2533,6 +2533,27 @@ six measured programs executed the same instructions as before the fix.
 The reference-count check did not see this use after free; it reported
 nothing never freed. Everything else aimed at held.
 
+## Round thirty-nine, generated: the same fault, and one more
+
+Six hundred and nine generated programs of two to five structs (one to
+nine fields, and fifteen, sixteen, seventeen), compared five ways, then
+hand probes. Three disagreed, all the `let`-out-of-a-`let` fault above,
+already fixed by the time the report came. The probes found a second:
+a part read out of a temporary that holds a struct in a block
+(`let a = (R {...}, 1).0.l`, `[R {...}][0].a.l`) let go of the block
+before taking hold of the part: a crash, or a stale list. Fixed (the
+part is taken hold of first), with tests for both. The hunter's 58
+reduced variants and 300 fresh generated programs then agreed on the
+fixed build.
+
+After that, lending was widened from structs kept as fields to every
+kind of value: the item of `for x in xs`, and a `let` read out of a
+parameter or such an item, take hold of nothing whether they hold a
+text, a list or a struct. Worth half a percent to two percent of the
+instructions on the six measured programs (log analytics first design
+41.2 G to 40.3 G, package manager 38.8 G to 38.2 G); outputs the same;
+the 97 hand-written and 300 generated programs agree with it on.
+
 ## Round thirty-eight: hunt on `starts_with` at a position and round thirty-seven's fixes
 
 About 7,500 `starts_with(t, p, at)` cases against `substr` and Python,

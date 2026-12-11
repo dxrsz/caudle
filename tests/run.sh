@@ -245,6 +245,12 @@ CAUDLE_RC_CHECK=1 check flatrefs4 /dev/null "$W/want" "such structs swapped, cop
 load flatrefs5
 { cat tests/flatrefs5.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check flatrefs5 /dev/null "$W/want" "a let read out of a let that owns its value is not lent it: the first lets go after its last use"
+load flatrefs6
+{ cat tests/flatrefs6.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check flatrefs6 /dev/null "$W/want" "a part read out of a block about to be let go of is taken hold of first"
+load flatrefs7
+{ cat tests/flatrefs7.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check flatrefs7 /dev/null "$W/want" "loop items and lets out of parameters are lent, whatever they hold"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"

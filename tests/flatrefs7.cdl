@@ -1,0 +1,78 @@
+struct Big { name: text, tags: list[text], rows: list[list[int]], m: map[text, int], o: option[text], a1: int, a2: int, a3: int, a4: int, a5: int, a6: int, a7: int, a8: int, a9: int, a10: int, a11: int, a12: int, a13: int }
+
+fn total(b: Big, i: int) -> int {
+    let row = b.rows[i]
+    let t = b.tags[i]
+    let nm = b.name
+    var s = len(t) + len(nm)
+    for v in row {
+        s += v
+    }
+    for tag in b.tags {
+        let again = tag
+        s += len(again)
+    }
+    return s
+}
+
+fn pick(b: Big, i: int) -> list[int] {
+    let row = b.rows[i]
+    return row
+}
+
+fn keep_all(b: Big) -> list[text] {
+    var out: list[text] = []
+    for tag in b.tags {
+        push(out, tag)
+        let t2 = tag
+        push(out, t2 + "!")
+    }
+    let first = b.tags[0]
+    push(out, first)
+    return out
+}
+
+fn grow(xs: list[list[int]]) -> int {
+    var ys = xs
+    var n = 0
+    for row in xs {
+        push(ys, row)
+        ys[0] = [9]
+        n += len(row)
+    }
+    return n + len(ys)
+}
+
+fn opt(b: Big) -> text {
+    let o = b.o
+    match o {
+        some(t) { return t }
+        none { return "-" }
+    }
+}
+
+fn main() {
+    var m: map[text, int] = {}
+    m["k"] = 3
+    var b = Big { name: "nm", tags: ["a", "bb", "ccc"], rows: [[1, 2], [3], [4, 5, 6]], m: m, o: some("opt"), a1: 1, a2: 2, a3: 3, a4: 4, a5: 5, a6: 6, a7: 7, a8: 8, a9: 9, a10: 10, a11: 11, a12: 12, a13: 13 }
+    print(total(b, 2))
+    var p = pick(b, 1)
+    push(p, 99)
+    print(str(p) + str(b.rows))
+    print(str(keep_all(b)))
+    print(grow(b.rows))
+    print(opt(b))
+    var rows = b.rows
+    for r in rows {
+        push(rows, [0])
+        rows[0] = [7, 7]
+        print(str(r))
+        if len(rows) > 5 { break }
+    }
+    for t in b.tags {
+        b.tags = ["z"]
+        b.name = t + t
+        print(t)
+    }
+    print(b.name + str(b.tags) + str(rows))
+}

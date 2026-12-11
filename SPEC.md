@@ -1350,7 +1350,8 @@ is where to look first. Copying such a struct that holds texts or lists
 (`var a = rows[i]`, passing it on to be kept) takes hold of each of
 those, which is quick but not free; the item of `for r in rows`, and a
 `let` read out of a parameter or such an item (`let r = rows[i]` where
-`rows` is a parameter), take hold of nothing. `run --interp --lines` measures the interpreter
+`rows` is a parameter), take hold of nothing, whatever they hold (a
+text, a list, a struct). `run --interp --lines` measures the interpreter
 instead, where every such value is a block.
 
 A value held in two places is copied when one of them is changed. That is

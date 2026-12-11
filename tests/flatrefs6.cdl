@@ -1,0 +1,31 @@
+struct In { t: text, l: list[int] }
+struct Out { a: In }
+struct R { t: text, l: list[int] }
+
+fn swap_out(mut xs: list[Out]) -> In {
+  let c = xs[0]
+  let a = c.a
+  xs[0] = Out { a: In { t: "new", l: [] } }
+  return a
+}
+
+fn main() {
+  var xs: list[Out] = [Out { a: In { t: "x" + str(len("ab")), l: [1] } }]
+  let c = xs[0]
+  let a = c.a
+  xs = [Out { a: In { t: "zz", l: [] } }]
+  var junk: list[text] = []
+  for i in 0..50 { push(junk, "y" + str(i)) }
+  print(a.t + str(a.l))
+  let b = (R { t: "a", l: [len("x")] }, 1).0.l
+  let d = [Out { a: In { t: "q", l: [len("xy")] } }][0].a.l
+  let e = [(R { t: "e", l: [3] }, 1)][0].0.t
+  var junk2: list[list[int]] = []
+  for i in 0..60 { push(junk2, [i, i]) }
+  print(str(b) + str(d) + e)
+  var ys = [Out { a: In { t: "t" + str(len(junk)), l: [4] } }]
+  let got = swap_out(ys)
+  var junk3: list[text] = []
+  for i in 0..50 { push(junk3, "w" + str(i)) }
+  print(got.t + str(got.l) + ys[0].a.t)
+}

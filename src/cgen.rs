@@ -2069,6 +2069,14 @@ impl<'a> Gen<'a> {
                     }
                     _ => {
                         let o = self.to(v, &o.ty, Repr::W);
+                        // (Out of a block this code is about to let go
+                        // of, the part is taken hold of first.)
+                        if o.owned && self.counted(&e.ty) {
+                            let t = self.temp(&self.kept(&e.ty, &format!("((int64_t *){})[{idx}]", o.c)));
+                            let part = self.fresh(t, self.wrepr(&e.ty), true);
+                            self.done(&o);
+                            return part;
+                        }
                         let t = self.temp(&format!("((int64_t *){})[{idx}]", o.c));
                         self.done(&o);
                         plain(t)
@@ -2949,6 +2957,18 @@ impl<'a> Gen<'a> {
                         let c = if self.owns[*slot] || self.slots[*slot] != r { self.own(Val { c: item, r, owned: false }, of, self.slots[*slot]) } else { item };
                         self.init(*slot, &c);
                     }
+                    // (Lent the item: see where `owns` is worked out.)
+                    None if self.refs[*slot] && !self.owns[*slot] => {
+                        let item = self.temp(&format!("tr_list_at({h}, {i})"));
+                        let v = Val { c: item, r: self.wrepr(of), owned: false };
+                        let v = self.to(v, of, self.slots[*slot]);
+                        if v.owned {
+                            self.moved(&v.c);
+                            let free = self.free_of(*slot);
+                            self.scopes.last_mut().unwrap().push(free);
+                        }
+                        self.line(&format!("v{slot} = {};", v.c));
+                    }
                     None => {
                         let item = self.temp(&format!("tr_list_get({h}, {i})"));
                         self.init_word(*slot, item, of);
@@ -3069,7 +3089,7 @@ impl<'a> Gen<'a> {
         let mut items = Vec::new();
         loop_items(&f.body, &mut items);
         for slot in &items {
-            if matches!(self.slots[*slot], Repr::St(_, m) if m != 0) {
+            if std::env::var_os("CAUDLE_NO_LEND").is_none() || matches!(self.slots[*slot], Repr::St(_, m) if m != 0) {
                 owns[*slot] = false;
             }
         }
@@ -3095,7 +3115,8 @@ impl<'a> Gen<'a> {
         loop {
             let mut more = false;
             for (slot, mutable, init) in &lets {
-                if !*mutable && owns[*slot] && matches!(self.slots[*slot], Repr::St(_, m) if m != 0) && lent_from(init, &frozen) && lets.iter().filter(|l| l.0 == *slot).count() == 1 {
+                let any = std::env::var_os("CAUDLE_NO_LEND").is_none() && self.refs[*slot];
+                if !*mutable && owns[*slot] && (any || matches!(self.slots[*slot], Repr::St(_, m) if m != 0)) && lent_from(init, &frozen) && lets.iter().filter(|l| l.0 == *slot).count() == 1 {
                     owns[*slot] = false;
                     frozen[*slot] = true;
                     more = true;
