@@ -1,0 +1,91 @@
+scope std::net
+
+// One end of a TCP connection.
+struct Conn { handle: int }
+
+// A socket that connections arrive on.
+struct Listener { handle: int }
+
+// Connects to a host (a name or an address) and port.
+fn connect(host: text, port: int) -> result[Conn] {
+  return ok(Conn { handle: tcp_connect(host, port)? })
+}
+
+// Listens on a port of this machine. host "" is every address, "127.0.0.1" this machine only; port 0 lets the system pick one (see `port`).
+fn listen(host: text, port: int) -> result[Listener] {
+  return ok(Listener { handle: tcp_listen(host, port)? })
+}
+
+// Waits for the next connection.
+fn accept(l: Listener) -> result[Conn] {
+  return ok(Conn { handle: tcp_accept(l.handle)? })
+}
+
+// The port a listener is on.
+fn port(l: Listener) -> int {
+  return tcp_port(l.handle)
+}
+
+// The other end of a connection, as `address:port`.
+fn peer(c: Conn) -> text {
+  return tcp_peer(c.handle)
+}
+
+// How long a read or write may wait before it gives the error `timed out`; 0.0 for ever.
+fn set_timeout(c: Conn, seconds: float) {
+  h_timeout(c.handle, seconds)
+}
+
+// What has arrived, up to n bytes, waiting only if nothing has; "" when the other end has closed.
+fn read(c: Conn, n: int) -> result[text] {
+  return h_read(c.handle, n)
+}
+
+// Exactly n bytes, or an error if the connection closes first.
+fn read_exact(c: Conn, n: int) -> result[text] {
+  var parts: list[text] = []
+  var got = 0
+  while got < n {
+    let piece = h_read(c.handle, n - got)?
+    if piece == "" { return err("the connection closed after " + str(got) + " of " + str(n) + " bytes") }
+    got += len(piece)
+    push(parts, piece)
+  }
+  return ok(join(parts, ""))
+}
+
+// Everything until the other end closes.
+fn read_all(c: Conn) -> result[text] {
+  var parts: list[text] = []
+  while true {
+    let piece = h_read(c.handle, 65536)?
+    if piece == "" { break }
+    push(parts, piece)
+  }
+  return ok(join(parts, ""))
+}
+
+// The next line without its line break (`\n` or `\r\n`); none when the other end has closed.
+fn read_line(c: Conn) -> result[option[text]] {
+  let line = h_read_line(c.handle)?
+  if line == "" { return ok(none) }
+  var n = len(line)
+  if n > 0 && ord(line, n - 1) == '\n' { n -= 1 }
+  if n > 0 && ord(line, n - 1) == '\r' { n -= 1 }
+  return ok(some(substr(line, 0, n)))
+}
+
+// Sends all of t.
+fn write(c: Conn, t: text) -> result[int] {
+  return h_write(c.handle, t)
+}
+
+// Closes a connection.
+fn close(c: Conn) -> result[int] {
+  return h_close(c.handle)
+}
+
+// Stops listening.
+fn close_listener(l: Listener) -> result[int] {
+  return h_close(l.handle)
+}

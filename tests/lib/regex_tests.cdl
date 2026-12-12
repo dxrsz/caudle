@@ -1,0 +1,380 @@
+scope regex_tests
+
+// The texts of every match of pattern p in t.
+fn all(p: text, t: text) -> result[list[text]] {
+  let re = regex::compile(p)?
+  return ok(regex::find_all_text(re, t))
+}
+
+// The spans of every match of pattern p in t, as "start-end".
+fn spans(p: text, t: text) -> result[list[text]] {
+  let re = regex::compile(p)?
+  var out: list[text] = []
+  for m in regex::find_all(re, t) { push(out, str(m.start) + "-" + str(m.end)) }
+  return ok(out)
+}
+
+// The group spans of the first match of p in t as "start-end" (group 0 first), or ["none"].
+fn groups(p: text, t: text) -> result[list[text]] {
+  let re = regex::compile(p)?
+  var out: list[text] = []
+  match regex::find(re, t) {
+    some(m) {
+      for g in m.groups { push(out, str(g.start) + "-" + str(g.end)) }
+    }
+    none { push(out, "none") }
+  }
+  return ok(out)
+}
+
+// The text of the first match of p in t, or "NONE".
+fn first(p: text, t: text) -> result[text] {
+  let re = regex::compile(p)?
+  return ok(match regex::find(re, t) { some(m) { m.text } none { "NONE" } })
+}
+
+// Whether p matches anywhere in t.
+fn hit(p: text, t: text) -> result[bool] {
+  return regex::matches(p, t)
+}
+
+// Whether p matches the whole of t.
+fn whole(p: text, t: text) -> result[bool] {
+  let re = regex::compile(p)?
+  return ok(regex::full_match(re, t))
+}
+
+// The error message compiling p gives, or "OK".
+fn error_of(p: text) -> text {
+  return match regex::compile(p) { ok(_) { "OK" } err(e) { e } }
+}
+
+test literals {
+  expect first("abc", "xxabcxx")? == "abc"
+  expect first("abc", "ababab")? == "NONE"
+  expect all("ab", "abxabab")? == ["ab", "ab", "ab"]
+  expect spans("ab", "abxabab")? == ["0-2", "3-5", "5-7"]
+  expect hit("needle", "haystack with needle in it")?
+  expect !hit("needle", "haystack")?
+}
+
+test dot {
+  expect all("a.c", "abc a-c ac a\nc")? == ["abc", "a-c"]
+  expect first(".", "\n\nx")? == "x"
+  let re = regex::compile_with("a.c", "s")?
+  expect regex::find_all_text(re, "a\nc") == ["a\nc"]
+}
+
+test classes {
+  expect all("[a-c]+", "xabcdcba")? == ["abc", "cba"]
+  expect all("[a-z0-9_]+", "Foo_1 bar-2")? == ["oo_1", "bar", "2"]
+  expect all("[^a-z ]+", "abc DEF ghi 123")? == ["DEF", "123"]
+  expect all("[.]", "a.b*c")? == ["."]
+  expect all("[*+?{}()|$^]", "a*b+c^")? == ["*", "+", "^"]
+}
+
+test class_brackets_and_dashes {
+  expect all("[]a]+", "x]a]y")? == ["]a]"]
+  expect all("[^]a]+", "]]bc]a")? == ["bc"]
+  expect all("[-a]+", "b-a-c")? == ["-a-"]
+  expect all("[a-]+", "b-a-c")? == ["-a-"]
+  expect all("[\\]x]+", "a]x]b")? == ["]x]"]
+  expect all("[a\\-z]+", "b-azy")? == ["-az"]
+  expect all("[\\d-]+", "a1-2b")? == ["1-2"]
+  expect all("[\\^a]+", "b^a")? == ["^a"]
+}
+
+test class_escapes {
+  expect all("\\d+", "a12b345")? == ["12", "345"]
+  expect all("\\D+", "a12b345")? == ["a", "b"]
+  expect all("\\w+", "hi, there_1!")? == ["hi", "there_1"]
+  expect all("\\W+", "hi, there_1!")? == [", ", "!"]
+  expect all("\\s+", "a \t\nb\r\nc")? == [" \t\n", "\r\n"]
+  expect all("\\S+", "a \t\nbb\r\nc")? == ["a", "bb", "c"]
+  expect all("[\\d\\s]+", "a1 2b")? == ["1 2"]
+  expect all("[^\\d]+", "a1b2")? == ["a", "b"]
+}
+
+test escapes {
+  expect all("\\n", "a\nb\n")? == ["\n", "\n"]
+  expect all("\\t", "a\tb")? == ["\t"]
+  expect all("\\r\\n", "a\r\nb")? == ["\r\n"]
+  expect all("\\\\", "a\\b")? == ["\\"]
+  expect all("\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\^\\$", "x.*+?()[]{}|^$y")? == [".*+?()[]{}|^$"]
+  expect all("\\x41\\x62", "Ab ab")? == ["Ab"]
+  expect all("a\\-b", "a-b")? == ["a-b"]
+}
+
+test anchors {
+  expect all("^a", "aaa")? == ["a"]
+  expect all("a$", "aaa")? == ["a"]
+  expect spans("^", "abc")? == ["0-0"]
+  expect spans("$", "abc")? == ["3-3"]
+  expect spans("$", "abc\n")? == ["3-3", "4-4"]
+  expect !hit("^b", "ab")?
+  expect hit("^ab$", "ab")?
+  expect hit("^$", "")?
+  expect !hit("^$", "x")?
+  expect all("\\Aa", "aa")? == ["a"]
+  expect spans("\\z", "ab\n")? == ["3-3"]
+}
+
+test multiline {
+  let re = regex::compile_with("^\\w+$", "m")?
+  expect regex::find_all_text(re, "one\ntwo x\nthree") == ["one", "three"]
+  expect regex::find_all_text(regex::compile("^\\w+$")?, "one\ntwo") == []
+  expect spans("(?m)^", "a\nb\n")? == ["0-0", "2-2", "4-4"]
+}
+
+test word_boundaries {
+  expect all("\\bcat\\b", "cat concat cat_ cat.")? == ["cat", "cat"]
+  expect all("\\Bcat", "cat concat")? == ["cat"]
+  expect spans("\\b", "ab cd")? == ["0-0", "2-2", "3-3", "5-5"]
+  expect spans("\\B", "ab")? == ["1-1"]
+  expect spans("\\b", "")? == []
+  expect spans("\\B", "")? == ["0-0"]
+}
+
+test alternation {
+  expect all("cat|dog", "dog cat bird")? == ["dog", "cat"]
+  expect first("a|ab", "ab")? == "a"
+  expect first("ab|a", "ab")? == "ab"
+  expect all("a|", "ab")? == ["a", "", ""]
+  expect all("|a", "a")? == ["", "a", ""]
+  expect groups("(a|ab)(c|bcd)(d*)", "abcd")? == ["0-4", "0-1", "1-4", "4-4"]
+}
+
+test groups_and_nesting {
+  expect groups("(a)(b)", "ab")? == ["0-2", "0-1", "1-2"]
+  expect groups("((a)(b(c)))", "xabc")? == ["1-4", "1-4", "1-2", "2-4", "3-4"]
+  expect groups("(a)|(b)", "b")? == ["0-1", "-1--1", "0-1"]
+  expect groups("(?:a(b))+", "abab")? == ["0-4", "3-4"]
+  expect groups("(a)*", "aaa")? == ["0-3", "2-3"]
+  expect groups("(a)*", "b")? == ["0-0", "-1--1"]
+  expect groups("(?:(a)|b)*", "ab")? == ["0-2", "0-1"]
+  expect groups("x(?:y)z", "xyz")? == ["0-3"]
+  let re = regex::compile("(\\d+)-(\\d+)?")?
+  let m = regex::find(re, "tel 12-")?
+  expect regex::group(m, 1) == "12"
+  expect regex::took_part(m, 1)
+  expect !regex::took_part(m, 2)
+  expect regex::group(m, 2) == ""
+  expect regex::group(m, 0) == "12-"
+  expect !regex::took_part(m, 3)
+  expect re.groups == 2
+}
+
+test greedy_quantifiers {
+  expect all("a*", "aab")? == ["aa", "", ""]
+  expect all("a+", "aab a")? == ["aa", "a"]
+  expect all("ab?", "a ab abb")? == ["a", "ab", "ab"]
+  expect first("<.*>", "<a><b>")? == "<a><b>"
+  expect groups("(a*)(a*)", "aaa")? == ["0-3", "0-3", "3-3"]
+}
+
+test lazy_quantifiers {
+  expect first("<.*?>", "<a><b>")? == "<a>"
+  expect first("a+?", "aaa")? == "a"
+  expect first("a??b", "ab")? == "ab"
+  expect first("a??", "a")? == ""
+  expect all("a*?", "aa")? == ["", "a", "", "a", ""]
+  expect groups("(a*?)(a*)", "aaa")? == ["0-3", "0-0", "0-3"]
+  expect first("a{2,4}?", "aaaa")? == "aa"
+  expect first("a{2,}?", "aaaa")? == "aa"
+  expect first("(?:a|b)+?c", "ababc")? == "ababc"
+  expect first("x.*?y", "x1y2y")? == "x1y"
+}
+
+test counted_repeats {
+  expect all("a{2}", "aaaaa")? == ["aa", "aa"]
+  expect all("a{2,3}", "aaaaaaa")? == ["aaa", "aaa"]
+  expect all("a{2,}", "a aa aaaaa")? == ["aa", "aaaaa"]
+  expect all("a{,2}b", "aaab")? == ["aab"]
+  expect all("a{0}b", "ab")? == ["b"]
+  expect all("(ab){2}", "abababab")? == ["abab", "abab"]
+  expect all("\\d{3}-\\d{4}", "call 555-1234 or 55-12345")? == ["555-1234"]
+}
+
+test brace_as_literal {
+  expect all("a{", "a{")? == ["a{"]
+  expect all("a{x}", "a{x}")? == ["a{x}"]
+  expect all("{}", "{}")? == ["{}"]
+  expect all("a{1", "a{1")? == ["a{1"]
+  expect all("a{,}", "a{,}")? == ["a{,}"]
+}
+
+test empty_pattern {
+  expect spans("", "ab")? == ["0-0", "1-1", "2-2"]
+  expect spans("", "")? == ["0-0"]
+  expect whole("", "")?
+  expect !whole("", "a")?
+  expect spans("()", "a")? == ["0-0", "1-1"]
+  expect groups("()", "")? == ["0-0", "0-0"]
+}
+
+test empty_matches_like_python {
+  expect spans("x*", "axb")? == ["0-0", "1-2", "2-2", "3-3"]
+  expect all("\\w*", "ab cd")? == ["ab", "", "cd", ""]
+  let re = regex::compile("x*")?
+  expect regex::replace(re, "abxd", "-") == "-a-b--d-"
+  expect regex::split(regex::compile("\\W*")?, "...words...") == ["", "", "w", "o", "r", "d", "s", "", ""]
+}
+
+test full_match_and_match_at {
+  expect whole("a|ab", "ab")?
+  expect whole("\\d+", "123")?
+  expect !whole("\\d+", "123a")?
+  expect !whole("\\d+", "a123")?
+  expect whole("(a|b)*c", "ababc")?
+  let re = regex::compile("(\\w+)=(\\w*)")?
+  let m = regex::full(re, "key=")?
+  expect regex::group(m, 1) == "key"
+  expect regex::took_part(m, 2)
+  expect regex::full(re, "key=v x") == none
+  let re2 = regex::compile("\\d+")?
+  expect regex::match_at(re2, "ab12", 0) == none
+  expect regex::match_at(re2, "ab12", 2)?.text == "12"
+  expect regex::match_at(re2, "ab12", 9) == none
+}
+
+test find_from_sees_context {
+  let re = regex::compile("\\bx")?
+  expect regex::find_from(re, "ax x", 1)?.start == 3
+  let caret = regex::compile("^a")?
+  expect regex::find_from(caret, "aa", 1) == none
+  expect regex::find_from(caret, "aa", 0)?.start == 0
+  let d = regex::compile("\\d")?
+  expect regex::find_from(d, "1a2", 1)?.start == 2
+  expect regex::find_from(d, "1a2", 3) == none
+  expect regex::find_from(d, "1a2", -1) == none
+}
+
+test case_insensitive {
+  let re = regex::compile_with("hello [a-c]+", "i")?
+  expect regex::find_all_text(re, "HeLLo ABCabc hello x") == ["HeLLo ABCabc"]
+  expect regex::is_match(regex::compile("(?i)WORLD")?, "hello world")
+  expect !regex::is_match(regex::compile("WORLD")?, "hello world")
+  let neg = regex::compile_with("[^a]+", "i")?
+  expect regex::find_all_text(neg, "xAyaz") == ["x", "y", "z"]
+  expect regex::find_all_text(regex::compile_with("\\x41", "i")?, "aA") == ["a", "A"]
+}
+
+test flags_errors {
+  expect match regex::compile_with("a", "q") { ok(_) { false } err(e) { contains(e, "unknown flag") } }
+  expect regex::compile_with("a", "ims")?.flags == "ims"
+}
+
+test bad_patterns {
+  expect error_of("(a") == "regex: missing ) for the group opened at position 0"
+  expect error_of("ab(c(d)") == "regex: missing ) for the group opened at position 2"
+  expect error_of("a)") == "regex: unmatched ) at position 1"
+  expect error_of("*a") == "regex: nothing to repeat before * at position 0"
+  expect error_of("a|+") == "regex: nothing to repeat before + at position 2"
+  expect error_of("(?b)") == "regex: unsupported group syntax (? (only (?: is supported) at position 0"
+  expect error_of("x{2}") == "OK"
+  expect error_of("{2}") == "regex: nothing to repeat before { at position 0"
+  expect error_of("[abc") == "regex: missing ] for the class opened at position 0"
+  expect error_of("[]") == "regex: missing ] for the class opened at position 0"
+  expect error_of("[z-a]") == "regex: range z-a runs backwards at position 1"
+  expect error_of("a\\") == "regex: the pattern ends with a backslash at position 1"
+  expect error_of("\\q") == "regex: unknown escape \\q at position 0"
+  expect error_of("\\xZZ") == "regex: \\x needs two hex digits at position 0"
+  expect error_of("a**") == "regex: a repeat cannot follow a repeat at position 2"
+  expect error_of("a{2}{3}") == "regex: a repeat cannot follow a repeat at position 4"
+  expect error_of("a{3,2}") == "regex: repeat {3,2} has its minimum above its maximum at position 1"
+  expect error_of("a{1001}") == "regex: repeat count above 1000 at position 1"
+  expect contains(error_of("((a{1000}){1000}){1000}"), "too large")
+  expect error_of("a*?") == "OK"
+  expect error_of("[a-\\d]") == "regex: a range cannot end in a class escape at position 3"
+}
+
+test replace_templates {
+  let re = regex::compile("(\\w+)@(\\w+)")?
+  expect regex::replace(re, "joe@x and ann@y", "$2:$1") == "x:joe and y:ann"
+  expect regex::replace(re, "joe@x", "<$0>") == "<joe@x>"
+  expect regex::replace(re, "joe@x", "$$1 costs $5") == "$1 costs "
+  expect regex::replace(re, "joe@x", "a$b$") == "a$b$"
+  expect regex::replace_first(re, "a@b c@d", "X") == "X c@d"
+  expect regex::replace(re, "nothing here", "X") == "nothing here"
+  let opt = regex::compile("a(b)?")?
+  expect regex::replace(opt, "a ab", "[$1]") == "[] [b]"
+  expect regex::replace(regex::compile("")?, "abc", "-") == "-a-b-c-"
+}
+
+test replace_with_function {
+  let re = regex::compile("\\d+")?
+  expect regex::replace_with(re, "a1b22c333", |m| str(len(m.text))) == "a1b2c3"
+  let kv = regex::compile("(\\w)=(\\w)")?
+  expect regex::replace_with(kv, "a=1, b=2", |m| regex::group(m, 2) + "=" + regex::group(m, 1)) == "1=a, 2=b"
+}
+
+test splitting {
+  expect regex::split(regex::compile(",")?, "a,,b") == ["a", "", "b"]
+  expect regex::split(regex::compile("\\s*,\\s*")?, "a , b,c ,d") == ["a", "b", "c", "d"]
+  expect regex::split(regex::compile(",")?, "") == [""]
+  expect regex::split(regex::compile(",")?, ",a,") == ["", "a", ""]
+  expect regex::split(regex::compile("x*")?, "axbc") == ["", "a", "", "b", "c", ""]
+  expect regex::split_by("\\d", "a1b2c")? == ["a", "b", "c"]
+}
+
+test one_shot_forms {
+  expect regex::matches("b+", "abbc")?
+  expect !regex::matches("^b", "abbc")?
+  expect !is_ok(regex::matches("(", "x"))
+  expect regex::search("\\d+", "ab 42")? == some(regex::Match {
+    start: 3,
+    end: 5,
+    text: "42",
+    groups: [regex::Group { start: 3, end: 5, text: "42" }]
+  })
+  expect regex::search("z", "ab")? == none
+  expect regex::substitute("o", "foo", "0")? == "f00"
+  expect !is_ok(regex::substitute("[", "foo", "0"))
+}
+
+test count_and_escape {
+  let re = regex::compile("o")?
+  expect regex::count(re, "foo boo") == 4
+  expect regex::count(regex::compile("")?, "ab") == 3
+  let lit = "a.b*c(d)[e]{f}|g^h$i\\j+k?l-m"
+  let esc = regex::compile(regex::escape(lit))?
+  expect regex::full_match(esc, lit)
+  expect !regex::is_match(esc, "aXb*c(d)[e]{f}|g^h$i\\j+k?l-m")
+}
+
+test nullable_loops {
+  expect groups("(a*)+", "b")? == ["0-0", "0-0"]
+  expect groups("(a|)*", "b")? == ["0-0", "0-0"]
+  // Perl and Python give group 1 as 2-2 here (a last, empty pass); this matcher keeps the last non-empty pass.
+  expect groups("(a*)*", "aa")? == ["0-2", "0-2"]
+  expect all("(?:a*)*", "aab")? == ["aa", "", ""]
+  expect all("(?:a?)+?b", "aab")? == ["aab"]
+  expect whole("(a*)*b", "aaab")?
+  expect whole("(?:|a)*", "aaa")?
+}
+
+test pathological_patterns_are_linear {
+  let a30 = fmt::repeat_text("a", 30)
+  expect !regex::is_match(regex::compile("(a*)*b")?, a30)
+  expect !regex::is_match(regex::compile("(a|aa)*b")?, a30)
+  expect !regex::is_match(regex::compile("(a+)+$x")?, a30)
+  expect !regex::full_match(regex::compile("(a?){30}a{30}x")?, a30)
+  expect regex::full_match(regex::compile("(a?){30}a{30}")?, a30)
+  let big = fmt::repeat_text("a", 20000)
+  expect !regex::is_match(regex::compile("(?:a*)*b")?, big)
+  expect regex::count(regex::compile("(x+x+)+y")?, fmt::repeat_text("x", 5000)) == 0
+}
+
+test binary_bytes {
+  expect all("\\x00+", "a\0\0b")? == ["\0\0"]
+  let e = chr(195) + chr(169)
+  expect all("[\\x80-\\xff]+", "a" + e + "b")? == [e]
+  expect all(".", chr(255))? == [chr(255)]
+}
+
+test deep_nesting {
+  let ok_deep = fmt::repeat_text("(", 150) + "a" + fmt::repeat_text(")", 150)
+  expect regex::compile(ok_deep)?.groups == 150
+  let too_deep = fmt::repeat_text("(?:", 300) + "a" + fmt::repeat_text(")", 300)
+  expect error_of(too_deep) == "regex: groups nested more than 200 deep at position 600"
+}

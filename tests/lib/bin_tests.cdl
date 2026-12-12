@@ -1,0 +1,304 @@
+scope bin_tests
+
+test readers_unsigned {
+  let t = from_bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xff])
+  expect bin::u8(t, 0) == 1
+  expect bin::u8(t, 8) == 255
+  expect bin::u16le(t, 0) == 0x0201
+  expect bin::u16be(t, 0) == 0x0102
+  expect bin::u16le(t, 7) == 0xff08
+  expect bin::u32le(t, 0) == 0x04030201
+  expect bin::u32be(t, 0) == 0x01020304
+  expect bin::u32be(t, 5) == 0x060708ff
+  expect bin::u64le(t, 0) == 0x0807060504030201
+  expect bin::u64be(t, 0) == 0x0102030405060708
+  expect bin::u64be(t, 1) == 0x02030405060708ff
+}
+
+test readers_signed {
+  let t = from_bytes([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x80, 0x00, 0x00, 0x00, 0x7f])
+  expect bin::i8(t, 0) == -1
+  expect bin::i8(t, 8) == -128
+  expect bin::i8(t, 12) == 127
+  expect bin::i16le(t, 0) == -1
+  expect bin::i16be(t, 8) == -32768
+  expect bin::i16le(t, 8) == 0x80
+  expect bin::i32le(t, 0) == -1
+  expect bin::i32be(t, 8) == -2147483648
+  expect bin::i32le(t, 9) == 0x7f000000
+  expect bin::u32le(t, 0) == 0xffffffff
+  expect bin::u64le(t, 0) == -1
+  expect bin::i64le(t, 0) == -1
+  expect bin::i64be(t, 5) == 0xffffff800000007f
+}
+
+test readers_at_the_last_valid_offset {
+  let t = bin::pack_u32be(0xdeadbeef)
+  expect bin::u32be(t, 0) == 0xdeadbeef
+  expect bin::u16be(t, 2) == 0xbeef
+  expect bin::u8(t, 3) == 0xef
+}
+
+test packers {
+  expect bin::pack_u8(0x1ff) == chr(0xff)
+  expect bin::pack_u16le(0x1234) == from_bytes([0x34, 0x12])
+  expect bin::pack_u16be(0x1234) == from_bytes([0x12, 0x34])
+  expect bin::pack_u16le(-1) == from_bytes([0xff, 0xff])
+  expect bin::pack_u32le(0x12345678) == from_bytes([0x78, 0x56, 0x34, 0x12])
+  expect bin::pack_u32be(0x12345678) == from_bytes([0x12, 0x34, 0x56, 0x78])
+  expect bin::pack_u32be(-2) == from_bytes([0xff, 0xff, 0xff, 0xfe])
+  expect bin::pack_u64le(0x0102030405060708) == from_bytes([8, 7, 6, 5, 4, 3, 2, 1])
+  expect bin::pack_u64be(0x0102030405060708) == from_bytes([1, 2, 3, 4, 5, 6, 7, 8])
+  expect bin::pack_u64be(-1) == bin::fill(0xff, 8)
+  expect bin::pack_u64le(-9223372036854775808) == from_bytes([0, 0, 0, 0, 0, 0, 0, 0x80])
+}
+
+test pack_read_round_trips {
+  for n in [0, 1, 127, 128, 255, 256, 65535, 65536, 2147483647, -2147483648, 4294967295, 9223372036854775807, -9223372036854775808, -1, 0x0123456789abcdef] {
+    expect bin::u64le(bin::pack_u64le(n), 0) == n
+    expect bin::u64be(bin::pack_u64be(n), 0) == n
+    expect bin::u32le(bin::pack_u32le(n), 0) == n & 0xffffffff
+    expect bin::u32be(bin::pack_u32be(n), 0) == n & 0xffffffff
+    expect bin::u16le(bin::pack_u16le(n), 0) == n & 0xffff
+    expect bin::u16be(bin::pack_u16be(n), 0) == n & 0xffff
+    expect bin::u8(bin::pack_u8(n), 0) == n & 0xff
+  }
+  for n in [-32768, -1, 0, 1, 32767] {
+    expect bin::i16le(bin::pack_u16le(n), 0) == n
+    expect bin::i16be(bin::pack_u16be(n), 0) == n
+  }
+  for n in [-2147483648, -1, 0, 1, 2147483647] {
+    expect bin::i32le(bin::pack_u32le(n), 0) == n
+    expect bin::i32be(bin::pack_u32be(n), 0) == n
+  }
+}
+
+test floats_64 {
+  expect bin::pack_f64be(1.0) == from_bytes([0x3f, 0xf0, 0, 0, 0, 0, 0, 0])
+  expect bin::pack_f64le(-2.0) == from_bytes([0, 0, 0, 0, 0, 0, 0, 0xc0])
+  for x in [0.0, -0.0, 1.5, -3.25, 0.1, 1e300, -1e-300, 5e-324] {
+    expect float_bits(bin::f64le(bin::pack_f64le(x), 0)) == float_bits(x)
+    expect float_bits(bin::f64be(bin::pack_f64be(x), 0)) == float_bits(x)
+  }
+}
+
+test floats_32_known_bits {
+  expect bin::pack_f32le(1.0) == from_bytes([0, 0, 0x80, 0x3f])
+  expect bin::pack_f32be(-2.0) == from_bytes([0xc0, 0, 0, 0])
+  expect bin::f32_bits(0.1) == 0x3dcccccd
+  expect bin::f32_from_bits(0x3dcccccd) == 0.10000000149011612
+  expect bin::f32_from_bits(0x00000001) == 1.401298464324817e-45
+  expect bin::f32_from_bits(0x7f7fffff) == 3.4028234663852886e38
+  expect bin::f32_from_bits(0x00800000) == 1.1754943508222875e-38
+  expect float_bits(bin::f32_from_bits(0x80000000)) == float_bits(-0.0)
+  expect bin::f32_from_bits(0x7f800000) == 1.0 / 0.0
+  expect bin::f32_from_bits(0xff800000) == -1.0 / 0.0
+  let n = bin::f32_from_bits(0x7fc00000)
+  expect n != n
+  expect bin::f32le(from_bytes([0, 0, 0x80, 0x3f]), 0) == 1.0
+  expect bin::f32be(from_bytes([0x3f, 0x80, 0, 0]), 0) == 1.0
+}
+
+test floats_32_rounding {
+  let two_m24 = bits_float((1023 - 24) << 52)
+  // Ties go to the even significand.
+  expect bin::f32_bits(1.0 + two_m24) == 0x3f800000
+  expect bin::f32_bits(1.0 + 3.0 * two_m24) == 0x3f800002
+  expect bin::f32_bits(1.0 + two_m24 + two_m24 / 65536.0) == 0x3f800001
+  // Overflow to infinity, and the largest finite value.
+  expect bin::f32_bits(3.4028234663852886e38) == 0x7f7fffff
+  expect bin::f32_bits(3.4028235677973366e38) == 0x7f800000
+  expect bin::f32_bits(1e39) == 0x7f800000
+  expect bin::f32_bits(-1e39) == 0xff800000
+  // Subnormals: half the smallest is a tie that rounds to zero; 1.5 times rounds to 2.
+  let tiny = bin::f32_from_bits(1)
+  expect bin::f32_bits(tiny / 2.0) == 0
+  expect bin::f32_bits(tiny * 1.5) == 2
+  expect bin::f32_bits(tiny * 0.75) == 1
+  expect bin::f32_bits(1e-46) == 0
+  expect bin::f32_bits(-1e-46) == 0x80000000
+  expect bin::f32_bits(5e-324) == 0
+  // The largest subnormal plus half a step is a tie that carries into the smallest normal.
+  expect bin::f32_bits(bin::f32_from_bits(0x007fffff) + tiny / 2.0) == 0x00800000
+  let nan_bits = bin::f32_bits(0.0 / 0.0)
+  expect (nan_bits & 0x7f800000) == 0x7f800000
+  expect (nan_bits & 0x7fffff) != 0
+}
+
+test floats_32_round_trip_many_patterns {
+  // Every 32-bit pattern stepped by a prime, NaNs skipped: reading then writing gives the same bits.
+  var b = 0
+  while b < 0x100000000 {
+    if (b & 0x7f800000) != 0x7f800000 || (b & 0x7fffff) == 0 {
+      expect bin::f32_bits(bin::f32_from_bits(b)) == b
+    }
+    b += 999983
+  }
+  for b2 in [0, 1, 2, 0x7fffff, 0x800000, 0x7f7fffff, 0x7f800000, 0x80000001, 0xff7fffff] {
+    expect bin::f32_bits(bin::f32_from_bits(b2)) == b2
+  }
+}
+
+test hex_round_trip {
+  expect bin::hex("") == ""
+  expect bin::hex("foobar") == "666f6f626172"
+  expect bin::hex(from_bytes([0, 1, 0xab, 0xff])) == "0001abff"
+  expect bin::from_hex("0001ABff")? == from_bytes([0, 1, 0xab, 0xff])
+  expect bin::from_hex("")? == ""
+  var xs: list[int] = []
+  for i in 0..256 { push(xs, i) }
+  let all = from_bytes(xs)
+  expect bin::from_hex(bin::hex(all))? == all
+  expect bin::from_hex(upper(bin::hex(all)))? == all
+}
+
+test from_hex_errors {
+  expect bin::from_hex("abc") == err("bin::from_hex: odd length 3")
+  expect bin::from_hex("0g") == err("bin::from_hex: not a hex digit at byte 1")
+  expect bin::from_hex("x0") == err("bin::from_hex: not a hex digit at byte 0")
+  expect !is_ok(bin::from_hex("00 1"))
+  expect !is_ok(bin::from_hex("0x00"))
+}
+
+test base64_rfc4648_vectors {
+  expect bin::base64("") == ""
+  expect bin::base64("f") == "Zg=="
+  expect bin::base64("fo") == "Zm8="
+  expect bin::base64("foo") == "Zm9v"
+  expect bin::base64("foob") == "Zm9vYg=="
+  expect bin::base64("fooba") == "Zm9vYmE="
+  expect bin::base64("foobar") == "Zm9vYmFy"
+  expect bin::from_base64("")? == ""
+  expect bin::from_base64("Zg==")? == "f"
+  expect bin::from_base64("Zm8=")? == "fo"
+  expect bin::from_base64("Zm9v")? == "foo"
+  expect bin::from_base64("Zm9vYg==")? == "foob"
+  expect bin::from_base64("Zm9vYmE=")? == "fooba"
+  expect bin::from_base64("Zm9vYmFy")? == "foobar"
+}
+
+test base64_alphabets {
+  let t = from_bytes([0xfb, 0xff, 0xbf, 0xfe])
+  expect bin::base64(t) == "+/+//g=="
+  expect bin::base64url(t) == "-_-__g"
+  expect bin::from_base64("+/+//g==")? == t
+  expect bin::from_base64url("-_-__g")? == t
+  expect bin::from_base64url("-_-__g==")? == t
+  expect bin::base64url("foobar") == "Zm9vYmFy"
+  expect bin::base64url("f") == "Zg"
+  expect bin::from_base64url("Zg")? == "f"
+  expect bin::from_base64url("")? == ""
+}
+
+test base64_round_trip_every_length {
+  var xs: list[int] = []
+  for i in 0..300 { push(xs, (i * 89 + 7) & 0xff) }
+  let t = from_bytes(xs)
+  for n in 0..70 {
+    let part = substr(t, 0, n)
+    expect bin::from_base64(bin::base64(part))? == part
+    expect bin::from_base64url(bin::base64url(part))? == part
+    expect len(bin::base64(part)) == (n + 2) / 3 * 4
+  }
+  expect bin::from_base64(bin::base64(t))? == t
+}
+
+test base64_errors {
+  expect !is_ok(bin::from_base64("Zg="))
+  expect !is_ok(bin::from_base64("Zg"))
+  expect !is_ok(bin::from_base64("Z==="))
+  expect !is_ok(bin::from_base64("Zm9v\n"))
+  expect !is_ok(bin::from_base64("Zm 9"))
+  expect !is_ok(bin::from_base64("=Zm9"))
+  expect !is_ok(bin::from_base64("Zg=a"))
+  expect !is_ok(bin::from_base64("-_-_"))
+  expect !is_ok(bin::from_base64url("+/+/"))
+  expect !is_ok(bin::from_base64url("Z"))
+  expect !is_ok(bin::from_base64url("Zg="))
+  // Bits beyond the data in the last letter: "Zh==" would also read as "f".
+  expect bin::from_base64("Zh==") == err("bin::from_base64: the last letter has bits set past the end of the data")
+  expect bin::from_base64("Zm9vYmFy!") == err("bin::from_base64: length 9 is not a multiple of 4")
+  expect bin::from_base64("Zm9*") == err("bin::from_base64: not a base64 letter at byte 3")
+}
+
+test xor_concat_fill {
+  expect bin::xor("", "") == ""
+  expect bin::xor(from_bytes([0x0f, 0xf0, 0xff]), from_bytes([0xff, 0xff, 0x0f])) == from_bytes([0xf0, 0x0f, 0xf0])
+  expect bin::xor(bin::xor("secret", "keykey"), "keykey") == "secret"
+  expect bin::concat(["ab", "", bin::pack_u8(0), "c"]) == from_bytes(['a', 'b', 0, 'c'])
+  expect bin::concat([]) == ""
+  expect bin::fill(0x100 + 7, 3) == from_bytes([7, 7, 7])
+  expect bin::fill(1, 0) == ""
+}
+
+test equal_ct_and_reverse {
+  expect bin::equal_ct("", "")
+  expect bin::equal_ct("abc", "abc")
+  expect !bin::equal_ct("abc", "abd")
+  expect !bin::equal_ct("abc", "ab")
+  expect !bin::equal_ct(chr(0), chr(128))
+  expect bin::reverse_bytes(bin::pack_u32le(0x01020304)) == bin::pack_u32be(0x01020304)
+  expect bin::reverse_bytes("") == ""
+}
+
+test uvarint_known_encodings {
+  expect bin::uvarint(0) == chr(0)
+  expect bin::uvarint(1) == chr(1)
+  expect bin::uvarint(127) == chr(127)
+  expect bin::uvarint(128) == from_bytes([0x80, 0x01])
+  expect bin::uvarint(300) == from_bytes([0xac, 0x02])
+  expect bin::uvarint(16384) == from_bytes([0x80, 0x80, 0x01])
+  expect bin::uvarint(-1) == from_bytes([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01])
+  expect len(bin::uvarint(9223372036854775807)) == 9
+}
+
+test uvarint_round_trips_and_offsets {
+  for n in [0, 1, 127, 128, 255, 300, 16383, 16384, 2097151, 2097152, 4294967295, 9223372036854775807, -9223372036854775808, -1, -2] {
+    let t = "x" + bin::uvarint(n) + "y"
+    let (v, next) = bin::read_uvarint(t, 1)?
+    expect v == n
+    expect next == len(t) - 1
+  }
+}
+
+test uvarint_errors {
+  expect !is_ok(bin::read_uvarint("", 0))
+  expect !is_ok(bin::read_uvarint(from_bytes([0x80]), 0))
+  expect !is_ok(bin::read_uvarint(from_bytes([0x80, 0x80]), 0))
+  expect !is_ok(bin::read_uvarint("a", 2))
+  expect !is_ok(bin::read_uvarint("a", -1))
+  // Eleven bytes, and ten whose last carries more than bit 63.
+  expect !is_ok(bin::read_uvarint(from_bytes([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x81, 0x00]), 0))
+  expect !is_ok(bin::read_uvarint(from_bytes([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]), 0))
+  expect bin::read_uvarint(from_bytes([0x80]), 0) == err("bin::read_uvarint: the varint at offset 0 runs off the end")
+}
+
+test zigzag_and_svarint {
+  expect bin::zigzag(0) == 0
+  expect bin::zigzag(-1) == 1
+  expect bin::zigzag(1) == 2
+  expect bin::zigzag(-2) == 3
+  expect bin::zigzag(2147483647) == 4294967294
+  expect bin::zigzag(-2147483648) == 4294967295
+  expect bin::zigzag(9223372036854775807) == -2
+  expect bin::zigzag(-9223372036854775808) == -1
+  for n in [0, -1, 1, -64, 64, -65, 2147483647, -2147483648, 9223372036854775807, -9223372036854775808] {
+    expect bin::unzigzag(bin::zigzag(n)) == n
+    expect bin::read_svarint(bin::svarint(n), 0)? == (n, len(bin::svarint(n)))
+  }
+  expect bin::svarint(-1) == chr(1)
+  expect bin::svarint(-64) == chr(127)
+  expect bin::svarint(64) == from_bytes([0x80, 0x01])
+}
+
+test base64_errors_name_the_byte {
+  expect bin::from_base64("Zm9vYm*y") == err("bin::from_base64: not a base64 letter at byte 6")
+  expect bin::from_base64("Zm9vY*==") == err("bin::from_base64: not a base64 letter at byte 5")
+  expect bin::from_base64("Zm9vYm=y") == err("bin::from_base64: not a base64 letter at byte 6")
+  expect !is_ok(bin::from_base64("Zg=a"))
+  expect !is_ok(bin::from_base64("===="))
+  expect !is_ok(bin::from_base64("Zm9vZg==Zm9v"))
+  expect bin::from_base64url("Zm9vYmE") == ok("fooba")
+  expect !is_ok(bin::from_base64url("Zm9vYmF"))
+  expect bin::from_hex("00112g") == err("bin::from_hex: not a hex digit at byte 5")
+}

@@ -1305,4 +1305,30 @@ curl -s "$url/state" > "$W/state3.json"
 grep -q 'i.cents) + 1' "$W/state2.json" && grep -q '"name":"shop::adds".*"test":{"state":"fail"' "$W/state3.json" && grep -q '"name":"shop::wrong".*"test":{"state":"pass"' "$W/state3.json"
 reg $? "a page that is waiting is told when a definition is written, and then how its tests stand"
 kill $watcher 2> /dev/null; wait $watcher 2> /dev/null
+# Files a piece at a time, directories and processes: the same interpreted, compiled and built.
+rm -rf "$W/io.db"; "$T" --db "$W/io.db" put tests/io_files.cdl > /dev/null 2>&1
+mkdir -p "$W/io1" "$W/io2" "$W/io3"
+"$T" --db "$W/io.db" run --interp --no-warm -- "$W/io1" 2>&1 | sed "s|$W/io1|ROOT|g" > "$W/io1.out"
+"$T" --db "$W/io.db" run -- "$W/io2" 2>&1 | sed "s|$W/io2|ROOT|g" > "$W/io2.out"
+"$T" --db "$W/io.db" build -o "$W/iop" > /dev/null 2>&1 && "$W/iop" "$W/io3" 2>&1 | sed "s|$W/io3|ROOT|g" > "$W/io3.out"
+cmp -s "$W/io1.out" tests/io_files.out && cmp -s "$W/io2.out" tests/io_files.out && cmp -s "$W/io3.out" tests/io_files.out
+reg $? "files read and written a piece at a time, directories, renaming, processes"
+# Tasks, channels and sockets: a built program, and `caudle run`, which builds one.
+rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_tasks.cdl > /dev/null 2>&1
+"$T" --db "$W/task.db" build -o "$W/taskp" > /dev/null 2>&1
+"$W/taskp" > "$W/task1.out" 2>&1; "$W/taskp" > "$W/task2.out" 2>&1; "$T" --db "$W/task.db" run > "$W/task3.out" 2>&1
+cmp -s "$W/task1.out" tests/io_tasks.out && cmp -s "$W/task2.out" tests/io_tasks.out && cmp -s "$W/task3.out" tests/io_tasks.out
+reg $? "tasks, channels and TCP connections in a built program, and through caudle run"
+"$T" --db "$W/task.db" run --interp --no-warm 2>&1 | grep -q "tasks run only in a built program"
+reg $? "a task started where there are no threads is a fault that says what to do"
+r4 'fn main() {\n  let c: chan::Chan[text] = chan::new()\n  chan::send(c, "a")\n  chan::send(c, "b")\n  chan::close(c)\n  print(chan::recv(c), chan::drain(c), chan::recv(c), chan::send(c, "x"))\n  let d: chan::Chan[int] = chan::new()\n  print(chan::recv_within(d, 0.0))\n  print(chan::recv(d))\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' '|')" = 'some("a") ["b"] none false|none|fault: chan::recv would wait for ever: the channel is empty and nothing else is running to send on it (tasks run only in a built program)|' ]
+reg $? "channels without tasks: a queue, and a fault where a wait could never end"
+r4 'const k: int = 5\nfn main() {\n  print(k)\n}\n' > /dev/null
+cp "$W/r4.db/index" "$W/index.was"; rm "$W/r4.db/index"; "$T" --db "$W/r4.db" ls > /dev/null; cmp -s "$W/index.was" "$W/r4.db/index"
+reg $? "an index rebuilt from the files is the same where a constant is used"
+# Library modules written in Caudle: their own tests, against the installed library.
+rm -rf "$W/lib.db"; for f in tests/lib/*_tests.cdl; do "$T" --db "$W/lib.db" put "$f" > /dev/null 2>&1 || { echo "FAIL put $f"; fail=1; }; done
+"$T" --db "$W/lib.db" test --all 2>&1 | grep -q "^tests: .*: [0-9]* pass$"
+reg $? "the library modules' own tests"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

@@ -1,0 +1,27 @@
+scope std::proc
+
+// What a program that was run left: its exit code (128 + n if signal n ended it), what it printed, and what it wrote to stderr.
+struct Output { code: int, out: text, err: text }
+
+// Runs a program, found on PATH, with these arguments (the first is its name) and waits for it. No shell is involved: arguments are passed as they are.
+fn run(args: list[text]) -> result[Output] {
+  return run_with(args, "")
+}
+
+// The same, with `input` given to the program as its standard input.
+fn run_with(args: list[text], input: text) -> result[Output] {
+  let parts = run_process(args, input)?
+  return ok(Output { code: parse_int(parts[0]), out: parts[1], err: parts[2] })
+}
+
+// Runs a line of shell: `sh -c line`.
+fn shell(line: text) -> result[Output] {
+  return run_with(["sh", "-c", line], "")
+}
+
+// What a program printed, or an error (with what it wrote to stderr) if it could not be run or did not exit with 0.
+fn output(args: list[text]) -> result[text] {
+  let o = run(args)?
+  if o.code != 0 { return err(args[0] + " exited with " + str(o.code) + ": " + trim(o.err)) }
+  return ok(o.out)
+}

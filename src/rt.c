@@ -259,6 +259,7 @@ static tr_thread tr_main_thread;
 #include <pthread.h>
 #include <setjmp.h>
 static int tr_par_active;
+static int tr_tasks_ever; /* a task was started: threads may be running from then on */
 static _Thread_local tr_thread *tr_me;
 #define TR_T (__builtin_expect(!tr_par_active, 1) ? &tr_main_thread : tr_me)
 #else
@@ -292,11 +293,23 @@ static int tr_mem_ready, tr_check_asked;
 #define tr_check tr_check_asked
 #endif
 
+/* What finished tasks made and freed, and the tasks still running. */
+static size_t tr_tasks_made, tr_tasks_freed, tr_tasks_forevers;
+static tr_thread **tr_live;
+static size_t tr_nlive, tr_cap_live;
 static void tr_mem_report(void) {
   /* A program stopped by a fault frees nothing on its way out. */
   if (tr_dying_of_fault) return;
   fflush(stdout); /* (after what the program printed, when both go to one place) */
-  fprintf(stderr, "[rc] %zu blocks made, %zu never freed\n", tr_made, tr_made - tr_freed - tr_forevers);
+  /* (Tasks still running as the program ends: what they hold is not counted
+   * as lost, and the figures are as they stood.) */
+  for (size_t i = 0; i < tr_nlive; i++) {
+    tr_tasks_made += tr_live[i]->made;
+    tr_tasks_freed += tr_live[i]->freed;
+    tr_tasks_forevers += tr_live[i]->forevers;
+  }
+  size_t made = tr_made + tr_tasks_made;
+  fprintf(stderr, "[rc] %zu blocks made, %zu never freed\n", made, made - tr_freed - tr_tasks_freed - tr_forevers - tr_tasks_forevers);
 }
 
 /* CAUDLE_COPY_STATS=1: how much was copied because a value about to be
@@ -1160,6 +1173,16 @@ API int64_t tr_print_int(int64_t n) {
 API int64_t tr_print_text(int64_t tw) {
   TR_USE(tw);
   tr_text *t = (tr_text *)tw;
+#ifdef TR_THREADS
+  if (tr_tasks_ever && !TR_T->job) {
+    /* (Whole, with tasks printing too.) */
+    flockfile(stdout);
+    fwrite(t->d, 1, (size_t)t->len, stdout);
+    putc_unlocked('\n', stdout);
+    funlockfile(stdout);
+    return 0;
+  }
+#endif
   tr_out(t->d, (size_t)t->len);
   tr_out("\n", 1);
   return 0;
@@ -2251,7 +2274,9 @@ HOT int64_t tr_own(int64_t at) {
 #ifdef TR_THREADS
   /* (Once the threads it was shared with are done, the last reference to a
    * shared block has it to itself again.) */
-  if (rc == (TR_SHARED | 1) && !tr_par_active) {
+  if (rc == (TR_SHARED | 1)) {
+    /* (The one reference is the one being used here: no other thread has
+     * a way to it.) */
     TR_H(w)->rc = 1;
     return w;
   }
@@ -4020,7 +4045,7 @@ static void tr_share(int64_t first) {
   size_t n = 0, cap = 64;
 #define TR_TODO(x) do { \
     int64_t x_ = (x); \
-    if (x_ && !TR_SMALL(x_) && (int32_t)TR_H(x_)->rc >= 0) { \
+    if (x_ && !TR_SMALL(x_) && (int32_t)TR_RC(TR_H(x_)) >= 0) { \
       TR_H(x_)->rc |= TR_SHARED; \
       if (n == cap) { \
         int64_t *g = malloc(cap * 2 * sizeof *g); \
@@ -4223,7 +4248,7 @@ API int64_t tr_par_run(int64_t k, int64_t fn) {
   if (k < 0) tr_die("par_run: the number of jobs is negative");
   int64_t out = tr_ref_list(k);
 #ifdef TR_THREADS
-  if (k > 1 && !TR_T->in_task && tr_thread_count() > 1) {
+  if (k > 1 && !TR_T->in_task && TR_T == &tr_main_thread && tr_thread_count() > 1) {
     if (!tr_pool.started) tr_pool_start();
     /* What the workers will see: the job and the contexts' values. */
     tr_share(fn);
@@ -4248,7 +4273,7 @@ API int64_t tr_par_run(int64_t k, int64_t fn) {
     tr_pool.nctx = nctx;
     tr_pool.busy = tr_pool.threads;
     tr_pool.round++;
-    __atomic_store_n(&tr_par_active, 1, __ATOMIC_SEQ_CST);
+    if (!tr_tasks_ever) __atomic_store_n(&tr_par_active, 1, __ATOMIC_SEQ_CST);
     pthread_cond_broadcast(&tr_pool.work);
     for (int64_t c = 0; c < k; c++) {
       tr_job *j = &jobs[c];
@@ -4275,7 +4300,7 @@ API int64_t tr_par_run(int64_t k, int64_t fn) {
       pthread_mutex_lock(&tr_pool.lock);
     }
     while (tr_pool.busy) pthread_cond_wait(&tr_pool.news, &tr_pool.lock);
-    __atomic_store_n(&tr_par_active, 0, __ATOMIC_SEQ_CST);
+    if (!tr_tasks_ever) __atomic_store_n(&tr_par_active, 0, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&tr_pool.lock);
     /* The workers' counts become the program's. */
     for (int i = 0; i < tr_pool.threads; i++) {
@@ -4305,6 +4330,862 @@ API int64_t tr_par_threads(void) {
 #ifdef TR_THREADS
   return tr_thread_count();
 #else
+  return 1;
+#endif
+}
+
+/* ---- handles: files, sockets ----
+ *
+ * An open file or connection is a small number. What is read is kept in a
+ * buffer per handle, so that lines can be taken from it; writes go
+ * straight out. Each call gives a result: an error is a value, not a fault. */
+#ifdef __wasm__
+static int64_t tr_no_io(void) { tr_die("files, sockets, processes and tasks are not available in a page"); return 0; }
+API int64_t tr_is_dir(int64_t p) { (void)p; return tr_no_io(); }
+API int64_t tr_file_size(int64_t p) { (void)p; return tr_no_io(); }
+API int64_t tr_file_modified(int64_t p) { (void)p; return tr_no_io(); }
+API int64_t tr_make_dir(int64_t p) { (void)p; return tr_no_io(); }
+API int64_t tr_remove_dir(int64_t p) { (void)p; return tr_no_io(); }
+API int64_t tr_rename_file(int64_t a, int64_t b) { (void)a; (void)b; return tr_no_io(); }
+API int64_t tr_open_file(int64_t p, int64_t m) { (void)p; (void)m; return tr_no_io(); }
+API int64_t tr_h_read(int64_t h, int64_t n) { (void)h; (void)n; return tr_no_io(); }
+API int64_t tr_h_read_line(int64_t h) { (void)h; return tr_no_io(); }
+API int64_t tr_h_write(int64_t h, int64_t t) { (void)h; (void)t; return tr_no_io(); }
+API int64_t tr_h_close(int64_t h) { (void)h; return tr_no_io(); }
+API int64_t tr_h_timeout(int64_t h, int64_t s) { (void)h; (void)s; return tr_no_io(); }
+API int64_t tr_tcp_connect(int64_t h, int64_t p) { (void)h; (void)p; return tr_no_io(); }
+API int64_t tr_tcp_listen(int64_t h, int64_t p) { (void)h; (void)p; return tr_no_io(); }
+API int64_t tr_tcp_accept(int64_t h) { (void)h; return tr_no_io(); }
+API int64_t tr_tcp_port(int64_t h) { (void)h; return tr_no_io(); }
+API int64_t tr_tcp_peer(int64_t h) { (void)h; return tr_no_io(); }
+API int64_t tr_sleep(int64_t s) { (void)s; return tr_no_io(); }
+API int64_t tr_run_process(int64_t a, int64_t i) { (void)a; (void)i; return tr_no_io(); }
+#else
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#if defined(TR_THREADS)
+#define TR_LOCK(m) pthread_mutex_lock(m)
+#define TR_UNLOCK(m) pthread_mutex_unlock(m)
+static pthread_mutex_t tr_handle_lock = PTHREAD_MUTEX_INITIALIZER;
+#else
+#define TR_LOCK(m) ((void)0)
+#define TR_UNLOCK(m) ((void)0)
+#endif
+extern char **environ;
+
+typedef struct {
+  int fd;
+  int listening;
+  unsigned char *buf;
+  size_t at, len;
+} tr_handle;
+static tr_handle **tr_handles;
+static size_t tr_nhandles, tr_cap_handles;
+
+/* An error result made of a message and what the system said. */
+static int64_t tr_io_err(const char *what, int code) {
+  char buf[300];
+  int n = code ? snprintf(buf, sizeof buf, "%s: %s", what, strerror(code)) : snprintf(buf, sizeof buf, "%s", what);
+  int64_t *p = (int64_t *)tr_alloc(2, 2);
+  p[0] = 1;
+  p[1] = tr_text_new((int64_t)buf, n);
+  return (int64_t)p;
+}
+
+static int64_t tr_handle_new(int fd, int listening) {
+  static int quiet;
+  tr_handle *h = calloc(1, sizeof *h);
+  if (!h) tr_die("out of memory");
+  h->fd = fd;
+  h->listening = listening;
+  TR_LOCK(&tr_handle_lock);
+  /* (Writing to a connection the other end closed is an error to report,
+   * not a signal that ends the program.) */
+  if (!quiet) {
+    signal(SIGPIPE, SIG_IGN);
+    quiet = 1;
+  }
+  size_t at = 0;
+  while (at < tr_nhandles && tr_handles[at]) at++;
+  if (at == tr_cap_handles) {
+    tr_cap_handles = tr_cap_handles ? tr_cap_handles * 2 : 16;
+    tr_handles = realloc(tr_handles, tr_cap_handles * sizeof *tr_handles);
+    if (!tr_handles) tr_die("out of memory");
+  }
+  if (at == tr_nhandles) tr_nhandles++;
+  tr_handles[at] = h;
+  TR_UNLOCK(&tr_handle_lock);
+  return (int64_t)at + 1;
+}
+
+static tr_handle *tr_handle_of(int64_t n) {
+  TR_LOCK(&tr_handle_lock);
+  tr_handle *h = n >= 1 && (size_t)n <= tr_nhandles ? tr_handles[n - 1] : 0;
+  TR_UNLOCK(&tr_handle_lock);
+  return h;
+}
+
+API int64_t tr_is_dir(int64_t pw) {
+  char *path = tr_cstr(pw);
+  struct stat st;
+  int yes = stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+  tr_free_block(path);
+  return yes;
+}
+
+API int64_t tr_file_size(int64_t pw) {
+  char *path = tr_cstr(pw);
+  struct stat st;
+  int r = stat(path, &st);
+  tr_free_block(path);
+  return r != 0 ? tr_bad(errno == ENOENT ? "no such file:" : "cannot read", pw) : tr_ok((int64_t)st.st_size, 0);
+}
+
+/* When a file was last changed, in Unix seconds. */
+API int64_t tr_file_modified(int64_t pw) {
+  char *path = tr_cstr(pw);
+  struct stat st;
+  int r = stat(path, &st);
+  tr_free_block(path);
+  return r != 0 ? tr_bad(errno == ENOENT ? "no such file:" : "cannot read", pw) : tr_ok((int64_t)st.st_mtime, 0);
+}
+
+/* Makes a directory and any above it that are missing. */
+API int64_t tr_make_dir(int64_t pw) {
+  char *path = tr_cstr(pw);
+  size_t n = strlen(path);
+  int made = 0, bad = 0;
+  for (size_t i = 1; i <= n && !bad; i++)
+    if (path[i] == '/' || path[i] == 0) {
+      char was = path[i];
+      path[i] = 0;
+      if (mkdir(path, 0777) == 0) made++;
+      else if (errno != EEXIST) bad = errno;
+      path[i] = was;
+    }
+  struct stat st;
+  if (!bad && (stat(path, &st) != 0 || !S_ISDIR(st.st_mode))) bad = ENOTDIR;
+  tr_free_block(path);
+  return bad ? tr_bad("cannot make the directory", pw) : tr_ok(made, 0);
+}
+
+API int64_t tr_remove_dir(int64_t pw) {
+  char *path = tr_cstr(pw);
+  int r = rmdir(path);
+  int code = errno;
+  tr_free_block(path);
+  if (r == 0) return tr_ok(1, 0);
+  return tr_bad(code == ENOENT ? "no such directory:" : code == ENOTEMPTY || code == EEXIST ? "the directory is not empty:" : "cannot remove the directory", pw);
+}
+
+API int64_t tr_rename_file(int64_t aw, int64_t bw) {
+  char *a = tr_cstr(aw), *b = tr_cstr(bw);
+  int r = rename(a, b);
+  int code = errno;
+  tr_free_block(a);
+  tr_free_block(b);
+  return r == 0 ? tr_ok(1, 0) : tr_bad(code == ENOENT ? "no such file:" : "cannot rename", aw);
+}
+
+/* Opens a file: "r" to read, "w" to write it anew, "a" to add to its end. */
+API int64_t tr_open_file(int64_t pw, int64_t mw) {
+  tr_text *m = (tr_text *)mw;
+  int flags = m->len == 1 && m->d[0] == 'r' ? O_RDONLY : m->len == 1 && m->d[0] == 'w' ? O_WRONLY | O_CREAT | O_TRUNC : m->len == 1 && m->d[0] == 'a' ? O_WRONLY | O_CREAT | O_APPEND : -1;
+  if (flags == -1) tr_die("open: the mode is \"r\" (read), \"w\" (write anew) or \"a\" (add to the end)");
+  char *path = tr_cstr(pw);
+  int fd = open(path, flags | O_CLOEXEC, 0666);
+  int code = errno;
+  tr_free_block(path);
+  if (fd < 0) return tr_bad(code == ENOENT ? "no such file:" : flags == O_RDONLY ? "cannot read" : "cannot write", pw);
+  return tr_ok(tr_handle_new(fd, 0), 0);
+}
+
+#define TR_HBUF 65536
+static tr_handle *tr_handle_open(int64_t n, const char *what) {
+  tr_handle *h = tr_handle_of(n);
+  if (!h) {
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s: not an open file or connection (was it closed?)", what);
+    tr_die(buf);
+  }
+  return h;
+}
+
+/* More into the buffer: how much, 0 at the end, -1 with errno set. */
+static ssize_t tr_handle_fill(tr_handle *h) {
+  if (!h->buf && !(h->buf = malloc(TR_HBUF))) tr_die("out of memory");
+  if (h->at == h->len) h->at = h->len = 0;
+  if (h->len == TR_HBUF) return 0;
+  ssize_t got;
+  do got = read(h->fd, h->buf + h->len, TR_HBUF - h->len); while (got < 0 && errno == EINTR);
+  if (got > 0) h->len += (size_t)got;
+  return got;
+}
+
+static int64_t tr_read_err(int code) {
+  return tr_io_err(code == EAGAIN || code == EWOULDBLOCK ? "timed out" : "cannot read", code == EAGAIN || code == EWOULDBLOCK ? 0 : code);
+}
+
+/* Up to n bytes: what is there now, waiting only if nothing is. "" at the end. */
+API int64_t tr_h_read(int64_t hn, int64_t n) {
+  tr_handle *h = tr_handle_open(hn, "read");
+  if (n < 0) tr_die("read: the number of bytes is negative");
+  if (h->at == h->len && n > 0) {
+    ssize_t got = tr_handle_fill(h);
+    if (got < 0) return tr_read_err(errno);
+  }
+  size_t have = h->len - h->at, take = (size_t)n < have ? (size_t)n : have;
+  int64_t t = tr_text_new((int64_t)(h->buf ? (char *)h->buf + h->at : ""), (int64_t)take);
+  h->at += take;
+  return tr_ok(t, 1);
+}
+
+/* The next line with its line break; the last may have none. "" at the end. */
+API int64_t tr_h_read_line(int64_t hn) {
+  tr_handle *h = tr_handle_open(hn, "read_line");
+  char *long_line = 0;
+  size_t n = 0;
+  for (;;) {
+    unsigned char *nl = h->len > h->at ? memchr(h->buf + h->at, '\n', h->len - h->at) : 0;
+    size_t take = nl ? (size_t)(nl - (h->buf + h->at)) + 1 : h->len - h->at;
+    if (nl && !long_line) {
+      int64_t t = tr_text_new((int64_t)(h->buf + h->at), (int64_t)take);
+      h->at += take;
+      return tr_ok(t, 1);
+    }
+    /* (A line longer than the buffer, or cut by its end, is gathered.) */
+    if (take) {
+      long_line = realloc(long_line, n + take);
+      if (!long_line) tr_die("out of memory");
+      memcpy(long_line + n, h->buf + h->at, take);
+      n += take;
+      h->at += take;
+    }
+    if (nl) break;
+    ssize_t got = tr_handle_fill(h);
+    if (got < 0) {
+      int code = errno;
+      free(long_line);
+      return tr_read_err(code);
+    }
+    if (got == 0) break;
+  }
+  int64_t t = tr_text_new((int64_t)(long_line ? long_line : ""), (int64_t)n);
+  free(long_line);
+  return tr_ok(t, 1);
+}
+
+API int64_t tr_h_write(int64_t hn, int64_t tw) {
+  tr_handle *h = tr_handle_open(hn, "write");
+  tr_text *t = (tr_text *)tw;
+  size_t done = 0;
+  while (done < (size_t)t->len) {
+    ssize_t n = write(h->fd, t->d + done, (size_t)t->len - done);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) return tr_io_err(errno == EPIPE ? "the other end has closed" : errno == EAGAIN ? "timed out" : "cannot write", errno == EPIPE || errno == EAGAIN ? 0 : errno);
+    done += (size_t)n;
+  }
+  return tr_ok(t->len, 0);
+}
+
+API int64_t tr_h_close(int64_t hn) {
+  TR_LOCK(&tr_handle_lock);
+  tr_handle *h = hn >= 1 && (size_t)hn <= tr_nhandles ? tr_handles[hn - 1] : 0;
+  if (h) tr_handles[hn - 1] = 0;
+  TR_UNLOCK(&tr_handle_lock);
+  if (!h) return tr_io_err("close: not an open file or connection", 0);
+  int r = close(h->fd);
+  int code = errno;
+  free(h->buf);
+  free(h);
+  return r == 0 ? tr_ok(1, 0) : tr_io_err("cannot close", code);
+}
+
+/* How long a read or write on a connection may wait; 0 for ever. */
+API int64_t tr_h_timeout(int64_t hn, int64_t sw) {
+  tr_handle *h = tr_handle_open(hn, "timeout");
+  double secs = tr_f(sw);
+  if (!(secs >= 0)) secs = 0;
+  struct timeval tv;
+  tv.tv_sec = (time_t)secs;
+  tv.tv_usec = (suseconds_t)((secs - (double)tv.tv_sec) * 1e6);
+  setsockopt(h->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  setsockopt(h->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+  return 0;
+}
+
+static int64_t tr_tcp_open(int64_t hostw, int64_t port, int listening) {
+  if (port < 0 || port > 65535) return tr_io_err("the port must be 0 to 65535", 0);
+  tr_text *ht = (tr_text *)hostw;
+  char *host = ht->len ? tr_cstr(hostw) : 0;
+  char service[16];
+  snprintf(service, sizeof service, "%d", (int)port);
+  struct addrinfo hints, *found = 0;
+  memset(&hints, 0, sizeof hints);
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_family = AF_UNSPEC;
+  if (listening) hints.ai_flags = AI_PASSIVE;
+  int r = getaddrinfo(host, service, &hints, &found);
+  if (r != 0) {
+    char buf[300];
+    snprintf(buf, sizeof buf, "cannot find the host %s: %s", host ? host : "", gai_strerror(r));
+    if (host) tr_free_block(host);
+    return tr_io_err(buf, 0);
+  }
+  int fd = -1, code = 0;
+  for (struct addrinfo *a = found; a; a = a->ai_next) {
+    fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    if (fd < 0) {
+      code = errno;
+      continue;
+    }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    int one = 1;
+    if (listening) {
+      setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+      if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 128) == 0) break;
+    } else {
+      int c;
+      do c = connect(fd, a->ai_addr, a->ai_addrlen); while (c != 0 && errno == EINTR);
+      if (c == 0) {
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        break;
+      }
+    }
+    code = errno;
+    close(fd);
+    fd = -1;
+  }
+  freeaddrinfo(found);
+  if (host) tr_free_block(host);
+  if (fd < 0) return tr_io_err(listening ? "cannot listen" : "cannot connect", code);
+  return tr_ok(tr_handle_new(fd, listening), 0);
+}
+
+API int64_t tr_tcp_connect(int64_t hostw, int64_t port) { return tr_tcp_open(hostw, port, 0); }
+/* (An empty host listens on every address of this machine.) */
+API int64_t tr_tcp_listen(int64_t hostw, int64_t port) { return tr_tcp_open(hostw, port, 1); }
+
+API int64_t tr_tcp_accept(int64_t hn) {
+  tr_handle *h = tr_handle_open(hn, "accept");
+  if (!h->listening) tr_die("accept: not a listening socket");
+  int fd;
+  do fd = accept(h->fd, 0, 0); while (fd < 0 && (errno == EINTR || errno == ECONNABORTED));
+  if (fd < 0) return tr_io_err(errno == EAGAIN ? "timed out" : "cannot accept", errno == EAGAIN ? 0 : errno);
+  fcntl(fd, F_SETFD, FD_CLOEXEC);
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+  return tr_ok(tr_handle_new(fd, 0), 0);
+}
+
+static int64_t tr_addr_text(struct sockaddr_storage *a, int with_host) {
+  char host[80] = "", buf[100];
+  int port = 0;
+  if (a->ss_family == AF_INET) {
+    inet_ntop(AF_INET, &((struct sockaddr_in *)a)->sin_addr, host, sizeof host);
+    port = ntohs(((struct sockaddr_in *)a)->sin_port);
+  } else if (a->ss_family == AF_INET6) {
+    inet_ntop(AF_INET6, &((struct sockaddr_in6 *)a)->sin6_addr, host, sizeof host);
+    port = ntohs(((struct sockaddr_in6 *)a)->sin6_port);
+  }
+  if (!with_host) return port;
+  int n = snprintf(buf, sizeof buf, a->ss_family == AF_INET6 ? "[%s]:%d" : "%s:%d", host, port);
+  return tr_text_new((int64_t)buf, n);
+}
+
+/* The port a socket is on (what was chosen, after listening on port 0). */
+API int64_t tr_tcp_port(int64_t hn) {
+  tr_handle *h = tr_handle_open(hn, "port");
+  struct sockaddr_storage a;
+  socklen_t n = sizeof a;
+  memset(&a, 0, sizeof a);
+  if (getsockname(h->fd, (struct sockaddr *)&a, &n) != 0) return 0;
+  return tr_addr_text(&a, 0);
+}
+
+/* The other end of a connection, as "address:port". */
+API int64_t tr_tcp_peer(int64_t hn) {
+  tr_handle *h = tr_handle_open(hn, "peer");
+  struct sockaddr_storage a;
+  socklen_t n = sizeof a;
+  memset(&a, 0, sizeof a);
+  if (getpeername(h->fd, (struct sockaddr *)&a, &n) != 0) return tr_text_new((int64_t)"", 0);
+  return tr_addr_text(&a, 1);
+}
+
+API int64_t tr_sleep(int64_t sw) {
+  double secs = tr_f(sw);
+  if (!(secs > 0)) return 0;
+  struct timespec ts;
+  ts.tv_sec = (time_t)secs;
+  ts.tv_nsec = (long)((secs - (double)ts.tv_sec) * 1e9);
+  while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+  return 0;
+}
+
+/* Runs a program (found on PATH) with these arguments, gives it `input` and
+ * waits for it: [exit code, what it printed, what it wrote to stderr]. */
+API int64_t tr_run_process(int64_t argsw, int64_t inputw) {
+  tr_list *args = (tr_list *)argsw;
+  tr_text *input = (tr_text *)inputw;
+  if (args->len == 0) return tr_io_err("no program was named: the list of arguments is empty", 0);
+  char **argv = calloc((size_t)args->len + 1, sizeof *argv);
+  if (!argv) tr_die("out of memory");
+  for (int64_t i = 0; i < args->len; i++) argv[i] = tr_cstr(args->d[i]);
+  int in[2] = { -1, -1 }, out[2] = { -1, -1 }, err[2] = { -1, -1 };
+  int code = 0;
+  pid_t pid = -1;
+  if (pipe(in) != 0 || pipe(out) != 0 || pipe(err) != 0) code = errno;
+  if (!code) {
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, in[0], 0);
+    posix_spawn_file_actions_adddup2(&fa, out[1], 1);
+    posix_spawn_file_actions_adddup2(&fa, err[1], 2);
+    for (int i = 0; i < 2; i++) {
+      posix_spawn_file_actions_addclose(&fa, in[i]);
+      posix_spawn_file_actions_addclose(&fa, out[i]);
+      posix_spawn_file_actions_addclose(&fa, err[i]);
+    }
+    fflush(stdout);
+    code = posix_spawnp(&pid, argv[0], &fa, 0, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+  }
+  for (int64_t i = 0; i < args->len; i++) tr_free_block(argv[i]);
+  if (code) {
+    for (int i = 0; i < 2; i++) {
+      if (in[i] >= 0) close(in[i]);
+      if (out[i] >= 0) close(out[i]);
+      if (err[i] >= 0) close(err[i]);
+    }
+    char buf[300];
+    tr_text *a0 = (tr_text *)args->d[0];
+    snprintf(buf, sizeof buf, "cannot run %.*s", (int)(a0->len > 200 ? 200 : a0->len), a0->d);
+    free(argv);
+    return tr_io_err(buf, code);
+  }
+  free(argv);
+  close(in[0]);
+  close(out[1]);
+  close(err[1]);
+  fcntl(in[1], F_SETFL, O_NONBLOCK);
+  static int quiet;
+  if (!quiet) {
+    signal(SIGPIPE, SIG_IGN);
+    quiet = 1;
+  }
+  char *got[2] = { 0, 0 };
+  size_t len[2] = { 0, 0 }, cap[2] = { 0, 0 }, sent = 0;
+  int fds[2] = { out[0], err[0] }, inw = in[1];
+  if (input->len == 0) {
+    close(inw);
+    inw = -1;
+  }
+  while (fds[0] >= 0 || fds[1] >= 0 || inw >= 0) {
+    struct pollfd p[3];
+    int n = 0, which[3];
+    for (int i = 0; i < 2; i++)
+      if (fds[i] >= 0) {
+        p[n].fd = fds[i];
+        p[n].events = POLLIN;
+        which[n++] = i;
+      }
+    if (inw >= 0) {
+      p[n].fd = inw;
+      p[n].events = POLLOUT;
+      which[n++] = 2;
+    }
+    if (poll(p, (nfds_t)n, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    for (int i = 0; i < n; i++) {
+      if (!p[i].revents) continue;
+      int w = which[i];
+      if (w == 2) {
+        ssize_t k = write(inw, input->d + sent, (size_t)input->len - sent);
+        if (k > 0) sent += (size_t)k;
+        if ((k < 0 && errno != EAGAIN && errno != EINTR) || sent == (size_t)input->len) {
+          close(inw);
+          inw = -1;
+        }
+      } else {
+        if (len[w] + 65536 > cap[w]) {
+          cap[w] = cap[w] ? cap[w] * 2 : 65536 * 2;
+          got[w] = realloc(got[w], cap[w]);
+          if (!got[w]) tr_die("out of memory");
+        }
+        ssize_t k = read(fds[w], got[w] + len[w], 65536);
+        if (k > 0) len[w] += (size_t)k;
+        else if (k == 0 || (errno != EINTR && errno != EAGAIN)) {
+          close(fds[w]);
+          fds[w] = -1;
+        }
+      }
+    }
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  char num[24];
+  /* (Ended by a signal: 128 and its number, as a shell says it.) */
+  int n = snprintf(num, sizeof num, "%d", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
+  int64_t parts = tr_ref_list(3);
+  tr_push_own(parts, tr_text_new((int64_t)num, n));
+  tr_push_own(parts, tr_text_new((int64_t)(got[0] ? got[0] : ""), (int64_t)len[0]));
+  tr_push_own(parts, tr_text_new((int64_t)(got[1] ? got[1] : ""), (int64_t)len[1]));
+  free(got[0]);
+  free(got[1]);
+  return tr_ok(parts, 1);
+}
+#endif
+
+/* ---- tasks and channels ----
+ *
+ * A task is a function running on a thread of its own, until it returns.
+ * Tasks share nothing they can change: what a task is given (the values its
+ * function holds, the contexts as they were, whatever comes through a
+ * channel) is marked shared first, so each side that changes it gets its
+ * own copy. A channel is a queue between tasks; each thing sent is a list
+ * holding one value, which lets any type through in one word.
+ *
+ * Tasks need threads: a built program. Channels work anywhere, but where
+ * there are no tasks nothing can ever arrive, so waiting on an empty one is
+ * a fault there. */
+typedef struct {
+#ifdef TR_THREADS
+  pthread_mutex_t lock;
+  pthread_cond_t arrived, room;
+#endif
+  int64_t *q;
+  size_t head, len, cap, bound;
+  int closed;
+} tr_chan;
+static tr_chan **tr_chans;
+static size_t tr_nchans, tr_cap_chans;
+#ifdef TR_THREADS
+static pthread_mutex_t tr_task_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t tr_task_ended = PTHREAD_COND_INITIALIZER;
+#define TR_TLOCK() pthread_mutex_lock(&tr_task_lock)
+#define TR_TUNLOCK() pthread_mutex_unlock(&tr_task_lock)
+#else
+#define TR_TLOCK() ((void)0)
+#define TR_TUNLOCK() ((void)0)
+#endif
+
+static tr_chan *tr_chan_of(int64_t n, const char *what) {
+  TR_TLOCK();
+  tr_chan *c = n >= 1 && (size_t)n <= tr_nchans ? tr_chans[n - 1] : 0;
+  TR_TUNLOCK();
+  if (!c) {
+    char buf[64];
+    snprintf(buf, sizeof buf, "%s: not a channel", what);
+    tr_die(buf);
+  }
+  return c;
+}
+
+/* A channel holding at most `bound` things before a sender waits; 0 for no limit. */
+API int64_t tr_chan_new(int64_t bound) {
+  if (bound < 0) tr_die("chan: the limit is negative");
+  tr_chan *c = calloc(1, sizeof *c);
+  if (!c) tr_die("out of memory");
+  c->bound = (size_t)bound;
+#ifdef TR_THREADS
+  pthread_mutex_init(&c->lock, 0);
+  pthread_cond_init(&c->arrived, 0);
+  pthread_cond_init(&c->room, 0);
+#endif
+  TR_TLOCK();
+  if (tr_nchans == tr_cap_chans) {
+    tr_cap_chans = tr_cap_chans ? tr_cap_chans * 2 : 16;
+    tr_chans = realloc(tr_chans, tr_cap_chans * sizeof *tr_chans);
+    if (!tr_chans) tr_die("out of memory");
+  }
+  tr_chans[tr_nchans++] = c;
+  int64_t id = (int64_t)tr_nchans;
+  TR_TUNLOCK();
+  return id;
+}
+
+/* Sends what is in `items` (a list of one). False if the channel is closed. */
+API int64_t tr_chan_send(int64_t id, int64_t items) {
+  tr_chan *c = tr_chan_of(id, "send");
+#ifdef TR_THREADS
+  tr_share(items);
+  pthread_mutex_lock(&c->lock);
+  while (c->bound && c->len >= c->bound && !c->closed) pthread_cond_wait(&c->room, &c->lock);
+#else
+  if (c->bound && c->len >= c->bound && !c->closed) tr_die("chan::send would wait for ever: the channel is full and nothing else is running to take from it (tasks run only in a built program)");
+#endif
+  int sent = !c->closed;
+  if (sent) {
+    if (c->len == c->cap) {
+      size_t cap = c->cap ? c->cap * 2 : 16;
+      int64_t *q = malloc(cap * sizeof *q);
+      if (!q) tr_die("out of memory");
+      for (size_t i = 0; i < c->len; i++) q[i] = c->q[(c->head + i) % c->cap];
+      free(c->q);
+      c->q = q;
+      c->head = 0;
+      c->cap = cap;
+    }
+    c->q[(c->head + c->len++) % c->cap] = tr_retain(items);
+  }
+#ifdef TR_THREADS
+  pthread_cond_signal(&c->arrived);
+  pthread_mutex_unlock(&c->lock);
+#endif
+  return sent;
+}
+
+/* The next thing sent, as a list of one; `none` (an empty list) when the
+ * channel is closed and empty, or when `secs` (if not negative) have passed. */
+API int64_t tr_chan_recv(int64_t id, int64_t secsw, int64_t none) {
+  tr_chan *c = tr_chan_of(id, "recv");
+  double secs = tr_f(secsw);
+#ifdef TR_THREADS
+  pthread_mutex_lock(&c->lock);
+  if (secs >= 0) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += (time_t)secs;
+    until.tv_nsec += (long)((secs - (double)(time_t)secs) * 1e9);
+    if (until.tv_nsec >= 1000000000L) {
+      until.tv_sec++;
+      until.tv_nsec -= 1000000000L;
+    }
+    while (!c->len && !c->closed)
+      if (pthread_cond_timedwait(&c->arrived, &c->lock, &until) != 0) break;
+  } else if (tr_tasks_ever) {
+    while (!c->len && !c->closed) pthread_cond_wait(&c->arrived, &c->lock);
+  }
+  if (!c->len && !c->closed && secs < 0) {
+    pthread_mutex_unlock(&c->lock);
+    tr_die("chan::recv would wait for ever: the channel is empty and no task was ever started to send on it");
+  }
+#else
+  if (!c->len && !c->closed && secs < 0) tr_die("chan::recv would wait for ever: the channel is empty and nothing else is running to send on it (tasks run only in a built program)");
+#endif
+  int64_t got = 0;
+  if (c->len) {
+    got = c->q[c->head];
+    c->head = (c->head + 1) % c->cap;
+    c->len--;
+  }
+#ifdef TR_THREADS
+  pthread_cond_signal(&c->room);
+  pthread_mutex_unlock(&c->lock);
+#endif
+  return got ? got : tr_retain(none);
+}
+
+/* No more can be sent; what was sent can still be taken. */
+API int64_t tr_chan_close(int64_t id) {
+  tr_chan *c = tr_chan_of(id, "close");
+#ifdef TR_THREADS
+  pthread_mutex_lock(&c->lock);
+  c->closed = 1;
+  pthread_cond_broadcast(&c->arrived);
+  pthread_cond_broadcast(&c->room);
+  pthread_mutex_unlock(&c->lock);
+#else
+  c->closed = 1;
+#endif
+  return 0;
+}
+
+/* Whether a channel is closed and has nothing left to take. */
+API int64_t tr_chan_closed(int64_t id) {
+  tr_chan *c = tr_chan_of(id, "closed");
+#ifdef TR_THREADS
+  pthread_mutex_lock(&c->lock);
+  int yes = c->closed && !c->len;
+  pthread_mutex_unlock(&c->lock);
+  return yes;
+#else
+  return c->closed && !c->len;
+#endif
+}
+
+/* How many things are waiting in a channel. */
+API int64_t tr_chan_len(int64_t id) {
+  tr_chan *c = tr_chan_of(id, "len");
+#ifdef TR_THREADS
+  pthread_mutex_lock(&c->lock);
+  int64_t n = (int64_t)c->len;
+  pthread_mutex_unlock(&c->lock);
+  return n;
+#else
+  return (int64_t)c->len;
+#endif
+}
+
+#ifdef TR_THREADS
+typedef struct {
+  int64_t fn, result;
+  tr_ctx_now *ctx;
+  size_t nctx;
+  int done, kept; /* kept: something will ask for its result */
+  tr_thread state;
+} tr_task;
+static tr_task **tr_tasks;
+static size_t tr_ntasks, tr_cap_tasks;
+
+static void *tr_task_run(void *arg) {
+  tr_task *t = arg;
+  tr_me = &t->state;
+  stack_t ss;
+  ss.ss_sp = malloc(1 << 16);
+  ss.ss_size = 1 << 16;
+  ss.ss_flags = 0;
+  if (ss.ss_sp) sigaltstack(&ss, 0);
+  for (size_t i = 0; i < t->nctx; i++) {
+    tr_ctx_push(t->ctx[i].id, t->ctx[i].v, t->ctx[i].ref);
+    t->state.ctxs[t->ctx[i].id]->frozen = 1;
+  }
+  int64_t result = tr_apply0(t->fn);
+  for (size_t i = 0; i < t->nctx; i++) tr_ctx_pop();
+  tr_drop(t->fn);
+  /* (One nothing will ask about gave an empty list: it goes now.) */
+  if (!t->kept) tr_drop(result);
+  /* What this thread kept of freed blocks goes back to the system. */
+  for (int c = 0; c < TR_CLASSES; c++)
+    for (void *b = t->state.spare[c]; b;) {
+      void *next = *(void **)b;
+      free(b);
+      b = next;
+    }
+  free(t->state.dying);
+  for (size_t i = 0; i < t->state.nctxs; i++) free(t->state.ctxs[i]);
+  free(t->state.ctxs);
+  free(t->state.ctx_stack);
+  free(t->ctx);
+  pthread_mutex_lock(&tr_task_lock);
+  for (size_t i = 0; i < tr_nlive; i++)
+    if (tr_live[i] == &t->state) {
+      tr_live[i] = tr_live[--tr_nlive];
+      break;
+    }
+  tr_tasks_made += t->state.made;
+  tr_tasks_freed += t->state.freed;
+  tr_tasks_forevers += t->state.forevers;
+  t->result = result;
+  t->done = 1;
+  int kept = t->kept;
+  pthread_cond_broadcast(&tr_task_ended);
+  pthread_mutex_unlock(&tr_task_lock);
+  if (!kept) free(t);
+  ss.ss_flags = SS_DISABLE;
+  sigaltstack(&ss, 0);
+  free(ss.ss_sp);
+  return 0;
+}
+#endif
+
+/* Starts `fn` on a thread of its own. `keep` says its result will be asked
+ * for with task_join; otherwise it must give an empty list. */
+API int64_t tr_task_spawn(int64_t fn, int64_t keep) {
+#ifdef TR_THREADS
+  tr_task *t = calloc(1, sizeof *t);
+  if (!t) tr_die("out of memory");
+  tr_share(fn);
+  t->fn = tr_retain(fn);
+  t->kept = keep != 0;
+  /* It sees the contexts as they are now. */
+  t->ctx = malloc((tr_nctxs + 1) * sizeof *t->ctx);
+  if (!t->ctx) tr_die("out of memory");
+  for (size_t i = 0; i < tr_nctxs; i++)
+    if (tr_ctxs[i] && tr_ctxs[i]->set) {
+      if (tr_ctxs[i]->ref) {
+        tr_share(tr_ctxs[i]->v);
+        tr_retain(tr_ctxs[i]->v);
+      }
+      t->ctx[t->nctx].id = (int64_t)i;
+      t->ctx[t->nctx].v = tr_ctxs[i]->v;
+      t->ctx[t->nctx++].ref = tr_ctxs[i]->ref;
+    }
+  pthread_mutex_lock(&tr_task_lock);
+  if (!tr_tasks_ever) {
+    /* From here on every thread asks which it is. */
+    if (!tr_me) tr_me = &tr_main_thread;
+    tr_tasks_ever = 1;
+    __atomic_store_n(&tr_par_active, 1, __ATOMIC_SEQ_CST);
+  }
+  if (tr_nlive == tr_cap_live) {
+    tr_cap_live = tr_cap_live ? tr_cap_live * 2 : 16;
+    tr_live = realloc(tr_live, tr_cap_live * sizeof *tr_live);
+    if (!tr_live) tr_die("out of memory");
+  }
+  tr_live[tr_nlive++] = &t->state;
+  int64_t id = 0;
+  if (t->kept) {
+    if (tr_ntasks == tr_cap_tasks) {
+      tr_cap_tasks = tr_cap_tasks ? tr_cap_tasks * 2 : 16;
+      tr_tasks = realloc(tr_tasks, tr_cap_tasks * sizeof *tr_tasks);
+      if (!tr_tasks) tr_die("out of memory");
+    }
+    tr_tasks[tr_ntasks++] = t;
+    id = (int64_t)tr_ntasks;
+  }
+  pthread_mutex_unlock(&tr_task_lock);
+  fflush(stdout);
+  pthread_attr_t at;
+  pthread_attr_init(&at);
+  pthread_attr_setstacksize(&at, (size_t)64 << 20);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  pthread_t th;
+  int r = pthread_create(&th, &at, tr_task_run, t);
+  pthread_attr_destroy(&at);
+  if (r != 0) tr_die("could not start a task: the system would not give it a thread");
+  return id;
+#else
+  (void)fn;
+  (void)keep;
+  tr_die("tasks run only in a built program: `caudle build -o FILE`, then run FILE (`caudle run` does this itself when `main` can reach `task::spawn`; a test cannot start tasks)");
+  return 0;
+#endif
+}
+
+/* Waits for a task and gives its result; `none` only carries the type. */
+API int64_t tr_task_join(int64_t id, int64_t none) {
+  (void)none;
+#ifdef TR_THREADS
+  pthread_mutex_lock(&tr_task_lock);
+  tr_task *t = id >= 1 && (size_t)id <= tr_ntasks ? tr_tasks[id - 1] : 0;
+  if (!t) {
+    pthread_mutex_unlock(&tr_task_lock);
+    tr_die("task::join: not a task, or one already joined");
+  }
+  while (!t->done) pthread_cond_wait(&tr_task_ended, &tr_task_lock);
+  tr_tasks[id - 1] = 0;
+  pthread_mutex_unlock(&tr_task_lock);
+  int64_t result = t->result;
+  free(t);
+  return result;
+#else
+  (void)id;
+  tr_die("task::join: there are no tasks outside a built program");
+  return 0;
+#endif
+}
+
+/* Whether a task has finished (so that joining it would not wait). */
+API int64_t tr_task_done(int64_t id) {
+#ifdef TR_THREADS
+  pthread_mutex_lock(&tr_task_lock);
+  tr_task *t = id >= 1 && (size_t)id <= tr_ntasks ? tr_tasks[id - 1] : 0;
+  int done = !t || t->done;
+  pthread_mutex_unlock(&tr_task_lock);
+  return done;
+#else
+  (void)id;
   return 1;
 #endif
 }

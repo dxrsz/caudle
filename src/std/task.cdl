@@ -1,0 +1,38 @@
+scope std::task
+
+// A task: a function running on a thread of its own, whose result is a T. Tasks run in a built program (`caudle build`; `caudle run` builds one itself when `main` can reach `spawn` or `start`).
+// A task shares nothing it can change with any other: it has its own copy of whatever it was given the moment it changes it. Tasks talk through channels (`chan::`). A task sees contexts as they were when it started. A fault in any task ends the program.
+struct Task[T] { id: int, none: list[T] }
+
+// Starts f as a task: `let t = task::spawn(|| count_words(page))`.
+fn spawn[T](f: fn() -> T) -> Task[T] {
+  let none: list[T] = []
+  return Task { id: task_spawn(|| [f()], true), none: none }
+}
+
+// Waits for a task to finish and gives what its function returned. A task can be joined once.
+fn join[T](t: Task[T]) -> T {
+  return task_join(t.id, t.none)[0]
+}
+
+// Whether a task has finished, so that `join` would not wait.
+fn is_done[T](t: Task[T]) -> bool {
+  return task_done(t.id)
+}
+
+// Starts f as a task whose result nothing waits for: `task::start(|| serve(conn))`. The program ends when `main` returns, whatever is still running.
+fn start(f: fn()) {
+  task_spawn(|| _run(f), false)
+}
+
+fn _run(f: fn()) -> list[int] {
+  f()
+  return []
+}
+
+// Waits for every task and gives their results in order.
+fn join_all[T](ts: list[Task[T]]) -> list[T] {
+  var out: list[T] = []
+  for t in ts { push(out, join(t)) }
+  return out
+}

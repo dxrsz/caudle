@@ -1,0 +1,489 @@
+scope std::bin
+
+// Reading and building binary data. A text is a string of bytes, so binary data is a text.
+// Readers take a byte offset `at` and fault, naming the reader, the offset and the length, if the bytes are not all there.
+// Writers (`pack_...`) take the low bits of the int they are given, so a negative int packs as its two's complement.
+// 64-bit values are ints holding the bit pattern: `u64le` of eight 0xff bytes is -1.
+
+// Faults unless `n` bytes from `at` are inside `t`.
+fn _need(t: text, at: int, n: int, what: text) {
+  if at < 0 || at > len(t) - n {
+    fault("bin::" + what + ": " + str(n) + " byte(s) at offset " + str(at) + " are outside a text of " + str(len(t)) + " bytes")
+  }
+}
+
+// The unsigned byte at `at`.
+fn u8(t: text, at: int) -> int {
+  _need(t, at, 1, "u8")
+  return ord(t, at)
+}
+
+// The signed byte at `at` (-128 to 127).
+fn i8(t: text, at: int) -> int {
+  _need(t, at, 1, "i8")
+  let v = ord(t, at)
+  if v >= 128 { return v - 256 }
+  return v
+}
+
+// The unsigned 16-bit little-endian int at `at`.
+fn u16le(t: text, at: int) -> int {
+  _need(t, at, 2, "u16le")
+  return ord(t, at) | (ord(t, at + 1) << 8)
+}
+
+// The unsigned 16-bit big-endian int at `at`.
+fn u16be(t: text, at: int) -> int {
+  _need(t, at, 2, "u16be")
+  return (ord(t, at) << 8) | ord(t, at + 1)
+}
+
+// The signed 16-bit little-endian int at `at`.
+fn i16le(t: text, at: int) -> int {
+  _need(t, at, 2, "i16le")
+  let v = ord(t, at) | (ord(t, at + 1) << 8)
+  if v >= 0x8000 { return v - 0x10000 }
+  return v
+}
+
+// The signed 16-bit big-endian int at `at`.
+fn i16be(t: text, at: int) -> int {
+  _need(t, at, 2, "i16be")
+  let v = (ord(t, at) << 8) | ord(t, at + 1)
+  if v >= 0x8000 { return v - 0x10000 }
+  return v
+}
+
+// The 32 bits at `at`, little-endian, as an unsigned int; no range check.
+fn _u32le(t: text, at: int) -> int {
+  return ord(t, at) | (ord(t, at + 1) << 8) | (ord(t, at + 2) << 16) | (ord(t, at + 3) << 24)
+}
+
+// The 32 bits at `at`, big-endian, as an unsigned int; no range check.
+fn _u32be(t: text, at: int) -> int {
+  return (ord(t, at) << 24) | (ord(t, at + 1) << 16) | (ord(t, at + 2) << 8) | ord(t, at + 3)
+}
+
+// The unsigned 32-bit little-endian int at `at`.
+fn u32le(t: text, at: int) -> int {
+  _need(t, at, 4, "u32le")
+  return _u32le(t, at)
+}
+
+// The unsigned 32-bit big-endian int at `at`.
+fn u32be(t: text, at: int) -> int {
+  _need(t, at, 4, "u32be")
+  return _u32be(t, at)
+}
+
+// The signed 32-bit little-endian int at `at`.
+fn i32le(t: text, at: int) -> int {
+  _need(t, at, 4, "i32le")
+  let v = _u32le(t, at)
+  if v >= 0x80000000 { return v - 0x100000000 }
+  return v
+}
+
+// The signed 32-bit big-endian int at `at`.
+fn i32be(t: text, at: int) -> int {
+  _need(t, at, 4, "i32be")
+  let v = _u32be(t, at)
+  if v >= 0x80000000 { return v - 0x100000000 }
+  return v
+}
+
+// The 64 bits at `at`, little-endian, as an int (the bit pattern; above 2^63 it is negative).
+fn u64le(t: text, at: int) -> int {
+  _need(t, at, 8, "u64le")
+  return _u32le(t, at) | (_u32le(t, at + 4) << 32)
+}
+
+// The 64 bits at `at`, big-endian, as an int (the bit pattern; above 2^63 it is negative).
+fn u64be(t: text, at: int) -> int {
+  _need(t, at, 8, "u64be")
+  return (_u32be(t, at) << 32) | _u32be(t, at + 4)
+}
+
+// The signed 64-bit little-endian int at `at` (the same int as `u64le`).
+fn i64le(t: text, at: int) -> int {
+  return u64le(t, at)
+}
+
+// The signed 64-bit big-endian int at `at` (the same int as `u64be`).
+fn i64be(t: text, at: int) -> int {
+  return u64be(t, at)
+}
+
+// The float whose IEEE 754 single-precision bits are `b` (the low 32 bits); exact.
+fn f32_from_bits(b: int) -> float {
+  let sign = (b >> 31) & 1
+  let e = (b >> 23) & 0xff
+  let m = b & 0x7fffff
+  if e == 255 { return bits_float((sign << 63) | (0x7ff << 52) | (m << 29)) }
+  if e == 0 {
+    // Zero or subnormal: m times 2^-149, exactly (874 is the double exponent of 2^-149).
+    return bits_float((sign << 63) | float_bits(float(m) * bits_float(874 << 52)))
+  }
+  return bits_float((sign << 63) | ((e - 127 + 1023) << 52) | (m << 29))
+}
+
+// `v` shifted right `s` bits (1 to 63), rounded to nearest with ties to even; `v` is not negative.
+fn _round_shift(v: int, s: int) -> int {
+  if s >= 63 { return 0 }
+  let q = v >> s
+  let rest = v - (q << s)
+  let half = 1 << (s - 1)
+  if rest > half || (rest == half && (q & 1) == 1) { return q + 1 }
+  return q
+}
+
+// The IEEE 754 single-precision bits of `x`, rounded to nearest (ties to even); too large gives infinity.
+fn f32_bits(x: float) -> int {
+  let b = float_bits(x)
+  let sign = ushift_right(b, 63) << 31
+  let e = (b >> 52) & 0x7ff
+  let m = b & 0xfffffffffffff
+  if e == 0x7ff {
+    if m == 0 { return sign | 0x7f800000 }
+    return sign | 0x7fc00000 | ushift_right(m, 29)
+  }
+  if e == 0 { return sign }
+  let sig = m | (1 << 52)
+  let fe = e - 1023 + 127
+  if fe >= 255 { return sign | 0x7f800000 }
+  if fe >= 1 {
+    // The rounded 24-bit significand includes the leading 1, so adding it to (fe - 1) << 23 also carries a round-up into the exponent.
+    let r = ((fe - 1) << 23) + _round_shift(sig, 29)
+    if r >= 0x7f800000 { return sign | 0x7f800000 }
+    return sign | r
+  }
+  return sign | _round_shift(sig, 29 + 1 - fe)
+}
+
+// The single-precision float at `at`, little-endian.
+fn f32le(t: text, at: int) -> float {
+  _need(t, at, 4, "f32le")
+  return f32_from_bits(_u32le(t, at))
+}
+
+// The single-precision float at `at`, big-endian.
+fn f32be(t: text, at: int) -> float {
+  _need(t, at, 4, "f32be")
+  return f32_from_bits(_u32be(t, at))
+}
+
+// The double-precision float at `at`, little-endian.
+fn f64le(t: text, at: int) -> float {
+  _need(t, at, 8, "f64le")
+  return bits_float(_u32le(t, at) | (_u32le(t, at + 4) << 32))
+}
+
+// The double-precision float at `at`, big-endian.
+fn f64be(t: text, at: int) -> float {
+  _need(t, at, 8, "f64be")
+  return bits_float((_u32be(t, at) << 32) | _u32be(t, at + 4))
+}
+
+// One byte: the low 8 bits of `n`.
+fn pack_u8(n: int) -> text {
+  return chr(n & 0xff)
+}
+
+// Two bytes, little-endian: the low 16 bits of `n`.
+fn pack_u16le(n: int) -> text {
+  return from_bytes([n & 0xff, (n >> 8) & 0xff])
+}
+
+// Two bytes, big-endian: the low 16 bits of `n`.
+fn pack_u16be(n: int) -> text {
+  return from_bytes([(n >> 8) & 0xff, n & 0xff])
+}
+
+// Four bytes, little-endian: the low 32 bits of `n`.
+fn pack_u32le(n: int) -> text {
+  return from_bytes([n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >> 24) & 0xff])
+}
+
+// Four bytes, big-endian: the low 32 bits of `n`.
+fn pack_u32be(n: int) -> text {
+  return from_bytes([(n >> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff])
+}
+
+// Eight bytes, little-endian: all 64 bits of `n`.
+fn pack_u64le(n: int) -> text {
+  var out: list[int] = []
+  for i in 0..8 { push(out, (n >> (8 * i)) & 0xff) }
+  return from_bytes(out)
+}
+
+// Eight bytes, big-endian: all 64 bits of `n`.
+fn pack_u64be(n: int) -> text {
+  var out: list[int] = []
+  for i in 0..8 { push(out, (n >> (56 - 8 * i)) & 0xff) }
+  return from_bytes(out)
+}
+
+// Four bytes, little-endian: `x` as a single-precision float (rounded to nearest).
+fn pack_f32le(x: float) -> text {
+  return pack_u32le(f32_bits(x))
+}
+
+// Four bytes, big-endian: `x` as a single-precision float (rounded to nearest).
+fn pack_f32be(x: float) -> text {
+  return pack_u32be(f32_bits(x))
+}
+
+// Eight bytes, little-endian: the double-precision bits of `x`.
+fn pack_f64le(x: float) -> text {
+  return pack_u64le(float_bits(x))
+}
+
+// Eight bytes, big-endian: the double-precision bits of `x`.
+fn pack_f64be(x: float) -> text {
+  return pack_u64be(float_bits(x))
+}
+
+// The bytes of `t` as lower-case hexadecimal, two digits per byte: hex("\x01\xab") is "01ab".
+fn hex(t: text) -> text {
+  // Lists here are made at full length and filled by index: that is several times faster than `push`.
+  let digits = "0123456789abcdef"
+  let n = len(t)
+  var out = repeat(0, 2 * n)
+  for i in 0..n {
+    let b = ord(t, i)
+    out[2 * i] = ord(digits, b >> 4)
+    out[2 * i + 1] = ord(digits, b & 15)
+  }
+  return from_bytes(out)
+}
+
+// The value of one hexadecimal digit (either case), or -1.
+fn _hex_digit(c: int) -> int {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+  if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+  return -1
+}
+
+// The bytes written in hexadecimal (either case, no spaces or prefix); an error for an odd length or a non-hex character.
+fn from_hex(t: text) -> result[text] {
+  let n = len(t)
+  if n % 2 != 0 { return err("bin::from_hex: odd length " + str(n)) }
+  var out = repeat(0, n / 2)
+  for j in 0..n / 2 {
+    let hi = _hex_digit(ord(t, 2 * j))
+    let lo = _hex_digit(ord(t, 2 * j + 1))
+    if hi < 0 { return err("bin::from_hex: not a hex digit at byte " + str(2 * j)) }
+    if lo < 0 { return err("bin::from_hex: not a hex digit at byte " + str(2 * j + 1)) }
+    out[j] = (hi << 4) | lo
+  }
+  return ok(from_bytes(out))
+}
+
+// Base64 of `t` with the given 64-letter alphabet, with or without `=` padding.
+fn _b64_encode(t: text, alphabet: text, pad: bool) -> text {
+  let n = len(t)
+  let whole = n / 3
+  let rest = n - 3 * whole
+  var size = 4 * whole
+  if rest > 0 { size += if pad { 4 } else { rest + 1 } }
+  var out = repeat('=', size)
+  for g in 0..whole {
+    let i = 3 * g
+    let v = (ord(t, i) << 16) | (ord(t, i + 1) << 8) | ord(t, i + 2)
+    let o = 4 * g
+    out[o] = ord(alphabet, v >> 18)
+    out[o + 1] = ord(alphabet, (v >> 12) & 63)
+    out[o + 2] = ord(alphabet, (v >> 6) & 63)
+    out[o + 3] = ord(alphabet, v & 63)
+  }
+  if rest > 0 {
+    let i = 3 * whole
+    var v = ord(t, i) << 16
+    if rest == 2 { v = v | (ord(t, i + 1) << 8) }
+    let o = 4 * whole
+    out[o] = ord(alphabet, v >> 18)
+    out[o + 1] = ord(alphabet, (v >> 12) & 63)
+    if rest == 2 { out[o + 2] = ord(alphabet, (v >> 6) & 63) }
+  }
+  return from_bytes(out)
+}
+
+// The value of a base64 letter, or -1; `url` picks the URL-safe alphabet ("-_" for "+/").
+fn _b64_value(c: int, url: bool) -> int {
+  if c >= 'A' && c <= 'Z' { return c - 'A' }
+  if c >= 'a' && c <= 'z' { return c - 'a' + 26 }
+  if c >= '0' && c <= '9' { return c - '0' + 52 }
+  if url {
+    if c == '-' { return 62 }
+    if c == '_' { return 63 }
+  } else {
+    if c == '+' { return 62 }
+    if c == '/' { return 63 }
+  }
+  return -1
+}
+
+// Decodes the base64 letters (no padding) in the first `n` bytes of `t`; `what` names the caller in errors.
+fn _b64_decode(t: text, n: int, url: bool, what: text) -> result[text] {
+  if n % 4 == 1 { return err(what + ": " + str(n) + " letters cannot be base64 (a final group of one letter)") }
+  var out = repeat(0, n * 3 / 4)
+  let whole = n / 4
+  for g in 0..whole {
+    let i = 4 * g
+    let a = _b64_value(ord(t, i), url)
+    let b = _b64_value(ord(t, i + 1), url)
+    let c = _b64_value(ord(t, i + 2), url)
+    let d = _b64_value(ord(t, i + 3), url)
+    if (a | b | c | d) < 0 { return err(what + ": not a base64 letter at byte " + str(i + _first_negative(a, b, c, d))) }
+    let v = (a << 18) | (b << 12) | (c << 6) | d
+    let o = 3 * g
+    out[o] = v >> 16
+    out[o + 1] = (v >> 8) & 0xff
+    out[o + 2] = v & 0xff
+  }
+  let rest = n - 4 * whole
+  if rest > 0 {
+    let i = 4 * whole
+    let a = _b64_value(ord(t, i), url)
+    let b = _b64_value(ord(t, i + 1), url)
+    let c = if rest == 3 { _b64_value(ord(t, i + 2), url) } else { 0 }
+    if (a | b | c) < 0 { return err(what + ": not a base64 letter at byte " + str(i + _first_negative(a, b, c, 0))) }
+    let v = (a << 18) | (b << 12) | (c << 6)
+    let o = 3 * whole
+    out[o] = v >> 16
+    if rest == 3 { out[o + 1] = (v >> 8) & 0xff }
+    let stray = if rest == 3 { v & 0xff } else { v & 0xffff }
+    if stray != 0 { return err(what + ": the last letter has bits set past the end of the data") }
+  }
+  return ok(from_bytes(out))
+}
+
+// Which of four values (0 to 3) is the first negative one.
+fn _first_negative(a: int, b: int, c: int, d: int) -> int {
+  if a < 0 { return 0 }
+  if b < 0 { return 1 }
+  if c < 0 { return 2 }
+  return 3
+}
+
+// Standard base64 (RFC 4648, alphabet "A-Za-z0-9+/") with `=` padding.
+fn base64(t: text) -> text {
+  return _b64_encode(t, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", true)
+}
+
+// URL-safe base64 (RFC 4648 section 5, "-_" for "+/") without padding.
+fn base64url(t: text) -> text {
+  return _b64_encode(t, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", false)
+}
+
+// The bytes of standard padded base64; strict: an error for a length not a multiple of 4, misplaced `=`, other characters (whitespace included) or stray bits in the last letter.
+fn from_base64(t: text) -> result[text] {
+  let n = len(t)
+  if n % 4 != 0 { return err("bin::from_base64: length " + str(n) + " is not a multiple of 4") }
+  var data = n
+  if n > 0 && ord(t, n - 1) == '=' {
+    data -= 1
+    if ord(t, n - 2) == '=' { data -= 1 }
+  }
+  return _b64_decode(t, data, false, "bin::from_base64")
+}
+
+// The bytes of URL-safe base64; `=` padding at the end is allowed but not needed. Otherwise strict, as `from_base64`.
+fn from_base64url(t: text) -> result[text] {
+  let n = len(t)
+  var data = n
+  if n > 0 && ord(t, n - 1) == '=' { data -= 1 }
+  if data > 0 && ord(t, data - 1) == '=' { data -= 1 }
+  if data < n && n % 4 != 0 { return err("bin::from_base64url: padded length " + str(n) + " is not a multiple of 4") }
+  return _b64_decode(t, data, true, "bin::from_base64url")
+}
+
+// The bytes of `a` xor those of `b`; faults unless they are the same length.
+fn xor(a: text, b: text) -> text {
+  let n = len(a)
+  if len(b) != n { fault("bin::xor: lengths differ (" + str(n) + " and " + str(len(b)) + ")") }
+  var out = repeat(0, n)
+  for i in 0..n { out[i] = ord(a, i) ^ ord(b, i) }
+  return from_bytes(out)
+}
+
+// The texts joined end to end.
+fn concat(parts: list[text]) -> text {
+  return join(parts, "")
+}
+
+// `n` copies of the byte `b` (its low 8 bits).
+fn fill(b: int, n: int) -> text {
+  return from_bytes(repeat(b & 0xff, n))
+}
+
+// Whether two texts are equal, taking the same time for any texts of one length wherever they differ (for comparing MACs).
+fn equal_ct(a: text, b: text) -> bool {
+  if len(a) != len(b) { return false }
+  var d = 0
+  for i in 0..len(a) { d = d | (ord(a, i) ^ ord(b, i)) }
+  return d == 0
+}
+
+// The bytes of `t` in reverse order (to turn a little-endian field into a big-endian one).
+fn reverse_bytes(t: text) -> text {
+  var xs = bytes(t)
+  reverse(xs)
+  return from_bytes(xs)
+}
+
+// The unsigned LEB128 varint of `n` (as in protobuf, wasm, DWARF): 7 bits a byte, low first; `n` is read as unsigned 64 bits.
+fn uvarint(n: int) -> text {
+  var out: list[int] = []
+  var v = n
+  while true {
+    let low = v & 0x7f
+    v = ushift_right(v, 7)
+    if v == 0 {
+      push(out, low)
+      break
+    }
+    push(out, low | 0x80)
+  }
+  return from_bytes(out)
+}
+
+// The unsigned varint at `at` and the offset after it; an error if it runs off the end or is longer than 10 bytes or 64 bits.
+fn read_uvarint(t: text, at: int) -> result[(int, int)] {
+  if at < 0 || at > len(t) { return err("bin::read_uvarint: offset " + str(at) + " is outside a text of " + str(len(t)) + " bytes") }
+  var v = 0
+  var shift = 0
+  var i = at
+  while true {
+    if i >= len(t) { return err("bin::read_uvarint: the varint at offset " + str(at) + " runs off the end") }
+    let b = ord(t, i)
+    i += 1
+    if shift == 63 && b > 1 { return err("bin::read_uvarint: the varint at offset " + str(at) + " does not fit in 64 bits") }
+    v = v | ((b & 0x7f) << shift)
+    if b < 0x80 { return ok((v, i)) }
+    shift += 7
+  }
+  return err("unreachable")
+}
+
+// The zigzag form of a signed int (0, -1, 1, -2 ... become 0, 1, 2, 3 ...), for `uvarint` of small negative numbers.
+fn zigzag(n: int) -> int {
+  return (n << 1) ^ (n >> 63)
+}
+
+// The signed int whose zigzag form is `z`.
+fn unzigzag(z: int) -> int {
+  return ushift_right(z, 1) ^ (0 - (z & 1))
+}
+
+// The signed (zigzag) varint of `n`, as protobuf's sint64.
+fn svarint(n: int) -> text {
+  return uvarint(zigzag(n))
+}
+
+// The signed (zigzag) varint at `at` and the offset after it.
+fn read_svarint(t: text, at: int) -> result[(int, int)] {
+  let (v, next) = read_uvarint(t, at)?
+  return ok((unzigzag(v), next))
+}

@@ -1,0 +1,603 @@
+scope std::tz
+
+// Time zones from the IANA time-zone database (TZif files, RFC 8536), built on date::DateTime.
+// Offsets are seconds east of UTC (Berlin in winter is 3600, New York in winter is -18000).
+// Leap seconds are not supported: leap-second records in a file are read past and ignored.
+// A local type: an offset from UTC, whether it is daylight saving time, and its abbreviation such as "CEST".
+struct LocalType { offset: int, dst: bool, abbr: text }
+
+// (internal) A day of a POSIX TZ rule. kind 'J': day a (1-365) of the year, 29 February never counted;
+// kind 'n': day a (0-365) counting from 0, 29 February counted; kind 'M': weekday c (0 Sunday) of week b (1-4, 5 = last) of month a.
+// time is the time of day, in seconds, at which the change happens, in the local time then in force (may be negative or past 24h).
+struct PosixDay { kind: int, a: int, b: int, c: int, time: int }
+
+// A POSIX TZ rule such as "CET-1CEST,M3.5.0,M10.5.0/3", as found at the end of a TZif file; offsets are seconds east of UTC.
+struct Rule { std_abbr: text, std_off: int, has_dst: bool, dst_abbr: text, dst_off: int, start: PosixDay, end: PosixDay }
+
+// A time zone: transition instants (ascending Unix seconds), the local type index from each one on, the local types,
+// the type before the first transition, and the POSIX rule (if any) for instants after the last transition.
+struct Zone { name: text, times: list[int], index: list[int], types: list[LocalType], first: int, rule: option[Rule] }
+
+
+// The zone UTC: offset 0, abbreviation "UTC", never daylight saving time.
+fn utc() -> Zone {
+  return fixed(0, "UTC")
+}
+
+// A zone that is always offset_seconds east of UTC with the given abbreviation: fixed(19800, "IST").
+fn fixed(offset_seconds: int, abbreviation: text) -> Zone {
+  return Zone { name: abbreviation, times: [], index: [], types: [LocalType { offset: offset_seconds, dst: false, abbr: abbreviation }], first: 0, rule: none }
+}
+
+// The zone with an IANA name such as "Europe/Berlin", read from $TZDIR if set, else /usr/share/zoneinfo, /usr/lib/zoneinfo or /usr/share/lib/zoneinfo.
+fn load(name: text) -> result[Zone] {
+  _check_name(name)?
+  var dirs: list[text] = []
+  let tzdir = env("TZDIR")
+  if tzdir != "" { push(dirs, tzdir) }
+  extend(dirs, ["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo"])
+  for d in dirs {
+    let path = if ends_with(d, "/") { d + name } else { d + "/" + name }
+    match read_file(path) {
+      ok(bytes) {
+        match parse(bytes) {
+          ok(z0) {
+            var z = z0
+            z.name = name
+            return ok(z)
+          }
+          err(e) { return err("tz: " + path + ": " + e) }
+        }
+      }
+      err(_) { }
+    }
+  }
+  return err("tz: no time zone named \"" + name + "\" in " + join(dirs, ", "))
+}
+
+// The zone in a TZif file's bytes (versions 1 to 4); an error saying what is wrong if they are not a valid TZif file.
+fn parse(bytes: text) -> result[Zone] {
+  let h1 = _header(bytes, 0)?
+  let v1 = _block(bytes, h1, 44, false)?
+  if h1.version == 0 {
+    return ok(Zone { name: "", times: v1.times, index: v1.index, types: v1.types, first: 0, rule: none })
+  }
+  let h2 = _header(bytes, v1.next)?
+  let v2 = _block(bytes, h2, v1.next + 44, true)?
+  // The footer: a line feed, a POSIX TZ string (possibly empty), a line feed.
+  let p = v2.next
+  if p >= len(bytes) || ord(bytes, p) != '\n' { return err("the footer line is missing (the file is truncated)") }
+  let close = find(bytes, "\n", p + 1)
+  if close < 0 { return err("the footer line is not ended (the file is truncated)") }
+  let footer = substr(bytes, p + 1, close)
+  var rule: option[Rule] = none
+  if footer != "" {
+    match posix_rule(footer) {
+      ok(r) { rule = some(r) }
+      err(e) { return err("bad footer \"" + footer + "\": " + e) }
+    }
+  }
+  return ok(Zone { name: "", times: v2.times, index: v2.index, types: v2.types, first: 0, rule: rule })
+}
+
+// A zone that follows a POSIX TZ string such as "EST5EDT,M3.2.0,M11.1.0" at all times; DST without rules uses the US rules.
+fn posix(tz_string: text) -> result[Zone] {
+  let r = posix_rule(tz_string)?
+  return ok(Zone { name: tz_string, times: [], index: [], types: [_std_type(r)], first: 0, rule: some(r) })
+}
+
+// The machine's zone: the file or IANA name in $TZ (a leading ':' is dropped; a POSIX TZ string also works), else /etc/localtime.
+fn local() -> result[Zone] {
+  var tz = env("TZ")
+  if starts_with(tz, ":") { tz = substr(tz, 1, len(tz)) }
+  if tz == "" { return _load_path("/etc/localtime", "localtime") }
+  if starts_with(tz, "/") { return _load_path(tz, tz) }
+  match load(tz) {
+    ok(z) { return ok(z) }
+    err(e) {
+      match posix(tz) {
+        ok(z) { return ok(z) }
+        err(_) { return err(e) }
+      }
+    }
+  }
+}
+
+// The name the zone was loaded by ("Europe/Berlin"), or its POSIX string or abbreviation; "" for one from parse.
+fn name(z: Zone) -> text {
+  return z.name
+}
+
+// The local type in force at the instant unix_seconds (O(log n) in the number of transitions).
+fn type_at(z: Zone, unix_seconds: int) -> LocalType {
+  let n = len(z.times)
+  if n == 0 || unix_seconds >= z.times[n - 1] {
+    match z.rule {
+      some(r) {
+        if n == 0 || unix_seconds > z.times[n - 1] { return _rule_type(r, unix_seconds) }
+      }
+      none { }
+    }
+    if n == 0 { return z.types[z.first] }
+    return z.types[z.index[n - 1]]
+  }
+  if unix_seconds < z.times[0] { return z.types[z.first] }
+  // the last transition at or before unix_seconds: times[lo] <= t < times[hi]
+  var lo = 0
+  var hi = n - 1
+  while hi - lo > 1 {
+    let mid = (lo + hi) / 2
+    if z.times[mid] <= unix_seconds { lo = mid } else { hi = mid }
+  }
+  return z.types[z.index[lo]]
+}
+
+// The offset from UTC in seconds east (Berlin in summer: 7200) in force at the instant unix_seconds.
+fn offset_at(z: Zone, unix_seconds: int) -> int {
+  return type_at(z, unix_seconds).offset
+}
+
+// The abbreviation ("CEST", "EST", "+0530") in force at the instant unix_seconds.
+fn abbreviation_at(z: Zone, unix_seconds: int) -> text {
+  return type_at(z, unix_seconds).abbr
+}
+
+// Whether daylight saving time is in force at the instant unix_seconds.
+fn is_dst_at(z: Zone, unix_seconds: int) -> bool {
+  return type_at(z, unix_seconds).dst
+}
+
+// The wall-clock time in zone z at the UTC instant dt, as a DateTime whose fields (date::hour etc.) read as local time.
+fn to_local(z: Zone, dt: date::DateTime) -> date::DateTime {
+  return date::DateTime { seconds: dt.seconds + offset_at(z, dt.seconds) }
+}
+
+// The UTC instant at which zone z's clocks show wall. A time shown twice (clocks set back) gives the earlier instant;
+// a time never shown (clocks set forward over it) is an error. See from_local_with and from_local_shift for other choices.
+fn from_local(z: Zone, wall: date::DateTime) -> result[date::DateTime] {
+  return from_local_with(z, wall, false)
+}
+
+// As from_local, but a time shown twice gives the later instant when later is true (the earlier when false); a skipped time is an error.
+fn from_local_with(z: Zone, wall: date::DateTime, later: bool) -> result[date::DateTime] {
+  let sols = _solutions(z, wall.seconds)
+  if len(sols) == 0 {
+    return err("tz: " + date::iso_datetime(wall) + " does not exist in " + _label(z) + ": the clocks were set forward over it")
+  }
+  if later { return ok(date::DateTime { seconds: last(sols) }) }
+  return ok(date::DateTime { seconds: sols[0] })
+}
+
+// The UTC instant for wall that never fails: a time shown twice gives the earlier instant; a skipped time is moved
+// forward by the length of the gap (02:30 in a one-hour spring-forward gap gives the instant shown as 03:30).
+fn from_local_shift(z: Zone, wall: date::DateTime) -> date::DateTime {
+  let w = wall.seconds
+  let sols = _solutions(z, w)
+  if len(sols) > 0 { return date::DateTime { seconds: sols[0] } }
+  // In a gap the offset rose from o1 to o2; w - o2 is before the change, so its offset is o1, and w - o1 is after it.
+  let before = offset_at(z, w - max(_candidates(z, w)))
+  return date::DateTime { seconds: w - before }
+}
+
+// Whether wall is a wall-clock time zone z's clocks never show (skipped when they were set forward).
+fn is_skipped(z: Zone, wall: date::DateTime) -> bool {
+  return len(_solutions(z, wall.seconds)) == 0
+}
+
+// Whether wall is a wall-clock time zone z's clocks show twice (when they were set back).
+fn is_ambiguous(z: Zone, wall: date::DateTime) -> bool {
+  return len(_solutions(z, wall.seconds)) > 1
+}
+
+// The UTC instant dt written in zone z's local time by date::format's pattern language, plus %z (offset "+0100", "-0430";
+// "+005328" when it has seconds), %:z ("+01:00"), %Z (abbreviation "CET") and %% ("%"). The % codes are replaced even inside [ ].
+fn format(z: Zone, dt: date::DateTime, pattern: text) -> text {
+  let lt = type_at(z, dt.seconds)
+  let wall = date::DateTime { seconds: dt.seconds + lt.offset }
+  var out: list[text] = []
+  var start = 0
+  var i = 0
+  let n = len(pattern)
+  while i < n {
+    if ord(pattern, i) == '%' && i + 1 < n {
+      var code = ""
+      var width = 2
+      let c = ord(pattern, i + 1)
+      if c == 'z' || c == 'Z' || c == '%' { code = substr(pattern, i + 1, i + 2) }
+      if c == ':' && i + 2 < n && ord(pattern, i + 2) == 'z' {
+        code = ":z"
+        width = 3
+      }
+      if code != "" {
+        if i > start { push(out, date::format_datetime(wall, substr(pattern, start, i))) }
+        if code == "z" { push(out, _offset_text(lt.offset, "")) }
+        if code == ":z" { push(out, _offset_text(lt.offset, ":")) }
+        if code == "Z" { push(out, lt.abbr) }
+        if code == "%" { push(out, "%") }
+        i += width
+        start = i
+        continue
+      }
+    }
+    i += 1
+  }
+  if n > start { push(out, date::format_datetime(wall, substr(pattern, start, n))) }
+  return join(out, "")
+}
+
+// The UTC instant dt as ISO 8601 local time with its offset, such as "2026-03-29T03:00:00+02:00" ("+00:00" for UTC).
+fn iso(z: Zone, dt: date::DateTime) -> text {
+  let off = offset_at(z, dt.seconds)
+  return date::iso_datetime(date::DateTime { seconds: dt.seconds + off }) + _offset_text(off, ":")
+}
+
+// The transition instants (Unix seconds) listed in the zone's file, ascending; later ones come from its rule.
+fn transitions(z: Zone) -> list[int] {
+  return z.times
+}
+
+// The POSIX TZ rule in a text such as "CET-1CEST,M3.5.0,M10.5.0/3" or "<+0530>-5:30"; an error saying what is wrong otherwise.
+fn posix_rule(s: text) -> result[Rule] {
+  let (std_abbr, i1) = _posix_name(s, 0)?
+  let (std_west, i2) = _posix_hms(s, i1, 24, "offset")?
+  let std_off = -std_west
+  var i = i2
+  if i == len(s) {
+    let none_day = PosixDay { kind: 0, a: 0, b: 0, c: 0, time: 0 }
+    return ok(Rule { std_abbr: std_abbr, std_off: std_off, has_dst: false, dst_abbr: "", dst_off: std_off, start: none_day, end: none_day })
+  }
+  let (dst_abbr, i3) = _posix_name(s, i)?
+  i = i3
+  var dst_off = std_off + 3600
+  if i < len(s) && ord(s, i) != ',' {
+    let (dst_west, i4) = _posix_hms(s, i, 24, "offset")?
+    dst_off = -dst_west
+    i = i4
+  }
+  var start = PosixDay { kind: 'M', a: 3, b: 2, c: 0, time: 7200 }
+  var end = PosixDay { kind: 'M', a: 11, b: 1, c: 0, time: 7200 }
+  if i < len(s) {
+    if ord(s, i) != ',' { return err("expected ',' at byte " + str(i)) }
+    let (sd, i5) = _posix_day(s, i + 1)?
+    if i5 >= len(s) || ord(s, i5) != ',' { return err("expected ',' and an end rule at byte " + str(i5)) }
+    let (ed, i6) = _posix_day(s, i5 + 1)?
+    if i6 != len(s) { return err("unexpected \"" + substr(s, i6, len(s)) + "\" at byte " + str(i6)) }
+    start = sd
+    end = ed
+  }
+  return ok(Rule { std_abbr: std_abbr, std_off: std_off, has_dst: true, dst_abbr: dst_abbr, dst_off: dst_off, start: start, end: end })
+}
+
+
+// (internal) Refuses names that are empty, absolute, hold a zero byte or a backslash, or have an empty, "." or ".." part.
+fn _check_name(name: text) -> result {
+  if name == "" { return err("tz: the zone name is empty") }
+  if starts_with(name, "/") { return err("tz: the zone name \"" + name + "\" must not start with '/'") }
+  if contains(name, "\0") || contains(name, "\\") { return err("tz: the zone name \"" + name + "\" holds a forbidden byte") }
+  for part in split(name, "/") {
+    if part == "" || part == "." || part == ".." { return err("tz: the zone name \"" + name + "\" is not a plain relative path") }
+  }
+  return ok()
+}
+
+// (internal) The zone in the TZif file at path, named label.
+fn _load_path(path: text, label: text) -> result[Zone] {
+  let bytes = match read_file(path) {
+    ok(b) { b }
+    err(e) { return err("tz: cannot read " + path + ": " + e) }
+  }
+  match parse(bytes) {
+    ok(z0) {
+      var z = z0
+      z.name = label
+      return ok(z)
+    }
+    err(e) { return err("tz: " + path + ": " + e) }
+  }
+}
+
+// (internal) The zone's name for messages.
+fn _label(z: Zone) -> text {
+  if z.name == "" { return "the zone" }
+  return z.name
+}
+
+// (internal) A TZif header's version (0 for version 1, else 2, 3, ...) and counts.
+struct Header { version: int, isutcnt: int, isstdcnt: int, leapcnt: int, timecnt: int, typecnt: int, charcnt: int }
+
+// (internal) A data block read: transitions, their type indexes, the types, and where the block ends.
+struct Block { times: list[int], index: list[int], types: list[LocalType], next: int }
+
+// (internal) The header at byte p.
+fn _header(b: text, p: int) -> result[Header] {
+  if p + 44 > len(b) { return err("the header at byte " + str(p) + " is cut short (the file is truncated)") }
+  if substr(b, p, p + 4) != "TZif" { return err("not a TZif file (no \"TZif\" at byte " + str(p) + ")") }
+  let v = ord(b, p + 4)
+  var version = 0
+  if v >= '2' && v <= '9' { version = v - '0' } else if v != 0 {
+    return err("unknown TZif version byte " + str(v))
+  }
+  let h = Header { version: version, isutcnt: _u32(b, p + 20), isstdcnt: _u32(b, p + 24), leapcnt: _u32(b, p + 28), timecnt: _u32(b, p + 32), typecnt: _u32(b, p + 36), charcnt: _u32(b, p + 40) }
+  if h.typecnt == 0 { return err("the file has no local time types") }
+  if h.charcnt == 0 { return err("the file has no abbreviation characters") }
+  if h.isutcnt != 0 && h.isutcnt != h.typecnt { return err("isutcnt is neither 0 nor typecnt") }
+  if h.isstdcnt != 0 && h.isstdcnt != h.typecnt { return err("isstdcnt is neither 0 nor typecnt") }
+  return ok(h)
+}
+
+// (internal) The data block that starts at byte p, with 8-byte times when wide, else 4-byte.
+fn _block(b: text, h: Header, p: int, wide: bool) -> result[Block] {
+  let tsize = if wide { 8 } else { 4 }
+  let size = h.timecnt * tsize + h.timecnt + h.typecnt * 6 + h.charcnt + h.leapcnt * (tsize + 4) + h.isstdcnt + h.isutcnt
+  if p + size > len(b) { return err("the data block at byte " + str(p) + " needs " + str(size) + " bytes but the file ends sooner (it is truncated)") }
+  var times: list[int] = []
+  reserve(times, h.timecnt)
+  var q = p
+  for k in 0..h.timecnt {
+    let t = if wide { _s64(b, q) } else { _s32(b, q) }
+    if k > 0 && t <= last(times) { return err("transition " + str(k) + " is not after the one before it") }
+    push(times, t)
+    q += tsize
+  }
+  var index: list[int] = []
+  reserve(index, h.timecnt)
+  for k in 0..h.timecnt {
+    let ix = ord(b, q)
+    if ix >= h.typecnt { return err("transition " + str(k) + " names local type " + str(ix) + " of " + str(h.typecnt)) }
+    push(index, ix)
+    q += 1
+  }
+  let chars_at = q + h.typecnt * 6
+  var types: list[LocalType] = []
+  for k in 0..h.typecnt {
+    let off = _s32(b, q)
+    let isdst = ord(b, q + 4)
+    let ai = ord(b, q + 5)
+    if off == -2147483648 { return err("local type " + str(k) + " has the forbidden offset -2^31") }
+    if isdst > 1 { return err("local type " + str(k) + " has isdst " + str(isdst)) }
+    if ai >= h.charcnt { return err("local type " + str(k) + " has abbreviation index " + str(ai) + " past the " + str(h.charcnt) + " characters") }
+    var e = chars_at + ai
+    while e < chars_at + h.charcnt && ord(b, e) != 0 { e += 1 }
+    push(types, LocalType { offset: off, dst: isdst == 1, abbr: substr(b, chars_at + ai, e) })
+    q += 6
+  }
+  return ok(Block { times: times, index: index, types: types, next: p + size })
+}
+
+// (internal) The unsigned big-endian 32-bit number at byte i.
+fn _u32(b: text, i: int) -> int {
+  return (ord(b, i) << 24) | (ord(b, i + 1) << 16) | (ord(b, i + 2) << 8) | ord(b, i + 3)
+}
+
+// (internal) The signed big-endian 32-bit number at byte i.
+fn _s32(b: text, i: int) -> int {
+  let v = _u32(b, i)
+  if v >= 0x80000000 { return v - 0x100000000 }
+  return v
+}
+
+// (internal) The signed big-endian 64-bit number at byte i.
+fn _s64(b: text, i: int) -> int {
+  var v = 0
+  for k in 0..8 { v = (v << 8) | ord(b, i + k) }
+  return v
+}
+
+// (internal) The standard-time local type of a rule.
+fn _std_type(r: Rule) -> LocalType {
+  return LocalType { offset: r.std_off, dst: false, abbr: r.std_abbr }
+}
+
+// (internal) The local type a POSIX rule gives at instant t.
+fn _rule_type(r: Rule, t: int) -> LocalType {
+  if !r.has_dst { return _std_type(r) }
+  let dst = LocalType { offset: r.dst_off, dst: true, abbr: r.dst_abbr }
+  let y = _civil_year(_fdiv(t + r.std_off, 86400))
+  if _rule_start(r, y) < _rule_end(r, y) {
+    // northern pattern: DST from start to end within one year
+    for yy in y - 1..y + 2 {
+      if t >= _rule_start(r, yy) && t < _rule_end(r, yy) { return dst }
+    }
+  } else {
+    // southern pattern: DST from start in one year to end in the next
+    for yy in y - 2..y + 1 {
+      if t >= _rule_start(r, yy) && t < _rule_end(r, yy + 1) { return dst }
+    }
+  }
+  return _std_type(r)
+}
+
+// (internal) The instant DST starts in year y (the start time is in standard time).
+fn _rule_start(r: Rule, y: int) -> int {
+  return _rule_day(r.start, y) * 86400 + r.start.time - r.std_off
+}
+
+// (internal) The instant DST ends in year y (the end time is in daylight saving time).
+fn _rule_end(r: Rule, y: int) -> int {
+  return _rule_day(r.end, y) * 86400 + r.end.time - r.dst_off
+}
+
+// (internal) The day (days since 1970-01-01) a rule's day falls on in year y.
+fn _rule_day(d: PosixDay, y: int) -> int {
+  let jan1 = _days_from_civil(y, 1, 1)
+  if d.kind == 'J' {
+    if date::is_leap(y) && d.a >= 60 { return jan1 + d.a }
+    return jan1 + d.a - 1
+  }
+  if d.kind == 'n' { return jan1 + d.a }
+  let first = _days_from_civil(y, d.a, 1)
+  // weekday of the 1st with Sunday as 0 (1970-01-01 was a Thursday)
+  let wd1 = _fmod(first + 4, 7)
+  var day = 1 + _fmod(d.c - wd1, 7) + (d.b - 1) * 7
+  let n = date::days_in_month(y, d.a)
+  while day > n { day -= 7 }
+  return first + day - 1
+}
+
+// (internal) A zone abbreviation of a POSIX TZ string at byte i: 3 or more letters, or <...> of letters, digits, '+' and '-'.
+fn _posix_name(s: text, i: int) -> result[(text, int)] {
+  if i < len(s) && ord(s, i) == '<' {
+    let close = find(s, ">", i + 1)
+    if close < 0 { return err("'<' at byte " + str(i) + " is not closed by '>'") }
+    let nm = substr(s, i + 1, close)
+    if len(nm) < 3 { return err("the abbreviation <" + nm + "> is shorter than 3 characters") }
+    for k in 0..len(nm) {
+      let c = ord(nm, k)
+      if !is_alpha(c) && !is_digit(c) && c != '+' && c != '-' { return err("the abbreviation <" + nm + "> holds a bad character") }
+    }
+    return ok((nm, close + 1))
+  }
+  var j = i
+  while j < len(s) && is_alpha(ord(s, j)) { j += 1 }
+  if j - i < 3 { return err("expected an abbreviation of 3 or more letters at byte " + str(i)) }
+  return ok((substr(s, i, j), j))
+}
+
+// (internal) [+-]hh[:mm[:ss]] at byte i, hours at most max_hours, as signed seconds; what names it for messages.
+fn _posix_hms(s: text, i: int, max_hours: int, what: text) -> result[(int, int)] {
+  var j = i
+  var sign = 1
+  if j < len(s) && (ord(s, j) == '+' || ord(s, j) == '-') {
+    if ord(s, j) == '-' { sign = -1 }
+    j += 1
+  }
+  let (h, j1) = _num(s, j, 3)
+  if j1 < 0 { return err("expected the " + what + " hours at byte " + str(j)) }
+  if h > max_hours { return err("the " + what + " hours " + str(h) + " exceed " + str(max_hours)) }
+  var total = h * 3600
+  j = j1
+  if j < len(s) && ord(s, j) == ':' {
+    let (m, j2) = _num(s, j + 1, 2)
+    if j2 < 0 || m > 59 { return err("expected the " + what + " minutes at byte " + str(j + 1)) }
+    total += m * 60
+    j = j2
+    if j < len(s) && ord(s, j) == ':' {
+      let (sec, j3) = _num(s, j + 1, 2)
+      if j3 < 0 || sec > 59 { return err("expected the " + what + " seconds at byte " + str(j + 1)) }
+      total += sec
+      j = j3
+    }
+  }
+  return ok((sign * total, j))
+}
+
+// (internal) A rule day at byte i: Jn, n or Mm.w.d, then an optional /time (hours -167 to 167).
+fn _posix_day(s: text, i: int) -> result[(PosixDay, int)] {
+  var d = PosixDay { kind: 'n', a: 0, b: 0, c: 0, time: 7200 }
+  var j = i
+  if j < len(s) && ord(s, j) == 'J' {
+    let (a, j1) = _num(s, j + 1, 3)
+    if j1 < 0 || a < 1 || a > 365 { return err("expected a day 1 to 365 after 'J' at byte " + str(j + 1)) }
+    d.kind = 'J'
+    d.a = a
+    j = j1
+  } else if j < len(s) && ord(s, j) == 'M' {
+    let (m, j1) = _num(s, j + 1, 2)
+    if j1 < 0 || m < 1 || m > 12 || j1 >= len(s) || ord(s, j1) != '.' { return err("expected a month 1 to 12 and '.' after 'M' at byte " + str(j + 1)) }
+    let (w, j2) = _num(s, j1 + 1, 1)
+    if j2 < 0 || w < 1 || w > 5 || j2 >= len(s) || ord(s, j2) != '.' { return err("expected a week 1 to 5 and '.' at byte " + str(j1 + 1)) }
+    let (wd, j3) = _num(s, j2 + 1, 1)
+    if j3 < 0 || wd > 6 { return err("expected a weekday 0 to 6 at byte " + str(j2 + 1)) }
+    d.kind = 'M'
+    d.a = m
+    d.b = w
+    d.c = wd
+    j = j3
+  } else {
+    let (n, j1) = _num(s, j, 3)
+    if j1 < 0 || n > 365 { return err("expected a rule day (Jn, n or Mm.w.d) at byte " + str(j)) }
+    d.a = n
+    j = j1
+  }
+  if j < len(s) && ord(s, j) == '/' {
+    let (t, j4) = _posix_hms(s, j + 1, 167, "time")?
+    d.time = t
+    j = j4
+  }
+  return ok((d, j))
+}
+
+// (internal) 1 to most decimal digits at byte i as (value, next byte), or (0, -1).
+fn _num(s: text, i: int, most: int) -> (int, int) {
+  var j = i
+  var v = 0
+  while j < len(s) && j - i < most && is_digit(ord(s, j)) {
+    v = v * 10 + (ord(s, j) - '0')
+    j += 1
+  }
+  if j == i { return (0, -1) }
+  return (v, j)
+}
+
+// (internal) The offsets that may be in force near wall time w: those a day either side, at w, and at w minus each of those.
+fn _candidates(z: Zone, w: int) -> list[int] {
+  var cands: list[int] = []
+  for probe in [w - 100000, w, w + 100000] {
+    let o = offset_at(z, probe)
+    if !contains(cands, o) { push(cands, o) }
+  }
+  let firsts = cands
+  for c in firsts {
+    let o = offset_at(z, w - c)
+    if !contains(cands, o) { push(cands, o) }
+  }
+  return cands
+}
+
+// (internal) The instants, ascending, at which zone z's clocks show wall time w: none in a gap, two in an overlap.
+fn _solutions(z: Zone, w: int) -> list[int] {
+  var sols: list[int] = []
+  for c in _candidates(z, w) {
+    let u = w - c
+    if offset_at(z, u) == c && !contains(sols, u) { push(sols, u) }
+  }
+  sort(sols)
+  return sols
+}
+
+// (internal) An offset as +hh, sep, mm (and sep, ss when not whole minutes).
+fn _offset_text(off: int, sep: text) -> text {
+  let sign = if off < 0 { "-" } else { "+" }
+  let a = abs(off)
+  var t = sign + pad_left(str(a / 3600), 2, "0") + sep + pad_left(str(a % 3600 / 60), 2, "0")
+  if a % 60 != 0 { t = t + sep + pad_left(str(a % 60), 2, "0") }
+  return t
+}
+
+// (internal) a / b rounded down (b > 0).
+fn _fdiv(a: int, b: int) -> int {
+  let q = a / b
+  if a % b < 0 { return q - 1 }
+  return q
+}
+
+// (internal) a modulo b, from 0 to b - 1 (b > 0).
+fn _fmod(a: int, b: int) -> int {
+  let r = a % b
+  if r < 0 { return r + b }
+  return r
+}
+
+// (internal) Days since 1970-01-01 of year y, month m, day d (Howard Hinnant's days_from_civil; any year).
+fn _days_from_civil(y0: int, m: int, d: int) -> int {
+  let y = if m <= 2 { y0 - 1 } else { y0 }
+  let era = _fdiv(y, 400)
+  let yoe = y - era * 400
+  let mp = if m > 2 { m - 3 } else { m + 9 }
+  let doy = (153 * mp + 2) / 5 + d - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * 146097 + doe - 719468
+}
+
+// (internal) The year of a count of days since 1970-01-01 (Howard Hinnant's civil_from_days; any year).
+fn _civil_year(days: int) -> int {
+  let z = days + 719468
+  let era = _fdiv(z, 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let y = yoe + era * 400
+  if mp >= 10 { return y + 1 }
+  return y
+}

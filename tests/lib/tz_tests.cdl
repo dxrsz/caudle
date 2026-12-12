@@ -1,0 +1,334 @@
+scope tz_test
+
+// (test helper) The Unix seconds of a UTC date and time; faults if there is no such moment.
+fn _u(y: int, mo: int, d: int, h: int, mi: int, s: int) -> int {
+  match date::datetime(y, mo, d, h, mi, s) {
+    ok(dt) { return dt.seconds }
+    err(e) { fault(e) }
+  }
+}
+
+// (test helper) A date::DateTime from its fields (UTC or wall clock); faults if there is no such moment.
+fn _dt(y: int, mo: int, d: int, h: int, mi: int, s: int) -> date::DateTime {
+  return date::from_unix(_u(y, mo, d, h, mi, s))
+}
+
+// (test helper) A zone by name; faults if it cannot be loaded.
+fn _zone(name: text) -> tz::Zone {
+  match tz::load(name) {
+    ok(z) { return z }
+    err(e) { fault(e) }
+  }
+}
+
+// (test helper) "offset abbreviation dst" at instant t, to compare in one expect.
+fn _at(z: tz::Zone, t: int) -> text {
+  return str(tz::offset_at(z, t)) + " " + tz::abbreviation_at(z, t) + " " + str(tz::is_dst_at(z, t))
+}
+
+// (test helper) n as 4 big-endian bytes.
+fn _be32(n: int) -> list[int] {
+  return [(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+// (test helper) A version-1 TZif file: type 0 "AAA" (offset 0), type 1 "BBB" (offset 3600, DST) from instant 1000 on.
+fn _v1_file() -> text {
+  var b = bytes("TZif")
+  extend(b, repeat(0, 16))
+  for c in [0, 0, 0, 1, 2, 8] { extend(b, _be32(c)) }
+  extend(b, _be32(1000))
+  push(b, 1)
+  extend(b, _be32(0) + [0, 0])
+  extend(b, _be32(3600) + [1, 4])
+  extend(b, bytes("AAA\0BBB\0"))
+  return from_bytes(b)
+}
+
+// (test helper) The zone made of z's footer rule alone, with no listed transitions.
+fn _rule_only(z: tz::Zone) -> tz::Zone {
+  return tz::Zone { name: "rule", times: [], index: [], types: [tz::LocalType { offset: 0, dst: false, abbr: "?" }], first: 0, rule: z.rule }
+}
+
+// (test helper) Checks that z's footer rule agrees with its listed transitions from year y0 on, one second either side of each; gives how many it checked.
+fn _footer_agrees(z: tz::Zone, y0: int) -> result[int] {
+  let r = _rule_only(z)
+  var n = 0
+  for t in tz::transitions(z) {
+    if t >= _u(y0, 1, 1, 0, 0, 0) {
+      for s in [t - 1, t] {
+        if _at(z, s) != _at(r, s) { return err(tz::name(z) + " at " + str(s) + ": table " + _at(z, s) + ", rule " + _at(r, s)) }
+      }
+      n += 1
+    }
+  }
+  return ok(n)
+}
+
+
+test berlin_dst_2026 {
+  let z = _zone("Europe/Berlin")
+  let on = _u(2026, 3, 29, 1, 0, 0)
+  expect _at(z, on - 1) == "3600 CET false"
+  expect _at(z, on) == "7200 CEST true"
+  let off = _u(2026, 10, 25, 1, 0, 0)
+  expect _at(z, off - 1) == "7200 CEST true"
+  expect _at(z, off) == "3600 CET false"
+  expect tz::name(z) == "Europe/Berlin"
+}
+
+test new_york_dst_2026 {
+  let z = _zone("America/New_York")
+  let on = _u(2026, 3, 8, 7, 0, 0)
+  expect _at(z, on - 1) == "-18000 EST false"
+  expect _at(z, on) == "-14400 EDT true"
+  let off = _u(2026, 11, 1, 6, 0, 0)
+  expect _at(z, off - 1) == "-14400 EDT true"
+  expect _at(z, off) == "-18000 EST false"
+}
+
+test kolkata_half_hour_and_history {
+  let z = _zone("Asia/Kolkata")
+  expect _at(z, _u(2026, 6, 1, 0, 0, 0)) == "19800 IST false"
+  expect _at(z, _u(2100, 1, 1, 0, 0, 0)) == "19800 IST false"
+  // before the first transition (1854-06-27 18:06:32 UTC): local mean time +05:53:28
+  let first = _u(1854, 6, 27, 18, 6, 32)
+  expect _at(z, first - 1) == "21208 LMT false"
+  expect _at(z, first) == "21200 HMT false"
+  expect _at(z, -9000000000) == "21208 LMT false"
+  // wartime +0630, 1941-10-01
+  let war = _u(1941, 9, 30, 18, 30, 0)
+  expect _at(z, war - 1) == "19800 IST false"
+  expect _at(z, war) == "23400 +0630 true"
+  expect tz::iso(z, date::from_unix(0)) == "1970-01-01T05:30:00+05:30"
+}
+
+test lord_howe_half_hour_dst {
+  let z = _zone("Australia/Lord_Howe")
+  expect _at(z, _u(2026, 1, 15, 0, 0, 0)) == "39600 +11 true"
+  expect _at(z, _u(2026, 7, 15, 0, 0, 0)) == "37800 +1030 false"
+  // year 2100, from the footer rule <+1030>-10:30<+11>-11,M10.1.0,M4.1.0
+  let off = _u(2100, 4, 3, 15, 0, 0)
+  expect _at(z, off - 1) == "39600 +11 true"
+  expect _at(z, off) == "37800 +1030 false"
+  let on = _u(2100, 10, 2, 15, 30, 0)
+  expect _at(z, on - 1) == "37800 +1030 false"
+  expect _at(z, on) == "39600 +11 true"
+  // before the first transition: local mean time +10:36:20
+  expect _at(z, _u(1895, 1, 31, 13, 23, 39)) == "38180 LMT false"
+  expect _at(z, _u(1895, 1, 31, 13, 23, 40)) == "36000 AEST false"
+}
+
+test lord_howe_wall_clock_2100 {
+  let z = _zone("Australia/Lord_Howe")
+  // 01:30-02:00 on 2100-04-04 happens twice (the clocks go back 30 minutes)
+  let wall = _dt(2100, 4, 4, 1, 45, 0)
+  expect tz::is_ambiguous(z, wall)
+  expect tz::from_local(z, wall)?.seconds == _u(2100, 4, 3, 14, 45, 0)
+  expect tz::from_local_with(z, wall, true)?.seconds == _u(2100, 4, 3, 15, 15, 0)
+  // 02:00-02:30 on 2100-10-03 never happens
+  let gap = _dt(2100, 10, 3, 2, 10, 0)
+  expect tz::is_skipped(z, gap)
+  expect !is_ok(tz::from_local(z, gap))
+  expect tz::iso(z, tz::from_local_shift(z, gap)) == "2100-10-03T02:40:00+11:00"
+}
+
+test kiritimati_skipped_a_day {
+  let z = _zone("Pacific/Kiritimati")
+  expect _at(z, _u(1990, 1, 1, 0, 0, 0)) == "-36000 -10 false"
+  expect _at(z, _u(2026, 1, 1, 0, 0, 0)) == "50400 +14 false"
+  expect _at(z, _u(1901, 1, 1, 10, 29, 19)) == "-37760 LMT false"
+  expect _at(z, _u(1901, 1, 1, 10, 29, 20)) == "-38400 -1040 false"
+  expect _at(z, _u(2100, 6, 1, 0, 0, 0)) == "50400 +14 false"
+  // 1994-12-31 was skipped: the clocks went from 30 December 23:59:59 to 1 January 1995 00:00:00
+  let t = _u(1994, 12, 31, 10, 0, 0)
+  expect tz::iso(z, date::from_unix(t - 1)) == "1994-12-30T23:59:59-10:00"
+  expect tz::iso(z, date::from_unix(t)) == "1995-01-01T00:00:00+14:00"
+  expect tz::is_skipped(z, _dt(1994, 12, 31, 12, 0, 0))
+  expect tz::iso(z, tz::from_local_shift(z, _dt(1994, 12, 31, 12, 0, 0))) == "1995-01-01T12:00:00+14:00"
+}
+
+test tokyo_no_dst {
+  let z = _zone("Asia/Tokyo")
+  expect _at(z, _u(2026, 7, 1, 0, 0, 0)) == "32400 JST false"
+  expect _at(z, _u(2100, 1, 1, 0, 0, 0)) == "32400 JST false"
+  expect tz::iso(z, _dt(2099, 12, 31, 15, 0, 0)) == "2100-01-01T00:00:00+09:00"
+  let wall = _dt(2026, 3, 29, 2, 30, 0)
+  expect !tz::is_skipped(z, wall) && !tz::is_ambiguous(z, wall)
+  expect tz::from_local(z, wall)?.seconds == _u(2026, 3, 28, 17, 30, 0)
+}
+
+test far_future_both_hemispheres {
+  let berlin = _zone("Europe/Berlin")
+  expect _at(berlin, _u(2100, 1, 15, 12, 0, 0)) == "3600 CET false"
+  expect _at(berlin, _u(2100, 7, 15, 12, 0, 0)) == "7200 CEST true"
+  // 2100: last Sunday of March is the 28th, of October the 31st
+  expect _at(berlin, _u(2100, 3, 28, 0, 59, 59)) == "3600 CET false"
+  expect _at(berlin, _u(2100, 3, 28, 1, 0, 0)) == "7200 CEST true"
+  expect _at(berlin, _u(2100, 10, 31, 0, 59, 59)) == "7200 CEST true"
+  expect _at(berlin, _u(2100, 10, 31, 1, 0, 0)) == "3600 CET false"
+  let sydney = _zone("Australia/Sydney")
+  expect _at(sydney, 4103395200) == "39600 AEDT true"
+  expect _at(sydney, 4118947200) == "36000 AEST false"
+  let santiago = _zone("America/Santiago")
+  expect _at(santiago, 4118947200) == "-14400 -04 false"
+  expect _at(santiago, 4103395200) == "-10800 -03 true"
+  let ny = _zone("America/New_York")
+  expect tz::iso(ny, _dt(2400, 7, 4, 16, 0, 0)) == "2400-07-04T12:00:00-04:00"
+}
+
+test footer_rules_match_tables {
+  for name in ["Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "Australia/Sydney", "America/Santiago", "America/Nuuk", "Europe/Dublin", "Pacific/Auckland", "Asia/Tehran"] {
+    let n = _footer_agrees(_zone(name), 2024)?
+    expect n >= 0
+  }
+  expect _footer_agrees(_zone("Europe/Berlin"), 2024)? > 20
+}
+
+test berlin_wall_clock {
+  let z = _zone("Europe/Berlin")
+  let gap = _dt(2026, 3, 29, 2, 30, 0)
+  expect tz::is_skipped(z, gap)
+  expect !is_ok(tz::from_local(z, gap))
+  expect !is_ok(tz::from_local_with(z, gap, true))
+  expect tz::iso(z, tz::from_local_shift(z, gap)) == "2026-03-29T03:30:00+02:00"
+  let twice = _dt(2026, 10, 25, 2, 30, 0)
+  expect tz::is_ambiguous(z, twice)
+  expect tz::iso(z, tz::from_local(z, twice)?) == "2026-10-25T02:30:00+02:00"
+  expect tz::iso(z, tz::from_local_with(z, twice, true)?) == "2026-10-25T02:30:00+01:00"
+  expect tz::iso(z, tz::from_local_shift(z, twice)) == "2026-10-25T02:30:00+02:00"
+  // edges: 02:00 is skipped, 03:00 is not; 01:59:59 and 03:00:00 in October are shown once
+  expect tz::is_skipped(z, _dt(2026, 3, 29, 2, 0, 0))
+  expect tz::from_local(z, _dt(2026, 3, 29, 3, 0, 0))?.seconds == _u(2026, 3, 29, 1, 0, 0)
+  expect tz::from_local(z, _dt(2026, 3, 29, 1, 59, 59))?.seconds == _u(2026, 3, 29, 0, 59, 59)
+  expect !tz::is_ambiguous(z, _dt(2026, 10, 25, 1, 59, 59))
+  expect !tz::is_ambiguous(z, _dt(2026, 10, 25, 3, 0, 0))
+  expect tz::is_ambiguous(z, _dt(2026, 10, 25, 2, 0, 0))
+  // round trip through to_local for every hour of a year
+  var t = _u(2026, 1, 1, 0, 0, 0)
+  while t < _u(2027, 1, 1, 0, 0, 0) {
+    let back = tz::from_local_with(z, tz::to_local(z, date::from_unix(t)), tz::is_dst_at(z, t) == false)?
+    expect back.seconds == t
+    t += 3600
+  }
+}
+
+test new_york_wall_clock {
+  let z = _zone("America/New_York")
+  let local = tz::to_local(z, _dt(2026, 7, 4, 16, 5, 9))
+  expect date::hour(local) == 12 && date::minute(local) == 5 && date::second(local) == 9
+  expect !is_ok(tz::from_local(z, _dt(2026, 3, 8, 2, 15, 0)))
+  expect tz::iso(z, tz::from_local(z, _dt(2026, 11, 1, 1, 30, 0))?) == "2026-11-01T01:30:00-04:00"
+  expect tz::iso(z, tz::from_local_with(z, _dt(2026, 11, 1, 1, 30, 0), true)?) == "2026-11-01T01:30:00-05:00"
+}
+
+test format_and_iso {
+  let z = _zone("Europe/Berlin")
+  let t = date::from_unix(_u(2026, 3, 29, 1, 0, 0))
+  expect tz::iso(z, t) == "2026-03-29T03:00:00+02:00"
+  expect tz::format(z, t, "dddd D MMMM YYYY hh:mm:ss %Z %z") == "Sunday 29 March 2026 03:00:00 CEST +0200"
+  expect tz::format(z, t, "%:z|%%|[at] hh|%Q") == "+02:00|%|at 03|%Q"
+  expect tz::format(z, date::from_unix(t.seconds - 1), "hh:mm:ss %Z") == "01:59:59 CET"
+  // an abbreviation made of pattern letters is not read as a pattern
+  let denver = _zone("America/Denver")
+  expect tz::format(denver, date::from_unix(_u(2026, 1, 15, 19, 0, 0)), "hh:mm %Z") == "12:00 MST"
+  expect tz::format(denver, date::from_unix(_u(2026, 7, 15, 18, 0, 0)), "%Z %z") == "MDT -0600"
+  // an offset with seconds: Berlin's local mean time
+  expect tz::iso(z, _dt(1850, 1, 1, 0, 0, 0)) == "1850-01-01T00:53:28+00:53:28"
+  expect tz::format(z, _dt(1850, 1, 1, 0, 0, 0), "%z") == "+005328"
+  expect tz::iso(_zone("America/St_Johns"), _dt(2026, 1, 1, 12, 0, 0)) == "2026-01-01T08:30:00-03:30"
+}
+
+test utc_fixed_posix {
+  let u = tz::utc()
+  expect _at(u, 0) == "0 UTC false"
+  expect tz::iso(u, _dt(2026, 3, 29, 2, 30, 0)) == "2026-03-29T02:30:00+00:00"
+  expect tz::from_local(u, _dt(2026, 3, 29, 2, 30, 0))?.seconds == _u(2026, 3, 29, 2, 30, 0)
+  let f = tz::fixed(-34200, "MART")
+  expect tz::iso(f, date::from_unix(0)) == "1969-12-31T14:30:00-09:30"
+  expect tz::format(f, date::from_unix(0), "%Z") == "MART"
+  let p = tz::posix("EST5EDT,M3.2.0,M11.1.0")?
+  expect _at(p, _u(2026, 3, 8, 6, 59, 59)) == "-18000 EST false"
+  expect _at(p, _u(2026, 3, 8, 7, 0, 0)) == "-14400 EDT true"
+  // DST without rules uses the US rules
+  let q = tz::posix("PST8PDT")?
+  expect _at(q, _u(2026, 7, 1, 0, 0, 0)) == "-25200 PDT true"
+  // negative and past-24h rule times, Julian days, an all-year DST rule
+  let g = tz::posix("<-02>2<-01>,M3.5.0/-1,M10.5.0/0")?
+  expect _at(g, _u(2026, 3, 29, 0, 59, 59)) == "-7200 -02 false"
+  expect _at(g, _u(2026, 3, 29, 1, 0, 0)) == "-3600 -01 true"
+  let j = tz::posix("AAA3BBB,J60/2,J300")?
+  expect _at(j, _u(2028, 3, 1, 4, 59, 59)) == "-10800 AAA false"
+  expect _at(j, _u(2028, 3, 1, 5, 0, 0)) == "-7200 BBB true"
+  let n = tz::posix("AAA3BBB,59/2,299")?
+  expect _at(n, _u(2028, 2, 29, 4, 59, 59)) == "-10800 AAA false"
+  expect _at(n, _u(2028, 2, 29, 5, 0, 0)) == "-7200 BBB true"
+  let all = tz::posix("EST5EDT,0/0,J365/25")?
+  expect _at(all, _u(2050, 1, 1, 0, 0, 0)) == "-14400 EDT true"
+  expect _at(all, _u(2050, 12, 31, 23, 0, 0)) == "-14400 EDT true"
+  expect _at(all, _u(2050, 6, 30, 12, 0, 0)) == "-14400 EDT true"
+  for bad in ["", "AB1", "CET", "CET-1CEST,M3.5.0", "CET-1CEST,M13.5.0,M10.5.0", "CET-1CEST,M3.6.0,M10.5.0", "CET-1CEST,M3.5.0,M10.5.0/200", "<AB>1", "<CET-1", "CET-1x", "CET-25"] {
+    expect !is_ok(tz::posix(bad))
+  }
+}
+
+test bad_names {
+  for bad in ["", "/etc/localtime", "../../etc/passwd", "Europe/../../etc/passwd", "Europe/Berlin\0x", "Europe//Berlin", "./Europe/Berlin", "Europe/Berlin/", "No/Such_Zone", "Europe", "zone.tab", "iso3166.tab"] {
+    expect !is_ok(tz::load(bad))
+  }
+  expect is_ok(tz::load("Etc/GMT+5"))
+  expect tz::offset_at(_zone("Etc/GMT+5"), 0) == -18000
+}
+
+test version_1_file {
+  let z = tz::parse(_v1_file())?
+  expect _at(z, -100000) == "0 AAA false"
+  expect _at(z, 999) == "0 AAA false"
+  expect _at(z, 1000) == "3600 BBB true"
+  expect _at(z, 9000000000) == "3600 BBB true"
+  // a version byte that is not 0 or a digit 2-9
+  var b = bytes(_v1_file())
+  b[4] = 'x'
+  expect !is_ok(tz::parse(from_bytes(b)))
+  // a transition naming a type that does not exist
+  var c = bytes(_v1_file())
+  c[48] = 7
+  expect !is_ok(tz::parse(from_bytes(c)))
+}
+
+test truncated_files_are_errors {
+  let full = read_file("/usr/share/zoneinfo/Europe/Berlin")?
+  expect is_ok(tz::parse(full))
+  expect !is_ok(tz::parse(""))
+  expect !is_ok(tz::parse("TZif"))
+  expect !is_ok(tz::parse("not a time zone file at all, but long enough to hold a header"))
+  var cut = 0
+  while cut < len(full) {
+    expect !is_ok(tz::parse(substr(full, 0, cut)))
+    cut += 13
+  }
+  for k in 1..60 {
+    expect !is_ok(tz::parse(substr(full, 0, len(full) - k)))
+  }
+}
+
+test corrupt_files_never_fault {
+  let full = bytes(read_file("/usr/share/zoneinfo/America/New_York")?)
+  var oks = 0
+  for k in 0..400 {
+    var b = full
+    let at = (k * 7919) % len(b)
+    b[at] = b[at] ^ ((k * 37 + 1) & 255)
+    match tz::parse(from_bytes(b)) {
+      ok(z) {
+        oks += 1
+        // whatever was read must answer lookups without faulting
+        for t in [-9000000000, 0, 1800000000, 4200000000] {
+          let _ = tz::offset_at(z, t)
+          let _ = tz::from_local_shift(z, date::from_unix(t))
+        }
+      }
+      err(_) { }
+    }
+  }
+  expect oks < 400
+}

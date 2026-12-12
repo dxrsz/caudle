@@ -1,0 +1,88 @@
+fn check(r: result[int]) -> int {
+  match r {
+    ok(n) { return n }
+    err(e) { fault(e) }
+  }
+}
+
+fn next(f: fs::File) -> option[text] {
+  match fs::read_line(f) {
+    ok(l) { return l }
+    err(e) { fault(e) }
+  }
+}
+
+fn main() {
+  let root = args()[0]
+  let d = fs::join(root, "a/b/c")
+  print(make_dir(d), is_dir(d), is_dir(fs::join(d, "x")), make_dir(d))
+  let p = fs::join(d, "lines.txt")
+  match fs::create(p) {
+    err(e) { fault(e) }
+    ok(f) {
+      for i in 0..5 { check(fs::write(f, "line " + str(i) + "\r\n")) }
+      check(fs::write(f, "last, no break"))
+      check(fs::close(f))
+    }
+  }
+  print(file_size(p), is_ok(file_modified(p)), file_size(p + ".none"))
+  match fs::open(p) {
+    err(e) { fault(e) }
+    ok(f) {
+      print(fs::read_line(f), fs::read(f, 4), fs::read_line(f))
+      var n = 0
+      while true {
+        match next(f) {
+          some(l) { n += len(l) }
+          none { break }
+        }
+      }
+      print(n, fs::read(f, 10), fs::close(f))
+    }
+  }
+  print(fs::each_line(p, |l| len(l) > 0), fs::each_line(p + "x", |l| true))
+  // binary data and a long line
+  var big = ""
+  for i in 0..300000 { big += chr(i % 251) }
+  let q = fs::join(root, "a/big.bin")
+  print(write_file(q, big + "\n" + "tail"), fs::copy(q, q + ".copy"))
+  match fs::open(q + ".copy") {
+    err(e) { fault(e) }
+    ok(f) {
+      var lines = 0
+      var bytes = 0
+      while true {
+        match next(f) {
+          some(l) {
+            lines += 1
+            bytes += len(l)
+          }
+          none { break }
+        }
+      }
+      print(lines, bytes, fs::close(f))
+    }
+  }
+  print(read_file(q + ".copy") == ok(big + "\ntail"))
+  print(rename_file(q, fs::join(root, "a/b/moved.bin")), rename_file(q, q), file_exists(q))
+  print(fs::walk(fs::join(root, "a")) == ok([fs::join(root, "a/b/c/lines.txt"), fs::join(root, "a/b/moved.bin"), fs::join(root, "a/big.bin.copy")]))
+  print(fs::base_name("a/b/c.txt"), fs::dir_name("a/b/c.txt"), fs::dir_name("c.txt"), fs::dir_name("/x"), fs::extension("a/b.tar.gz"), fs::extension("a.b/c") == "", fs::extension(".profile") == "")
+  print(remove_dir(fs::join(root, "a")), fs::remove_tree(fs::join(root, "a")), file_exists(fs::join(root, "a")), remove_dir(fs::join(root, "a")))
+  print(fs::open(fs::join(root, "nothing")))
+  // processes
+  print(proc::run(["echo", "hello", "a b"]))
+  print(proc::run_with(["tr", "a-z", "A-Z"], "shout\n"))
+  match proc::shell("echo out; echo err >&2; exit 3") {
+    ok(o) { print(o.code, trim(o.out), trim(o.err)) }
+    err(e) { print(e) }
+  }
+  print(proc::run(["no-such-program-here"]), proc::output(["sh", "-c", "exit 2"]))
+  let inp = fmt::repeat_text("0123456789abcdef", 40000)
+  match proc::run_with(["cat"], inp) {
+    ok(o) { print(o.out == inp, len(o.out)) }
+    err(e) { print(e) }
+  }
+  let t0 = clock()
+  sleep(0.05)
+  print(clock() - t0 >= 0.05)
+}

@@ -1,0 +1,1050 @@
+scope std::regex
+
+// A compiled regular expression, made by `compile` or `compile_with` and used by `find`, `replace` and the rest.
+// Text is bytes. Matching simulates the compiled program on all paths at once (Pike's method), so it takes time
+// linear in the subject for any pattern, and finds the leftmost match with Perl's greedy/lazy priorities.
+// `pattern` and `flags` are what it was made from, `groups` the number of capture groups;
+// the other fields are the compiled program.
+struct Regex {
+  pattern: text,
+  flags: text,
+  groups: int,
+  op: list[int],
+  ax: list[int],
+  bx: list[int],
+  cx: list[int],
+  sets: list[bool],
+  nslots: int,
+  anchored: bool,
+  prefix: text,
+  first: list[bool],
+  use_first: bool
+}
+
+// One capture group of a match: its byte span [start, end) in the subject and its text.
+// A group that took no part in the match has start and end -1 and text "".
+struct Group { start: int, end: int, text: text }
+
+// A match: its byte span [start, end) in the subject, its text, and its groups:
+// groups[0] is the whole match and groups[i] is capture group i (counted by their opening parentheses from 1).
+struct Match { start: int, end: int, text: text, groups: list[Group] }
+
+// The parsed form of a pattern (internal to the module).
+enum Ast {
+  Empty,
+  Byte(c: int),
+  Set(idx: int),
+  Any(newline: bool),
+  Assert(kind: int),
+  Capture(index: int, inner: Ast),
+  Cat(items: list[Ast]),
+  Alt(items: list[Ast]),
+  Repeat(inner: Ast, lo: int, hi: int, greedy: bool)
+}
+
+// The state of the pattern parser (internal to the module).
+struct Parser { pat: text, pos: int, depth: int, ngroups: int, sets: list[bool], icase: bool, multi: bool, dotall: bool }
+
+// A program being generated (internal to the module).
+struct Prog { op: list[int], ax: list[int], bx: list[int], cx: list[int], nregs: int, base: int, too_big: bool }
+
+// The working memory of a search, reused across the searches of one call (internal to the module).
+struct Machine { pcs: list[int], caps: list[int], cnt: list[int], mark: list[int], gen: int, tc: list[int], stack: list[int], best: list[int] }
+
+// Where a scan for successive matches has got to (internal to the module).
+struct Scan { pos: int, not_empty_at: int, done: bool }
+
+// Instructions: match a byte (ax), a byte in set ax, any byte but a line break, any byte; prefer ax, else bx;
+// go to ax; save the position in slot ax; test assertion ax; loop back to ax unless slot cx holds this position (then go to bx); succeed.
+const op_byte: int = 0
+const op_set: int = 1
+const op_any: int = 2
+const op_anynl: int = 3
+const op_split: int = 4
+const op_jmp: int = 5
+const op_save: int = 6
+const op_assert: int = 7
+const op_loop: int = 8
+const op_match: int = 9
+
+// Assertions: start of text, end of text (or before a final line break), start of a line, end of a line,
+// word boundary, not a word boundary, very end of text.
+const at_start: int = 0
+const at_end: int = 1
+const at_line_start: int = 2
+const at_line_end: int = 3
+const at_word: int = 4
+const at_not_word: int = 5
+const at_text_end: int = 6
+
+// The largest count allowed in `{n,m}`.
+const max_repeat: int = 1000
+
+// The most instructions a compiled pattern may have once its repeats are expanded.
+const max_program: int = 100000
+
+// The deepest groups may nest.
+const max_depth: int = 200
+
+// The regex for `pattern`, or an error that names the problem and its byte position in the pattern.
+fn compile(pattern: text) -> result[Regex] {
+  return compile_with(pattern, "")
+}
+
+// The regex for `pattern` with flags: "i" ASCII case-insensitive, "m" `^` and `$` also match at line breaks,
+// "s" `.` also matches a line break (any combination; ""). A pattern may also begin with them inline: "(?i)abc".
+fn compile_with(pattern: text, flags: text) -> result[Regex] {
+  var icase = false
+  var multi = false
+  var dotall = false
+  for i in 0..len(flags) {
+    let f = ord(flags, i)
+    if f == 'i' {
+      icase = true
+    } else if f == 'm' {
+      multi = true
+    } else if f == 's' {
+      dotall = true
+    } else {
+      return err("regex: unknown flag \"" + chr(f) + "\" (the flags are i, m and s)")
+    }
+  }
+  var start = 0
+  if starts_with(pattern, "(?") {
+    var j = 2
+    while j < len(pattern) && (ord(pattern, j) == 'i' || ord(pattern, j) == 'm' || ord(pattern, j) == 's') { j += 1 }
+    if j > 2 && j < len(pattern) && ord(pattern, j) == ')' {
+      for k in 2..j {
+        let f = ord(pattern, k)
+        if f == 'i' { icase = true }
+        if f == 'm' { multi = true }
+        if f == 's' { dotall = true }
+      }
+      start = j + 1
+    }
+  }
+  var p = Parser { pat: pattern, pos: start, depth: 0, ngroups: 0, sets: [], icase: icase, multi: multi, dotall: dotall }
+  let tree = _parse_alt(p)?
+  if p.pos < len(pattern) { return err(_msg(p.pos, "unmatched )")) }
+  var g = Prog { op: [], ax: [], bx: [], cx: [], nregs: 0, base: 2 * (p.ngroups + 1), too_big: false }
+  _emit(g, op_save, 0, 0, 0)
+  _gen(g, tree)
+  _emit(g, op_save, 1, 0, 0)
+  _emit(g, op_match, 0, 0, 0)
+  if g.too_big {
+    return err("regex: the pattern is too large once its repeats are expanded (more than " + str(max_program) + " steps)")
+  }
+  var first = repeat(false, 256)
+  let nullable = _first(tree, p.sets, first)
+  var nfirst = 0
+  for b in 0..256 { if first[b] { nfirst += 1 } }
+  return ok(Regex {
+    pattern: pattern,
+    flags: flags,
+    groups: p.ngroups,
+    op: g.op,
+    ax: g.ax,
+    bx: g.bx,
+    cx: g.cx,
+    sets: p.sets,
+    nslots: g.base + g.nregs,
+    anchored: _anchored(tree),
+    prefix: _prefix(tree),
+    first: first,
+    use_first: !nullable && nfirst < 256
+  })
+}
+
+// The pattern with a backslash before every byte that has a meaning in a pattern, so that it matches itself.
+fn escape(t: text) -> text {
+  var parts: list[text] = []
+  var from = 0
+  for i in 0..len(t) {
+    let c = ord(t, i)
+    if c == '\\' || c == '.' || c == '^' || c == '$' || c == '|' || c == '?' || c == '*' || c == '+' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '-' {
+      push(parts, substr(t, from, i))
+      push(parts, "\\")
+      from = i
+    }
+  }
+  push(parts, substr(t, from, len(t)))
+  return join(parts, "")
+}
+
+// Whether re matches anywhere in t.
+fn is_match(re: Regex, t: text) -> bool {
+  var m = _machine(re)
+  return _search(re, t, 0, false, false, -1, true, m)
+}
+
+// Whether re matches the whole of t.
+fn full_match(re: Regex, t: text) -> bool {
+  var m = _machine(re)
+  return _search(re, t, 0, true, true, -1, true, m)
+}
+
+// The match of re that covers the whole of t, with its groups, or `none`.
+fn full(re: Regex, t: text) -> option[Match] {
+  var m = _machine(re)
+  if !_search(re, t, 0, true, true, -1, false, m) { return none }
+  return some(_make(re, t, m))
+}
+
+// The match of re that begins exactly at byte `at` of t (as Python's `re.match` does at 0), or `none`.
+fn match_at(re: Regex, t: text, at: int) -> option[Match] {
+  if at < 0 || at > len(t) { return none }
+  var m = _machine(re)
+  if !_search(re, t, at, true, false, -1, false, m) { return none }
+  return some(_make(re, t, m))
+}
+
+// The leftmost match of re in t, or `none`.
+fn find(re: Regex, t: text) -> option[Match] {
+  return find_from(re, t, 0)
+}
+
+// The leftmost match of re in t that begins at byte `start` or later, or `none`. `^` and `\b` still see the
+// bytes before `start`: `^` matches only at the real start of t.
+fn find_from(re: Regex, t: text, start: int) -> option[Match] {
+  if start < 0 || start > len(t) { return none }
+  var m = _machine(re)
+  if !_search(re, t, start, false, false, -1, false, m) { return none }
+  return some(_make(re, t, m))
+}
+
+// Every match of re in t, left to right, not overlapping. As in Python, an empty match may come right after a
+// non-empty one, but never at the same place as the previous match: find_all of "x*" in "axb" gives "", "x", "", "".
+fn find_all(re: Regex, t: text) -> list[Match] {
+  var out: list[Match] = []
+  var m = _machine(re)
+  var sc = Scan { pos: 0, not_empty_at: -1, done: false }
+  while _next(re, t, m, sc) { push(out, _make(re, t, m)) }
+  return out
+}
+
+// The texts of every match of re in t, as `find_all` finds them (cheaper when the groups are not needed).
+fn find_all_text(re: Regex, t: text) -> list[text] {
+  var out: list[text] = []
+  var m = _machine(re)
+  var sc = Scan { pos: 0, not_empty_at: -1, done: false }
+  while _next(re, t, m, sc) { push(out, substr(t, m.best[0], m.best[1])) }
+  return out
+}
+
+// How many matches `find_all` would give.
+fn count(re: Regex, t: text) -> int {
+  var n = 0
+  var m = _machine(re)
+  var sc = Scan { pos: 0, not_empty_at: -1, done: false }
+  while _next(re, t, m, sc) { n += 1 }
+  return n
+}
+
+// t with every match of re (as `find_all` finds them) replaced by `with`, in which $0 is the whole match,
+// $1 to $9 are groups (empty if the group took no part or does not exist), $$ is a dollar;
+// any other $ stands for itself.
+fn replace(re: Regex, t: text, with: text) -> text {
+  return _replace(re, t, with, -1)
+}
+
+// t with the first match of re replaced by `with`, written as for `replace`.
+fn replace_first(re: Regex, t: text, with: text) -> text {
+  return _replace(re, t, with, 1)
+}
+
+// t with every match of re replaced by what f gives for it.
+fn replace_with(re: Regex, t: text, f: fn(Match) -> text) -> text {
+  var parts: list[text] = []
+  var last = 0
+  var m = _machine(re)
+  var sc = Scan { pos: 0, not_empty_at: -1, done: false }
+  while _next(re, t, m, sc) {
+    push(parts, substr(t, last, m.best[0]))
+    push(parts, f(_make(re, t, m)))
+    last = m.best[1]
+  }
+  push(parts, substr(t, last, len(t)))
+  return join(parts, "")
+}
+
+// The pieces of t between the matches of re (as `find_all` finds them), as Python's `re.split` gives them for a
+// pattern without groups: split by "," of "a,,b" is ["a", "", "b"]; a match at an end gives an empty piece there.
+fn split(re: Regex, t: text) -> list[text] {
+  var out: list[text] = []
+  var last = 0
+  var m = _machine(re)
+  var sc = Scan { pos: 0, not_empty_at: -1, done: false }
+  while _next(re, t, m, sc) {
+    push(out, substr(t, last, m.best[0]))
+    last = m.best[1]
+  }
+  push(out, substr(t, last, len(t)))
+  return out
+}
+
+// The text of group i of a match (0 for the whole match); "" if it took no part or there is no group i.
+fn group(m: Match, i: int) -> text {
+  if i < 0 || i >= len(m.groups) { return "" }
+  return m.groups[i].text
+}
+
+// Whether group i of a match took part in it (false if there is no group i).
+fn took_part(m: Match, i: int) -> bool {
+  if i < 0 || i >= len(m.groups) { return false }
+  return m.groups[i].start >= 0
+}
+
+// Whether `pattern` matches anywhere in t; an error if the pattern is bad.
+fn matches(pattern: text, t: text) -> result[bool] {
+  let re = compile(pattern)?
+  return ok(is_match(re, t))
+}
+
+// The leftmost match of `pattern` in t, or `none`; an error if the pattern is bad.
+fn search(pattern: text, t: text) -> result[option[Match]] {
+  let re = compile(pattern)?
+  return ok(find(re, t))
+}
+
+// t with every match of `pattern` replaced by `with` (written as for `replace`); an error if the pattern is bad.
+fn substitute(pattern: text, t: text, with: text) -> result[text] {
+  let re = compile(pattern)?
+  return ok(replace(re, t, with))
+}
+
+// The pieces of t between the matches of `pattern`, as `split` gives them; an error if the pattern is bad.
+fn split_by(pattern: text, t: text) -> result[list[text]] {
+  let re = compile(pattern)?
+  return ok(split(re, t))
+}
+
+// An error message for byte position `at` of the pattern.
+fn _msg(at: int, what: text) -> text {
+  return "regex: " + what + " at position " + str(at)
+}
+
+// Alternatives separated by `|`, up to the end or a `)`.
+fn _parse_alt(mut p: Parser) -> result[Ast] {
+  var items: list[Ast] = [_parse_cat(p)?]
+  while p.pos < len(p.pat) && ord(p.pat, p.pos) == '|' {
+    p.pos += 1
+    push(items, _parse_cat(p)?)
+  }
+  if len(items) == 1 { return ok(items[0]) }
+  return ok(Ast.Alt(items))
+}
+
+// A sequence of repeated atoms, up to the end, a `|` or a `)`.
+fn _parse_cat(mut p: Parser) -> result[Ast] {
+  var items: list[Ast] = []
+  while p.pos < len(p.pat) {
+    let c = ord(p.pat, p.pos)
+    if c == '|' || c == ')' { break }
+    push(items, _parse_repeat(p)?)
+  }
+  if len(items) == 0 { return ok(Ast.Empty) }
+  if len(items) == 1 { return ok(items[0]) }
+  return ok(Ast.Cat(items))
+}
+
+// An atom with any quantifier after it.
+fn _parse_repeat(mut p: Parser) -> result[Ast] {
+  let atom = _parse_atom(p)?
+  if p.pos >= len(p.pat) { return ok(atom) }
+  let qat = p.pos
+  let c = ord(p.pat, p.pos)
+  var lo = 0
+  var hi = -1
+  if c == '*' {
+    p.pos += 1
+  } else if c == '+' {
+    lo = 1
+    p.pos += 1
+  } else if c == '?' {
+    hi = 1
+    p.pos += 1
+  } else if c == '{' {
+    let b = _brace(p.pat, p.pos)
+    if b.2 < 0 { return ok(atom) }
+    lo = b.0
+    hi = b.1
+    if lo > max_repeat || hi > max_repeat {
+      return err(_msg(qat, "repeat count above " + str(max_repeat)))
+    }
+    if hi >= 0 && lo > hi { return err(_msg(qat, "repeat {" + str(lo) + "," + str(hi) + "} has its minimum above its maximum")) }
+    p.pos = b.2
+  } else {
+    return ok(atom)
+  }
+  var greedy = true
+  if p.pos < len(p.pat) && ord(p.pat, p.pos) == '?' {
+    greedy = false
+    p.pos += 1
+  }
+  if p.pos < len(p.pat) {
+    let d = ord(p.pat, p.pos)
+    if d == '*' || d == '+' || d == '?' || (d == '{' && _brace(p.pat, p.pos).2 >= 0) {
+      return err(_msg(p.pos, "a repeat cannot follow a repeat"))
+    }
+  }
+  return ok(Ast.Repeat(atom, lo, hi, greedy))
+}
+
+// A counted repeat `{n}`, `{n,}`, `{,m}` or `{n,m}` starting at the `{` at byte i: (n, m or -1 for no limit,
+// the position after `}`), or a position of -1 if the text there is not one (it is then a literal `{`).
+fn _brace(pat: text, i: int) -> (int, int, int) {
+  var j = i + 1
+  var lo = 0
+  var digits = 0
+  while j < len(pat) && is_digit(ord(pat, j)) {
+    if lo <= 100000 { lo = lo * 10 + ord(pat, j) - '0' }
+    digits += 1
+    j += 1
+  }
+  if j < len(pat) && ord(pat, j) == '}' {
+    if digits == 0 { return (0, 0, -1) }
+    return (lo, lo, j + 1)
+  }
+  if j >= len(pat) || ord(pat, j) != ',' { return (0, 0, -1) }
+  j += 1
+  var hi = 0
+  var hdigits = 0
+  while j < len(pat) && is_digit(ord(pat, j)) {
+    if hi <= 100000 { hi = hi * 10 + ord(pat, j) - '0' }
+    hdigits += 1
+    j += 1
+  }
+  if j >= len(pat) || ord(pat, j) != '}' || digits + hdigits == 0 { return (0, 0, -1) }
+  if hdigits == 0 { return (lo, -1, j + 1) }
+  return (lo, hi, j + 1)
+}
+
+// One atom: a literal, `.`, a class, an escape, an anchor or a group.
+fn _parse_atom(mut p: Parser) -> result[Ast] {
+  let at = p.pos
+  let c = ord(p.pat, at)
+  p.pos += 1
+  match c {
+    '(' {
+      if p.depth >= max_depth { return err(_msg(at, "groups nested more than " + str(max_depth) + " deep")) }
+      if p.pos < len(p.pat) && ord(p.pat, p.pos) == '?' {
+        if p.pos + 1 < len(p.pat) && ord(p.pat, p.pos + 1) == ':' {
+          p.pos += 2
+          p.depth += 1
+          let inner = _parse_alt(p)?
+          p.depth -= 1
+          if p.pos >= len(p.pat) { return err(_msg(at, "missing ) for the group opened")) }
+          p.pos += 1
+          return ok(inner)
+        }
+        return err(_msg(at, "unsupported group syntax (? (only (?: is supported)"))
+      }
+      p.ngroups += 1
+      let index = p.ngroups
+      p.depth += 1
+      let inner = _parse_alt(p)?
+      p.depth -= 1
+      if p.pos >= len(p.pat) { return err(_msg(at, "missing ) for the group opened")) }
+      p.pos += 1
+      return ok(Ast.Capture(index, inner))
+    }
+    '[' { return _parse_class(p, at) }
+    '.' { return ok(Ast.Any(p.dotall)) }
+    '^' {
+      if p.multi { return ok(Ast.Assert(at_line_start)) }
+      return ok(Ast.Assert(at_start))
+    }
+    '$' {
+      if p.multi { return ok(Ast.Assert(at_line_end)) }
+      return ok(Ast.Assert(at_end))
+    }
+    '\\' { return _parse_escape(p, at) }
+    '*', '+', '?' { return err(_msg(at, "nothing to repeat before " + chr(c))) }
+    '{' {
+      if _brace(p.pat, at).2 >= 0 { return err(_msg(at, "nothing to repeat before {")) }
+      return ok(_literal(p, c))
+    }
+    else { return ok(_literal(p, c)) }
+  }
+}
+
+// A literal byte; a set of both cases for a letter when matching ignores case.
+fn _literal(mut p: Parser, c: int) -> Ast {
+  if p.icase && is_alpha(c) {
+    var set = repeat(false, 256)
+    set[c] = true
+    _fold(set)
+    return Ast.Set(_add_set(p, set))
+  }
+  return Ast.Byte(c)
+}
+
+// Adds a byte set to the parser's table and gives its number.
+fn _add_set(mut p: Parser, set: list[bool]) -> int {
+  let idx = len(p.sets) / 256
+  extend(p.sets, set)
+  return idx
+}
+
+// Adds the other case of every ASCII letter in a set.
+fn _fold(mut set: list[bool]) {
+  for c in 'A'..'Z' + 1 {
+    if set[c] || set[c + 32] {
+      set[c] = true
+      set[c + 32] = true
+    }
+  }
+}
+
+// Whether byte c is a word byte: an ASCII letter, digit or `_`.
+fn _is_word(c: int) -> bool {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+// Adds to a set the bytes of class escape `\e` (d, w, s or their negations D, W, S).
+fn _add_class(mut set: list[bool], e: int) {
+  for b in 0..256 {
+    var yes = false
+    if e == 'd' || e == 'D' {
+      yes = b >= '0' && b <= '9'
+    } else if e == 'w' || e == 'W' {
+      yes = _is_word(b)
+    } else {
+      yes = b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12 || b == 11
+    }
+    if e == 'D' || e == 'W' || e == 'S' { yes = !yes }
+    if yes { set[b] = true }
+  }
+}
+
+// Whether e is the letter of a class escape.
+fn _is_class_escape(e: int) -> bool {
+  return e == 'd' || e == 'w' || e == 's' || e == 'D' || e == 'W' || e == 'S'
+}
+
+// The byte that escape `\e` stands for (p is just after e; `\xHH` reads two hex digits more), or an error.
+fn _escape_byte(mut p: Parser, at: int, e: int) -> result[int] {
+  match e {
+    'n' { return ok(10) }
+    't' { return ok(9) }
+    'r' { return ok(13) }
+    'f' { return ok(12) }
+    'v' { return ok(11) }
+    '0' { return ok(0) }
+    'x' {
+      if p.pos + 2 > len(p.pat) { return err(_msg(at, "\\x needs two hex digits")) }
+      let h = _hex(ord(p.pat, p.pos))
+      let l = _hex(ord(p.pat, p.pos + 1))
+      if h < 0 || l < 0 { return err(_msg(at, "\\x needs two hex digits")) }
+      p.pos += 2
+      return ok(h * 16 + l)
+    }
+    else {
+      if (e >= 'a' && e <= 'z') || (e >= 'A' && e <= 'Z') || (e >= '0' && e <= '9') {
+        return err(_msg(at, "unknown escape \\" + chr(e)))
+      }
+      return ok(e)
+    }
+  }
+}
+
+// The value of a hex digit, or -1.
+fn _hex(c: int) -> int {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+  if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+  return -1
+}
+
+// An escape outside a class (p is just after the backslash at `at`).
+fn _parse_escape(mut p: Parser, at: int) -> result[Ast] {
+  if p.pos >= len(p.pat) { return err(_msg(at, "the pattern ends with a backslash")) }
+  let e = ord(p.pat, p.pos)
+  p.pos += 1
+  if _is_class_escape(e) {
+    var set = repeat(false, 256)
+    _add_class(set, e)
+    return ok(Ast.Set(_add_set(p, set)))
+  }
+  match e {
+    'b' { return ok(Ast.Assert(at_word)) }
+    'B' { return ok(Ast.Assert(at_not_word)) }
+    'A' { return ok(Ast.Assert(at_start)) }
+    'z', 'Z' { return ok(Ast.Assert(at_text_end)) }
+    else {
+      let b = _escape_byte(p, at, e)?
+      return ok(_literal(p, b))
+    }
+  }
+}
+
+// A class `[...]` (p is just after the `[` at `at`).
+fn _parse_class(mut p: Parser, at: int) -> result[Ast] {
+  let n = len(p.pat)
+  var set = repeat(false, 256)
+  var negate = false
+  if p.pos < n && ord(p.pat, p.pos) == '^' {
+    negate = true
+    p.pos += 1
+  }
+  var first = true
+  while true {
+    if p.pos >= n { return err(_msg(at, "missing ] for the class opened")) }
+    let c = ord(p.pat, p.pos)
+    if c == ']' && !first {
+      p.pos += 1
+      break
+    }
+    first = false
+    let item_at = p.pos
+    var lo = c
+    p.pos += 1
+    if c == '\\' {
+      if p.pos >= n { return err(_msg(item_at, "the pattern ends with a backslash")) }
+      let e = ord(p.pat, p.pos)
+      p.pos += 1
+      if _is_class_escape(e) {
+        _add_class(set, e)
+        continue
+      }
+      lo = _escape_byte(p, item_at, e)?
+    }
+    if p.pos + 1 < n && ord(p.pat, p.pos) == '-' && ord(p.pat, p.pos + 1) != ']' {
+      p.pos += 1
+      let hi_at = p.pos
+      var hi = ord(p.pat, p.pos)
+      p.pos += 1
+      if hi == '\\' {
+        if p.pos >= n { return err(_msg(hi_at, "the pattern ends with a backslash")) }
+        let e = ord(p.pat, p.pos)
+        p.pos += 1
+        if _is_class_escape(e) { return err(_msg(hi_at, "a range cannot end in a class escape")) }
+        hi = _escape_byte(p, hi_at, e)?
+      }
+      if hi < lo { return err(_msg(item_at, "range " + substr(p.pat, item_at, p.pos) + " runs backwards")) }
+      for b in lo..hi + 1 { set[b] = true }
+    } else {
+      set[lo] = true
+    }
+  }
+  if p.icase { _fold(set) }
+  if negate {
+    for b in 0..256 { set[b] = !set[b] }
+  }
+  return ok(Ast.Set(_add_set(p, set)))
+}
+
+// Whether an Ast can match without consuming a byte.
+fn _nullable(node: Ast) -> bool {
+  match node {
+    Empty, Assert(_) { return true }
+    Byte(_), Set(_), Any(_) { return false }
+    Capture(_, inner) { return _nullable(inner) }
+    Cat(items) {
+      for it in items { if !_nullable(it) { return false } }
+      return true
+    }
+    Alt(items) {
+      for it in items { if _nullable(it) { return true } }
+      return false
+    }
+    Repeat(inner, lo, _, _) { return lo == 0 || _nullable(inner) }
+  }
+}
+
+// Adds to `first` every byte a match of the Ast can begin with, and says whether it can match empty.
+fn _first(node: Ast, sets: list[bool], mut first: list[bool]) -> bool {
+  match node {
+    Empty, Assert(_) { return true }
+    Byte(c) {
+      first[c] = true
+      return false
+    }
+    Set(i) {
+      for b in 0..256 { if sets[i * 256 + b] { first[b] = true } }
+      return false
+    }
+    Any(nl) {
+      for b in 0..256 { if nl || b != 10 { first[b] = true } }
+      return false
+    }
+    Capture(_, inner) { return _first(inner, sets, first) }
+    Cat(items) {
+      for it in items { if !_first(it, sets, first) { return false } }
+      return true
+    }
+    Alt(items) {
+      var any = false
+      for it in items { if _first(it, sets, first) { any = true } }
+      return any
+    }
+    Repeat(inner, lo, _, _) { return _first(inner, sets, first) || lo == 0 }
+  }
+}
+
+// The literal bytes every match must begin with ("" if none are known).
+fn _prefix(node: Ast) -> text {
+  match node {
+    Byte(c) { return chr(c) }
+    Capture(_, inner) { return _prefix(inner) }
+    Cat(items) {
+      var parts: list[text] = []
+      for it in items {
+        match it {
+          Byte(c) { push(parts, chr(c)) }
+          else {
+            push(parts, _prefix(it))
+            return join(parts, "")
+          }
+        }
+      }
+      return join(parts, "")
+    }
+    else { return "" }
+  }
+}
+
+// Whether every match must begin at the start of the text (the pattern begins with `^` or `\A`, without "m").
+fn _anchored(node: Ast) -> bool {
+  match node {
+    Assert(k) { return k == at_start }
+    Capture(_, inner) { return _anchored(inner) }
+    Cat(items) { return len(items) > 0 && _anchored(items[0]) }
+    Alt(items) {
+      for it in items { if !_anchored(it) { return false } }
+      return true
+    }
+    else { return false }
+  }
+}
+
+// Appends an instruction.
+fn _emit(mut g: Prog, op: int, a: int, b: int, c: int) {
+  push(g.op, op)
+  push(g.ax, a)
+  push(g.bx, b)
+  push(g.cx, c)
+}
+
+// Appends the instructions for an Ast.
+fn _gen(mut g: Prog, node: Ast) {
+  if len(g.op) > max_program {
+    g.too_big = true
+    return
+  }
+  match node {
+    Empty { }
+    Byte(c) { _emit(g, op_byte, c, 0, 0) }
+    Set(i) { _emit(g, op_set, i, 0, 0) }
+    Any(nl) {
+      if nl { _emit(g, op_anynl, 0, 0, 0) } else { _emit(g, op_any, 0, 0, 0) }
+    }
+    Assert(k) { _emit(g, op_assert, k, 0, 0) }
+    Capture(i, inner) {
+      _emit(g, op_save, 2 * i, 0, 0)
+      _gen(g, inner)
+      _emit(g, op_save, 2 * i + 1, 0, 0)
+    }
+    Cat(items) {
+      for it in items { _gen(g, it) }
+    }
+    Alt(items) {
+      var jumps: list[int] = []
+      for k in 0..len(items) - 1 {
+        let s = len(g.op)
+        _emit(g, op_split, s + 1, 0, 0)
+        _gen(g, items[k])
+        push(jumps, len(g.op))
+        _emit(g, op_jmp, 0, 0, 0)
+        g.bx[s] = len(g.op)
+      }
+      _gen(g, items[len(items) - 1])
+      let end = len(g.op)
+      for j in jumps { g.ax[j] = end }
+    }
+    Repeat(inner, lo, hi, greedy) { _gen_repeat(g, inner, lo, hi, greedy) }
+  }
+}
+
+// Appends the instructions for `inner` repeated lo to hi times (hi -1: no limit). A loop whose body can match
+// empty records where each pass began and leaves after an empty pass, as Perl does, instead of looping again.
+fn _gen_repeat(mut g: Prog, inner: Ast, lo: int, hi: int, greedy: bool) {
+  for k in 0..lo {
+    if g.too_big { return }
+    _gen(g, inner)
+  }
+  if hi == -1 {
+    let head = len(g.op)
+    _emit(g, op_split, 0, 0, 0)
+    let nullable = _nullable(inner)
+    var reg = -1
+    if nullable {
+      reg = g.base + g.nregs
+      g.nregs += 1
+      _emit(g, op_save, reg, 0, 0)
+    }
+    _gen(g, inner)
+    let back = len(g.op)
+    if nullable { _emit(g, op_loop, head, 0, reg) } else { _emit(g, op_jmp, head, 0, 0) }
+    let exit = len(g.op)
+    if nullable { g.bx[back] = exit }
+    if greedy {
+      g.ax[head] = head + 1
+      g.bx[head] = exit
+    } else {
+      g.ax[head] = exit
+      g.bx[head] = head + 1
+    }
+    return
+  }
+  var splits: list[int] = []
+  for k in lo..hi {
+    if g.too_big { return }
+    push(splits, len(g.op))
+    _emit(g, op_split, 0, 0, 0)
+    _gen(g, inner)
+  }
+  let end = len(g.op)
+  for s in splits {
+    if greedy {
+      g.ax[s] = s + 1
+      g.bx[s] = end
+    } else {
+      g.ax[s] = end
+      g.bx[s] = s + 1
+    }
+  }
+}
+
+// Fresh working memory for searching with re.
+fn _machine(re: Regex) -> Machine {
+  let np = len(re.op)
+  let ns = re.nslots
+  return Machine {
+    pcs: repeat(0, 2 * np),
+    caps: repeat(-1, 2 * np * ns),
+    cnt: [0, 0],
+    mark: repeat(-1, np),
+    gen: 0,
+    tc: repeat(-1, ns),
+    stack: [],
+    best: repeat(-1, ns)
+  }
+}
+
+// Whether assertion `kind` holds at byte position `pos` of t.
+fn _holds(kind: int, t: text, pos: int) -> bool {
+  let n = len(t)
+  if kind == at_start { return pos == 0 }
+  if kind == at_end { return pos == n || (pos == n - 1 && ord(t, pos) == 10) }
+  if kind == at_line_start { return pos == 0 || ord(t, pos - 1) == 10 }
+  if kind == at_line_end { return pos == n || ord(t, pos) == 10 }
+  if kind == at_text_end { return pos == n }
+  let before = pos > 0 && _is_word(ord(t, pos - 1))
+  let after = pos < n && _is_word(ord(t, pos))
+  if kind == at_word { return before != after }
+  return before == after
+}
+
+// Adds to thread list l the threads reached from instruction `start` at position pos without consuming a byte,
+// in priority order, each with the slots in m.tc as changed on its way (m.tc is as it was afterwards).
+fn _add(mut m: Machine, re: Regex, l: int, start: int, pos: int, t: text) {
+  let np = len(re.op)
+  let ns = re.nslots
+  push(m.stack, start)
+  push(m.stack, 0)
+  while len(m.stack) > 0 {
+    let b = pop(m.stack)
+    let a = pop(m.stack)
+    if a < 0 {
+      m.tc[-a - 1] = b
+      continue
+    }
+    var pc = a
+    while true {
+      if m.mark[pc] == m.gen { break }
+      m.mark[pc] = m.gen
+      let op = re.op[pc]
+      if op == op_jmp {
+        pc = re.ax[pc]
+      } else if op == op_split {
+        push(m.stack, re.bx[pc])
+        push(m.stack, 0)
+        pc = re.ax[pc]
+      } else if op == op_save {
+        let s = re.ax[pc]
+        push(m.stack, -s - 1)
+        push(m.stack, m.tc[s])
+        m.tc[s] = pos
+        pc += 1
+      } else if op == op_assert {
+        if !_holds(re.ax[pc], t, pos) { break }
+        pc += 1
+      } else if op == op_loop {
+        if m.tc[re.cx[pc]] == pos { pc = re.bx[pc] } else { pc = re.ax[pc] }
+      } else {
+        let k = m.cnt[l]
+        let slot = l * np + k
+        m.pcs[slot] = pc
+        let off = slot * ns
+        for s in 0..ns { m.caps[off + s] = m.tc[s] }
+        m.cnt[l] = k + 1
+        break
+      }
+    }
+  }
+}
+
+// Searches t for a match of re that begins at `start` (if `anchored`) or after it, ends at the end of t
+// (if `must_end`), and is not an empty match at `not_empty_at`. On success the slots of the match are in m.best.
+// With `quick` it stops at the first match found, which then need not be the preferred one.
+fn _search(re: Regex, t: text, start: int, anchored: bool, must_end: bool, not_empty_at: int, quick: bool, mut m: Machine) -> bool {
+  let n = len(t)
+  let np = len(re.op)
+  let ns = re.nslots
+  let anch = anchored || re.anchored
+  let skip = !anch && (len(re.prefix) > 0 || re.use_first)
+  var cur = 0
+  m.cnt[0] = 0
+  m.cnt[1] = 0
+  m.gen += 1
+  var matched = false
+  var pos = start
+  while true {
+    if !matched && (!anch || pos == start) {
+      if skip && m.cnt[cur] == 0 {
+        if len(re.prefix) > 0 {
+          let q = @find(t, re.prefix, pos)
+          if q < 0 { return false }
+          pos = q
+        } else {
+          while pos < n && !re.first[ord(t, pos)] { pos += 1 }
+          if pos >= n { return false }
+        }
+      }
+      for s in 0..ns { m.tc[s] = -1 }
+      _add(m, re, cur, 0, pos, t)
+    }
+    let cn = m.cnt[cur]
+    m.gen += 1
+    if cn == 0 {
+      if matched || anch || pos >= n { break }
+      pos += 1
+      continue
+    }
+    let nx = 1 - cur
+    m.cnt[nx] = 0
+    let c = if pos < n { ord(t, pos) } else { -1 }
+    var j = 0
+    while j < cn {
+      let pc = m.pcs[cur * np + j]
+      let op = re.op[pc]
+      var step = false
+      if op == op_byte {
+        step = c == re.ax[pc]
+      } else if op == op_set {
+        step = c >= 0 && re.sets[re.ax[pc] * 256 + c]
+      } else if op == op_any {
+        step = c >= 0 && c != 10
+      } else if op == op_anynl {
+        step = c >= 0
+      } else if op == op_match {
+        let off = (cur * np + j) * ns
+        if (!must_end || pos == n) && !(pos == not_empty_at && m.caps[off] == pos) {
+          for s in 0..ns { m.best[s] = m.caps[off + s] }
+          matched = true
+          if quick { return true }
+          break
+        }
+      }
+      if step {
+        let off = (cur * np + j) * ns
+        for s in 0..ns { m.tc[s] = m.caps[off + s] }
+        _add(m, re, nx, pc + 1, pos + 1, t)
+      }
+      j += 1
+    }
+    if pos >= n { break }
+    cur = nx
+    pos += 1
+  }
+  return matched
+}
+
+// Finds the next match of a scan through t, leaving its slots in m.best; false when there are no more.
+fn _next(re: Regex, t: text, mut m: Machine, mut sc: Scan) -> bool {
+  if sc.done || sc.pos > len(t) { return false }
+  if !_search(re, t, sc.pos, false, false, sc.not_empty_at, false, m) {
+    sc.done = true
+    return false
+  }
+  let s = m.best[0]
+  let e = m.best[1]
+  sc.pos = e
+  sc.not_empty_at = if s == e { e } else { -1 }
+  return true
+}
+
+// The Match for the slots in m.best.
+fn _make(re: Regex, t: text, m: Machine) -> Match {
+  var gs: list[Group] = []
+  for g in 0..re.groups + 1 {
+    let s = m.best[2 * g]
+    let e = m.best[2 * g + 1]
+    if s >= 0 && e >= s {
+      push(gs, Group { start: s, end: e, text: substr(t, s, e) })
+    } else {
+      push(gs, Group { start: -1, end: -1, text: "" })
+    }
+  }
+  return Match { start: gs[0].start, end: gs[0].end, text: gs[0].text, groups: gs }
+}
+
+// A replacement template as pieces: (literal text, -1) or ("", group number).
+fn _template(with: text) -> list[(text, int)] {
+  var out: list[(text, int)] = []
+  var from = 0
+  var i = 0
+  while i < len(with) {
+    if ord(with, i) == '$' && i + 1 < len(with) {
+      let d = ord(with, i + 1)
+      if d == '$' || is_digit(d) {
+        if i > from { push(out, (substr(with, from, i), -1)) }
+        if d == '$' { push(out, ("$", -1)) } else { push(out, ("", d - '0')) }
+        i += 2
+        from = i
+        continue
+      }
+    }
+    i += 1
+  }
+  if len(with) > from { push(out, (substr(with, from, len(with)), -1)) }
+  return out
+}
+
+// t with up to `limit` matches (-1: all) replaced by the template `with`.
+fn _replace(re: Regex, t: text, with: text, limit: int) -> text {
+  let tpl = _template(with)
+  var parts: list[text] = []
+  var last = 0
+  var done = 0
+  var m = _machine(re)
+  var sc = Scan { pos: 0, not_empty_at: -1, done: false }
+  while done != limit && _next(re, t, m, sc) {
+    push(parts, substr(t, last, m.best[0]))
+    for piece in tpl {
+      let g = piece.1
+      if g < 0 {
+        push(parts, piece.0)
+      } else if g <= re.groups {
+        let s = m.best[2 * g]
+        let e = m.best[2 * g + 1]
+        if s >= 0 && e >= s { push(parts, substr(t, s, e)) }
+      }
+    }
+    last = m.best[1]
+    done += 1
+  }
+  push(parts, substr(t, last, len(t)))
+  return join(parts, "")
+}

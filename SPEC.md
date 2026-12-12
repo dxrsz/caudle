@@ -309,7 +309,8 @@ test money::percent_rounds_down {
 | `args()`, `env(name)` | Arguments after `--` under `caudle run`; an environment variable or `""`. |
 | `read_file(p)` → `result[text]`; `write_file(p, t)`, `append_file(p, t)` → `result[int]` | |
 | `file_exists(p)`, `list_dir(p)` → `result[list[text]]`, `remove_file(p)` → `result[int]` | |
-| `now()`, `clock()` | Unix seconds (int); monotonic seconds (float). |
+| `is_dir(p)`; `file_size(p)`, `file_modified(p)` (Unix seconds), `make_dir(p)` (with parents), `remove_dir(p)` (empty only), `rename_file(from, to)` → `result[int]` | |
+| `now()`, `clock()` | Unix seconds (int); monotonic seconds (float). `sleep(0.5)` waits (float seconds). |
 | `fault(t)`, `exit(code)` | Stop with `fault: t` on stderr, exit code 2; exit with `code`. Either may stand where a value is wanted. |
 
 A fault under `caudle run` also names the function and line. Output printed before a fault is kept.
@@ -392,6 +393,15 @@ All of the above are plain names. Larger modules are called with their scope. `c
 | `random::` | `var r = random::rng(seed)`; `below(r, n)`, `randint(r, lo, hi)`, `random(r)`, `chance(r, p)`, `gauss(r, mu, sigma)`, `shuffle(r, mut xs)`; `choice(r, xs)`, `sample(r, xs, k)` (results). Deterministic per seed. |
 | `sorted::` | Ordered map with int keys: `var m: sorted::Map[V] = sorted::new()`; `set(m, k, v)`, `remove`, `get(m, k, default)`, `find(m, k) -> option[V]`, `has`, `size`, `keys`, `values`, `entries`, `range(m, from, to)`, `first`, `last`, `at_or_after(m, k)`, `at_or_before(m, k)` (→ `option[(int, V)]`). Compare with `sorted::same(a, b)`, not `==`. |
 | `sorted_text::` | The same with text keys (byte order). |
+| `fs::` | Files a piece at a time: `open(p)`, `create(p)`, `append(p)` → `result[File]`; `read(f, n)` → `result[text]` ("" at end), `read_line(f)` → `result[option[text]]`, `write(f, t)`, `close(f)`; `each_line(p, |l| keep_going)`; `walk(dir)` → all files below; `copy(a, b)`, `remove_tree(dir)`; `join(dir, name)`, `base_name`, `dir_name`, `extension`. |
+| `proc::` | `run(args)`, `run_with(args, stdin)`, `shell(line)` → `result[Output]` (`code`, `out`, `err`); `output(args)` → `result[text]` (error unless exit 0). No shell unless `shell`. |
+| `net::` | TCP: `connect(host, port)` → `result[Conn]`; `listen(host, port)` → `result[Listener]` (host `""` all addresses, port 0 any: `port(l)`), `accept(l)`; `read(c, n)` ("" when closed), `read_exact(c, n)`, `read_line(c)` → `result[option[text]]`, `read_all(c)`, `write(c, t)`, `close(c)`, `close_listener(l)`, `set_timeout(c, secs)`, `peer(c)`. |
+| `task::` | Threads: `let t = task::spawn(|| work(x))` → `Task[T]`, `join(t)` → `T` (once), `join_all(ts)`, `is_done(t)`; `task::start(|| serve(c))` for one nobody joins. A task has its own copy of everything it changes and sees contexts as at its start; share through channels. A fault in any task ends the program; `main` returning ends it too. Only in a built program (`caudle run` builds one when `main` reaches these); a `test` cannot start tasks. |
+| `chan::` | `let c: Chan[T] = chan::new()` (or `bounded(n)`: senders wait when full); `send(c, v)` → `bool` (false if closed), `recv(c)` → `option[T]` (waits; `none` once closed and empty), `recv_within(c, secs)`, `close(c)`, `is_closed(c)`, `waiting(c)`, `drain(c)` → `list[T]`. Many senders and receivers; to wait on several things, have each send into one channel. |
+| `regex::` | `compile(p)` / `compile_with(p, "ims")` → `result[Regex]`; `is_match`, `full_match`, `find(re, t)` → `option[Match]` (`start`, `end`, `text`, `groups`; `group(m, i)`), `find_all`, `find_all_text`, `count`, `replace(re, t, "$2-$1")`, `replace_first`, `replace_with(re, t, f)`, `split`, `escape(t)`; one-shot `matches(p, t)`, `search`, `substitute`, `split_by` → results. Perl syntax without backreferences or lookaround; bytes, not Unicode; linear time. |
+| `tz::` | `load("Europe/Berlin")`, `local()` → `result[Zone]`; `utc()`, `fixed(secs, abbr)`; `offset_at(z, unix)`, `abbreviation_at`, `is_dst_at`; `to_local(z, dt)`, `from_local(z, wall)` → result (skipped time: error; repeated: earlier; `from_local_with(z, wall, later)`, `from_local_shift`); `format(z, dt, pattern)` (+ `%z %:z %Z`), `iso(z, dt)`. Reads the system zone database. |
+| `bin::` | Binary data in a text: `u8 u16le u16be u32le u32be u64le u64be` and `i…`, `f32le f64le …` `(t, at)`; `pack_u16le(n)` … → text; `hex`, `from_hex`, `base64`, `from_base64`, `base64url`, `from_base64url` (decoders → result); `xor`, `concat`, `fill(byte, n)`, `equal_ct`; `uvarint`, `read_uvarint(t, at)` → `result[(value, next)]`. |
+| `hash::` | `sha256(t)` → 32 raw bytes, `sha256_hex`; `sha1`, `md5` (+ `_hex`); `hmac_sha256(key, msg)` (+ `_hex`), `hmac_sha1`; `crc32(t)`, `adler32`, `fnv1a64` → int; streaming `sha256_new()`, `sha256_update(mut s, t)`, `sha256_finish(s)`. |
 
 ## Traps
 

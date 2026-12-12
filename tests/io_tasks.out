@@ -1,0 +1,13 @@
+200 200 65795 202 0 false
+none false true
+[0, 1, 4, 9, 16, 25, 36, 49]
+true 1225 50
+["HELLO 0", "AGAIN"]
+["HELLO 1", "AGAIN"]
+["HELLO 2", "AGAIN"]
+["HELLO 3", "AGAIN"]
+["HELLO 4", "AGAIN"]
+["HELLO 5", "AGAIN"]
+true err("cannot connect: Connection refused")
+err("timed out") true
+true

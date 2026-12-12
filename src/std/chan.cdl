@@ -1,0 +1,61 @@
+scope std::chan
+
+// A channel: a queue that tasks send values of type T into and take them out of, in order. Any number of tasks may send and any number receive; each value goes to one receiver. A channel is a small value: pass it to the tasks that use it.
+struct Chan[T] { id: int, none: list[T] }
+
+// A channel with no limit: `let jobs: Chan[Job] = chan::new()`. Sending never waits.
+fn new[T]() -> Chan[T] {
+  let none: list[T] = []
+  return Chan { id: chan_new(0), none: none }
+}
+
+// A channel that holds at most limit values: a sender waits while it is full.
+fn bounded[T](limit: int) -> Chan[T] {
+  let none: list[T] = []
+  return Chan { id: chan_new(max(limit, 1)), none: none }
+}
+
+// Sends a value. False if the channel has been closed (the value is not sent).
+fn send[T](c: Chan[T], v: T) -> bool {
+  return chan_send(c.id, [v])
+}
+
+// The next value, waiting for one; none once the channel is closed and empty. `while true { match chan::recv(c) { some(v) { ... } none { break } } }`
+fn recv[T](c: Chan[T]) -> option[T] {
+  let got = chan_recv(c.id, -1.0, c.none)
+  if len(got) == 0 { return none }
+  return some(got[0])
+}
+
+// The next value if one arrives within seconds; none if none did, or the channel is closed and empty (`is_closed` tells which). 0.0 does not wait.
+fn recv_within[T](c: Chan[T], seconds: float) -> option[T] {
+  let got = chan_recv(c.id, max(seconds, 0.0), c.none)
+  if len(got) == 0 { return none }
+  return some(got[0])
+}
+
+// Closes a channel: nothing more can be sent; what was sent can still be received.
+fn close[T](c: Chan[T]) {
+  chan_close(c.id)
+}
+
+// Whether a channel is closed and empty.
+fn is_closed[T](c: Chan[T]) -> bool {
+  return chan_closed(c.id)
+}
+
+// How many values are waiting in a channel.
+fn waiting[T](c: Chan[T]) -> int {
+  return chan_len(c.id)
+}
+
+// Every value until the channel is closed, as a list.
+fn drain[T](c: Chan[T]) -> list[T] {
+  var out: list[T] = []
+  while true {
+    let got = chan_recv(c.id, -1.0, c.none)
+    if len(got) == 0 { break }
+    push(out, got[0])
+  }
+  return out
+}

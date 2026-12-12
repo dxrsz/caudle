@@ -1,0 +1,19 @@
+ok(3) true false ok(0)
+ok(54) true err("no such file: ROOT/a/b/c/lines.txt.none")
+ok(some("line 0")) ok("line") ok(some(" 1"))
+32 ok("") ok(1)
+ok(6) err("no such file: ROOT/a/b/c/lines.txtx")
+ok(300005) ok(300005)
+1198 298808 ok(1)
+true
+ok(1) err("no such file: ROOT/a/big.bin") false
+true
+c.txt a/b . / gz true true
+err("the directory is not empty: ROOT/a") ok() false err("no such directory: ROOT/a")
+err("no such file: ROOT/nothing")
+ok(proc::Output { code: 0, out: "hello a b\n", err: "" })
+ok(proc::Output { code: 0, out: "SHOUT\n", err: "" })
+3 out err
+err("cannot run no-such-program-here: No such file or directory") err("sh exited with 2: ")
+true 640000
+true

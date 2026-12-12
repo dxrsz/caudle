@@ -1,0 +1,147 @@
+scope std::fs
+
+// An open file. Whole files are simpler with the built-ins `read_file`, `write_file` and `append_file`; open one to read or write it a piece at a time.
+struct File { handle: int }
+
+// Opens a file to read from its start.
+fn open(path: text) -> result[File] {
+  return ok(File { handle: open_file(path, "r")? })
+}
+
+// Opens a file to write, emptying it first (and making it if it is not there).
+fn create(path: text) -> result[File] {
+  return ok(File { handle: open_file(path, "w")? })
+}
+
+// Opens a file to add to its end (making it if it is not there).
+fn append(path: text) -> result[File] {
+  return ok(File { handle: open_file(path, "a")? })
+}
+
+// Up to n bytes from where the file was last read to; "" at its end.
+fn read(f: File, n: int) -> result[text] {
+  return h_read(f.handle, n)
+}
+
+// The next line without its line break (and without a `\r` before it); none at the end of the file.
+fn read_line(f: File) -> result[option[text]] {
+  let line = h_read_line(f.handle)?
+  if line == "" { return ok(none) }
+  return ok(some(_chomp(line)))
+}
+
+// Writes t at the end of what was written so far; gives the number of bytes.
+fn write(f: File, t: text) -> result[int] {
+  return h_write(f.handle, t)
+}
+
+// Closes a file. Reading or writing it afterwards is a fault.
+fn close(f: File) -> result[int] {
+  return h_close(f.handle)
+}
+
+// A line without the line break at its end.
+fn _chomp(line: text) -> text {
+  var n = len(line)
+  if n > 0 && ord(line, n - 1) == '\n' { n -= 1 }
+  if n > 0 && ord(line, n - 1) == '\r' { n -= 1 }
+  return substr(line, 0, n)
+}
+
+// Calls each(line) for every line of a file, reading it a piece at a time; stops early when each gives false. Gives the number of lines read.
+fn each_line(path: text, each: fn(text) -> bool) -> result[int] {
+  let f = open(path)?
+  var n = 0
+  while true {
+    let line = h_read_line(f.handle)
+    match line {
+      err(e) {
+        close(f)?
+        return err(e)
+      }
+      ok(t) {
+        if t == "" { break }
+        n += 1
+        if !each(_chomp(t)) { break }
+      }
+    }
+  }
+  close(f)?
+  return ok(n)
+}
+
+// Two parts of a path joined by one `/`.
+fn join(dir: text, name: text) -> text {
+  if dir == "" { return name }
+  if starts_with(name, "/") { return name }
+  if ends_with(dir, "/") { return dir + name }
+  return dir + "/" + name
+}
+
+// The last part of a path: `base_name("a/b/c.txt")` is `c.txt`.
+fn base_name(path: text) -> text {
+  var end = len(path)
+  while end > 1 && ord(path, end - 1) == '/' { end -= 1 }
+  var at = end
+  while at > 0 && ord(path, at - 1) != '/' { at -= 1 }
+  return substr(path, at, end)
+}
+
+// A path without its last part: `dir_name("a/b/c.txt")` is `a/b`; `.` when there is no directory in it.
+fn dir_name(path: text) -> text {
+  var end = len(path)
+  while end > 1 && ord(path, end - 1) == '/' { end -= 1 }
+  while end > 0 && ord(path, end - 1) != '/' { end -= 1 }
+  if end == 0 { return "." }
+  while end > 1 && ord(path, end - 1) == '/' { end -= 1 }
+  return substr(path, 0, end)
+}
+
+// What follows the last dot of a path's last part, without the dot: `extension("a/b.tar.gz")` is `gz`; "" when there is none.
+fn extension(path: text) -> text {
+  let name = base_name(path)
+  var at = len(name)
+  while at > 0 && ord(name, at - 1) != '.' { at -= 1 }
+  if at <= 1 { return "" }
+  return substr(name, at, len(name))
+}
+
+// Every file under a directory, at any depth, as paths starting with dir, in order. Directories themselves are not listed.
+fn walk(dir: text) -> result[list[text]] {
+  var out: list[text] = []
+  _walk(dir, out)?
+  return ok(out)
+}
+
+fn _walk(dir: text, mut out: list[text]) -> result {
+  for name in list_dir(dir)? {
+    let path = join(dir, name)
+    if is_dir(path) { _walk(path, out)? } else { push(out, path) }
+  }
+  return ok()
+}
+
+// Copies a file a piece at a time; gives the number of bytes.
+fn copy(from: text, to: text) -> result[int] {
+  let a = open(from)?
+  let b = create(to)?
+  var n = 0
+  while true {
+    let piece = read(a, 65536)?
+    if piece == "" { break }
+    n += write(b, piece)?
+  }
+  close(a)?
+  close(b)?
+  return ok(n)
+}
+
+// Removes a directory and everything in it.
+fn remove_tree(dir: text) -> result {
+  for name in list_dir(dir)? {
+    let path = join(dir, name)
+    if is_dir(path) { remove_tree(path)? } else { remove_file(path)? }
+  }
+  remove_dir(dir)?
+  return ok()
+}

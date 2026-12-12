@@ -1,0 +1,132 @@
+struct Job { id: int, words: list[text] }
+struct Done { id: int, total: int, by: int }
+context who: text = "main"
+
+fn work(jobs: chan::Chan[Job], out: chan::Chan[Done], n: int) -> int {
+  var did = 0
+  while true {
+    match chan::recv(jobs) {
+      some(j) {
+        var total = 0
+        var ws = j.words
+        push(ws, who)
+        for w in ws { total += len(w) }
+        chan::send(out, Done { id: j.id, total: total, by: n })
+        did += 1
+      }
+      none { break }
+    }
+  }
+  return did
+}
+
+fn serve(l: net::Listener) -> int {
+  var served = 0
+  while true {
+    match net::accept(l) {
+      err(e) { break }
+      ok(c) {
+        served += 1
+        task::start(|| echo(c))
+      }
+    }
+  }
+  return served
+}
+
+fn echo(c: net::Conn) {
+  while true {
+    match net::read_line(c) {
+      ok(got) {
+        match got {
+          some(line) {
+            if line == "quit" { break }
+            let sent = net::write(c, upper(line) + "\n")
+          }
+          none { break }
+        }
+      }
+      err(e) { break }
+    }
+  }
+  let closed = net::close(c)
+}
+
+fn ask(port: int, lines: list[text]) -> list[text] {
+  var out: list[text] = []
+  match net::connect("127.0.0.1", port) {
+    err(e) { return [e] }
+    ok(c) {
+      for l in lines {
+        let sent = net::write(c, l + "\n")
+        match net::read_line(c) {
+          ok(got) { push(out, value_or(got, "(closed)")) }
+          err(e) { push(out, e) }
+        }
+      }
+      let sent = net::write(c, "quit\n")
+      let closed = net::close(c)
+    }
+  }
+  return out
+}
+
+fn main() {
+  // a pool of workers fed by one channel, answering on another
+  let jobs: chan::Chan[Job] = chan::new()
+  let out: chan::Chan[Done] = chan::new()
+  var shared = ["alpha", "beta"]
+  var workers: list[task::Task[int]] = []
+  with who = "ctx" {
+    for n in 0..4 { push(workers, task::spawn(|| work(jobs, out, n))) }
+  }
+  for i in 0..200 {
+    push(shared, "w" + str(i))
+    chan::send(jobs, Job { id: i, words: shared })
+  }
+  chan::close(jobs)
+  let counts = task::join_all(workers)
+  var total = 0
+  var seen = 0
+  for i in 0..200 {
+    match chan::recv(out) {
+      some(d) {
+        total += d.total
+        seen += 1
+      }
+      none { break }
+    }
+  }
+  print(sum(counts), seen, total, len(shared), chan::waiting(out), chan::send(jobs, Job { id: 0, words: [] }))
+  print(chan::recv_within(out, 0.05), chan::is_closed(out), chan::is_closed(jobs))
+
+  // results of tasks; a bounded channel makes the sender wait
+  let squares = task::join_all(map(range(0, 8), |i| task::spawn(|| i * i)))
+  print(squares)
+  let slow: chan::Chan[int] = chan::bounded(2)
+  let producer = task::spawn(|| sum(map(range(0, 50), |i| if chan::send(slow, i) { 1 } else { 0 })))
+  sleep(0.02)
+  print(chan::waiting(slow) <= 2, sum(map(range(0, 50), |i| value_or(chan::recv(slow), -1))), task::join(producer))
+
+  // an echo server on a port the system picks, with several clients at once
+  match net::listen("127.0.0.1", 0) {
+    err(e) { print(e) }
+    ok(l) {
+      let port = net::port(l)
+      let server = task::spawn(|| serve(l))
+      let clients = map(range(0, 6), |i| task::spawn(|| ask(port, ["hello " + str(i), "again"])))
+      for t in clients { print(task::join(t)) }
+      print(port > 0, net::connect("127.0.0.1", 1))
+      // a read that times out
+      match net::connect("127.0.0.1", port) {
+        err(e) { print(e) }
+        ok(c) {
+          net::set_timeout(c, 0.05)
+          print(net::read(c, 10), len(net::peer(c)) > 0)
+          let closed = net::close(c)
+        }
+      }
+    }
+  }
+  print(par_map(range(0, 20), |i| i + 1) == range(1, 21))
+}

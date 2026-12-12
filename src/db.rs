@@ -278,7 +278,11 @@ impl Db {
             d.deps = deps;
         }
         for id in &ids {
-            let own = self.own_hash(*id);
+            // From the file as it stands: a definition just read is not
+            // checked yet, and prints a constant it uses by name, not by id.
+            let path = def_path(&self.dir, *id);
+            let text = io(std::fs::read_to_string(&path), &path)?;
+            let own = self.own_hash_of(*id, &text);
             self.defs.get_mut(id).unwrap().own = own;
         }
         let path = self.dir.join("index");
@@ -307,7 +311,10 @@ impl Db {
     /// rename nor how the definition was arrived at (just checked, or read
     /// from its file) changes it.
     fn own_hash(&self, id: usize) -> String {
-        let text = self.def_text(id);
+        self.own_hash_of(id, &self.def_text(id))
+    }
+
+    fn own_hash_of(&self, id: usize, text: &str) -> String {
         let body = text.split_once('\n').map_or("", |p| p.1);
         match parse_items(body).ok().filter(|v| v.len() == 1).and_then(|mut v| v.pop()) {
             Some(mut item) => {

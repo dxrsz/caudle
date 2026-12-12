@@ -2083,6 +2083,24 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             if has("--lines") && !has("--interp") && mix.is_none() {
                 return run_lines(db, given);
             }
+            // A program that starts tasks needs threads, which only a built
+            // program has: it is built (as `caudle build` would) and run.
+            if !has("--interp") && mix.is_none() && !has("--lines") {
+                if let Ok(main) = main_id(db) {
+                    let reach = tests::closure(db, main);
+                    if ["std::task::spawn", "std::task::start"].iter().any(|n| db.names.get(*n).is_some_and(|id| reach.contains(id))) {
+                        let prog = db.dir.join("cache").join("task-prog");
+                        build_at(db, &prog, main)?;
+                        db.unlock();
+                        let status = std::process::Command::new(&prog).args(given).status().map_err(|e| format!("{}: {e}", prog.display()))?;
+                        match status.code() {
+                            Some(0) => return Ok(()),
+                            Some(c) => std::process::exit(c),
+                            None => return Err("the program was stopped by a signal".into()),
+                        }
+                    }
+                }
+            }
             run(db, has("--interp"), has("--stats"), !has("--no-warm") && mix.is_none(), mix, has("--lines"))?
         }
         "bundle" => bundle_command(db, rest)?,

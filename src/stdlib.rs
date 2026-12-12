@@ -19,6 +19,15 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("csv", include_str!("std/csv.cdl")),
     ("sorted", include_str!("std/sorted.cdl")),
     ("sorted_text", include_str!("std/sorted_text.cdl")),
+    ("fs", include_str!("std/fs.cdl")),
+    ("net", include_str!("std/net.cdl")),
+    ("proc", include_str!("std/proc.cdl")),
+    ("task", include_str!("std/task.cdl")),
+    ("chan", include_str!("std/chan.cdl")),
+    ("bin", include_str!("std/bin.cdl")),
+    ("hash", include_str!("std/hash.cdl")),
+    ("regex", include_str!("std/regex.cdl")),
+    ("tz", include_str!("std/tz.cdl")),
 ];
 
 /// The scope the library lives in.
