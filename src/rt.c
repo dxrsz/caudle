@@ -297,9 +297,12 @@ static int tr_mem_ready, tr_check_asked;
 static size_t tr_tasks_made, tr_tasks_freed, tr_tasks_forevers;
 static tr_thread **tr_live;
 static size_t tr_nlive, tr_cap_live;
+static void tr_chans_empty(void);
 static void tr_mem_report(void) {
   /* A program stopped by a fault frees nothing on its way out. */
   if (tr_dying_of_fault) return;
+  /* (What was sent and never taken is let go, not counted as lost.) */
+  if (!tr_nlive) tr_chans_empty();
   fflush(stdout); /* (after what the program printed, when both go to one place) */
   /* (Tasks still running as the program ends: what they hold is not counted
    * as lost, and the figures are as they stood.) */
@@ -4413,6 +4416,12 @@ typedef struct {
   int listening;
   unsigned char *buf;
   size_t at, len;
+  /* Which use of this place in the table it is, how many calls are in the
+   * middle of using it, and whether it has been closed: a handle is never
+   * freed, and its file is let go only when the last call has left it, so
+   * that one task may close what another is reading. */
+  uint32_t gen;
+  int users, open;
 } tr_handle;
 /* (A table that never moves, so that finding a handle takes no lock:
  * a line read by one task does not wait for a line read by another.) */
@@ -4432,10 +4441,6 @@ static int64_t tr_io_err(const char *what, int code) {
 
 static int64_t tr_handle_new(int fd, int listening) {
   static int quiet;
-  tr_handle *h = calloc(1, sizeof *h);
-  if (!h) tr_die("out of memory");
-  h->fd = fd;
-  h->listening = listening;
   TR_LOCK(&tr_handle_lock);
   /* (Writing to a connection the other end closed is an error to report,
    * not a signal that ends the program.) */
@@ -4444,16 +4449,51 @@ static int64_t tr_handle_new(int fd, int listening) {
     quiet = 1;
   }
   size_t at = 0;
-  while (at < tr_nhandles && tr_handles[at]) at++;
+  while (at < tr_nhandles && (tr_handles[at]->open || tr_handles[at]->users || tr_handles[at]->fd >= 0)) at++;
   if (at == TR_MAX_HANDLES) tr_die("too many files and connections are open at once (65536)");
+  tr_handle *h = tr_handles[at];
+  if (!h) {
+    h = calloc(1, sizeof *h);
+    if (!h) tr_die("out of memory");
+  }
+  h->fd = fd;
+  h->listening = listening;
+  h->at = h->len = 0;
+  h->gen = (h->gen + 1) & 0x7ffffff;
+  __atomic_store_n(&h->open, 1, __ATOMIC_RELEASE);
   __atomic_store_n(&tr_handles[at], h, __ATOMIC_RELEASE);
   if (at == tr_nhandles) __atomic_store_n(&tr_nhandles, at + 1, __ATOMIC_RELEASE);
+  int64_t id = ((int64_t)h->gen << 20) | (int64_t)(at + 1);
   TR_UNLOCK(&tr_handle_lock);
-  return (int64_t)at + 1;
+  return id;
 }
 
-static tr_handle *tr_handle_of(int64_t n) {
-  return n >= 1 && (size_t)n <= __atomic_load_n(&tr_nhandles, __ATOMIC_ACQUIRE) ? __atomic_load_n(&tr_handles[n - 1], __ATOMIC_ACQUIRE) : 0;
+/* Done with a handle taken by tr_handle_use: the last to leave one that
+ * was closed lets its file go. */
+static void tr_handle_done(tr_handle *h) {
+  if (__atomic_sub_fetch(&h->users, 1, __ATOMIC_ACQ_REL) != 0 || __atomic_load_n(&h->open, __ATOMIC_ACQUIRE)) return;
+  TR_LOCK(&tr_handle_lock);
+  if (!h->users && !h->open && h->fd >= 0) {
+    close(h->fd);
+    h->fd = -1;
+    free(h->buf);
+    h->buf = 0;
+  }
+  TR_UNLOCK(&tr_handle_lock);
+}
+
+/* The handle of that number, for one call (then tr_handle_done); null if
+ * it is not open. */
+static tr_handle *tr_handle_use(int64_t n) {
+  size_t at = (size_t)(n & 0xfffff);
+  if (n < 1 || at < 1 || at > __atomic_load_n(&tr_nhandles, __ATOMIC_ACQUIRE)) return 0;
+  tr_handle *h = __atomic_load_n(&tr_handles[at - 1], __ATOMIC_ACQUIRE);
+  __atomic_add_fetch(&h->users, 1, __ATOMIC_ACQ_REL);
+  if (!__atomic_load_n(&h->open, __ATOMIC_ACQUIRE) || h->gen != (uint32_t)(n >> 20)) {
+    tr_handle_done(h);
+    return 0;
+  }
+  return h;
 }
 
 API int64_t tr_is_dir(int64_t pw) {
@@ -4532,15 +4572,6 @@ API int64_t tr_open_file(int64_t pw, int64_t mw) {
 }
 
 #define TR_HBUF 65536
-static tr_handle *tr_handle_open(int64_t n, const char *what) {
-  tr_handle *h = tr_handle_of(n);
-  if (!h) {
-    char buf[96];
-    snprintf(buf, sizeof buf, "%s: not an open file or connection (was it closed?)", what);
-    tr_die(buf);
-  }
-  return h;
-}
 
 /* More into the buffer: how much, 0 at the end, -1 with errno set. */
 static ssize_t tr_handle_fill(tr_handle *h) {
@@ -4558,8 +4589,15 @@ static int64_t tr_read_err(int code) {
 }
 
 /* Up to n bytes: what is there now, waiting only if nothing is. "" at the end. */
+static int64_t tr_h_read_on(tr_handle *h, int64_t n);
 API int64_t tr_h_read(int64_t hn, int64_t n) {
-  tr_handle *h = tr_handle_open(hn, "read");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return tr_io_err("read: the file or connection is closed", 0);
+  int64_t r = tr_h_read_on(h, n);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_h_read_on(tr_handle *h, int64_t n) {
   if (n < 0) tr_die("read: the number of bytes is negative");
   if (h->at == h->len && n > 0) {
     ssize_t got = tr_handle_fill(h);
@@ -4572,8 +4610,15 @@ API int64_t tr_h_read(int64_t hn, int64_t n) {
 }
 
 /* The next line with its line break; the last may have none. "" at the end. */
+static int64_t tr_h_read_line_on(tr_handle *h);
 API int64_t tr_h_read_line(int64_t hn) {
-  tr_handle *h = tr_handle_open(hn, "read_line");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return tr_io_err("read_line: the file or connection is closed", 0);
+  int64_t r = tr_h_read_line_on(h);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_h_read_line_on(tr_handle *h) {
   char *long_line = 0;
   size_t n = 0;
   for (;;) {
@@ -4606,8 +4651,15 @@ API int64_t tr_h_read_line(int64_t hn) {
   return tr_ok(t, 1);
 }
 
+static int64_t tr_h_write_on(tr_handle *h, int64_t tw);
 API int64_t tr_h_write(int64_t hn, int64_t tw) {
-  tr_handle *h = tr_handle_open(hn, "write");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return tr_io_err("write: the file or connection is closed", 0);
+  int64_t r = tr_h_write_on(h, tw);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_h_write_on(tr_handle *h, int64_t tw) {
   tr_text *t = (tr_text *)tw;
   size_t done = 0;
   while (done < (size_t)t->len) {
@@ -4620,22 +4672,29 @@ API int64_t tr_h_write(int64_t hn, int64_t tw) {
 }
 
 API int64_t tr_h_close(int64_t hn) {
-  TR_LOCK(&tr_handle_lock);
-  tr_handle *h = hn >= 1 && (size_t)hn <= tr_nhandles ? tr_handles[hn - 1] : 0;
-  if (h) tr_handles[hn - 1] = 0;
-  TR_UNLOCK(&tr_handle_lock);
+  tr_handle *h = tr_handle_use(hn);
   if (!h) return tr_io_err("close: not an open file or connection", 0);
-  int r = close(h->fd);
-  int code = errno;
-  free(h->buf);
-  free(h);
-  return r == 0 ? tr_ok(1, 0) : tr_io_err("cannot close", code);
+  TR_LOCK(&tr_handle_lock);
+  int was = h->open;
+  __atomic_store_n(&h->open, 0, __ATOMIC_RELEASE);
+  TR_UNLOCK(&tr_handle_lock);
+  /* (A task waiting in a read or write on it is woken with an error.) */
+  if (was) shutdown(h->fd, SHUT_RDWR);
+  tr_handle_done(h);
+  return was ? tr_ok(1, 0) : tr_io_err("close: not an open file or connection", 0);
 }
 
 /* Moves to a place in a file, counted from its start (a negative one:
  * its end); gives the place. What was read ahead is dropped. */
+static int64_t tr_h_seek_on(tr_handle *h, int64_t pos);
 API int64_t tr_h_seek(int64_t hn, int64_t pos) {
-  tr_handle *h = tr_handle_open(hn, "seek");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return tr_io_err("seek: the file or connection is closed", 0);
+  int64_t r = tr_h_seek_on(h, pos);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_h_seek_on(tr_handle *h, int64_t pos) {
   off_t at = pos < 0 ? lseek(h->fd, 0, SEEK_END) : lseek(h->fd, (off_t)pos, SEEK_SET);
   if (at < 0) return tr_io_err("cannot move in the file", errno);
   h->at = h->len = 0;
@@ -4643,8 +4702,15 @@ API int64_t tr_h_seek(int64_t hn, int64_t pos) {
 }
 
 /* Returns once what was written has reached the disk. */
+static int64_t tr_h_sync_on(tr_handle *h);
 API int64_t tr_h_sync(int64_t hn) {
-  tr_handle *h = tr_handle_open(hn, "sync");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return tr_io_err("sync: the file or connection is closed", 0);
+  int64_t r = tr_h_sync_on(h);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_h_sync_on(tr_handle *h) {
 #ifdef F_FULLFSYNC
   if (fcntl(h->fd, F_FULLFSYNC) == 0) return tr_ok(1, 0);
 #endif
@@ -4667,8 +4733,15 @@ API int64_t tr_flush(void) {
 }
 
 /* How long a read or write on a connection may wait; 0 for ever. */
+static int64_t tr_h_timeout_on(tr_handle *h, int64_t sw);
 API int64_t tr_h_timeout(int64_t hn, int64_t sw) {
-  tr_handle *h = tr_handle_open(hn, "timeout");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return 0;
+  int64_t r = tr_h_timeout_on(h, sw);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_h_timeout_on(tr_handle *h, int64_t sw) {
   double secs = tr_f(sw);
   if (!(secs >= 0)) secs = 0;
   struct timeval tv;
@@ -4731,11 +4804,26 @@ API int64_t tr_tcp_connect(int64_t hostw, int64_t port) { return tr_tcp_open(hos
 /* (An empty host listens on every address of this machine.) */
 API int64_t tr_tcp_listen(int64_t hostw, int64_t port) { return tr_tcp_open(hostw, port, 1); }
 
+static int64_t tr_tcp_accept_on(tr_handle *h);
 API int64_t tr_tcp_accept(int64_t hn) {
-  tr_handle *h = tr_handle_open(hn, "accept");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return tr_io_err("accept: the file or connection is closed", 0);
+  int64_t r = tr_tcp_accept_on(h);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_tcp_accept_on(tr_handle *h) {
   if (!h->listening) tr_die("accept: not a listening socket");
   int fd;
   fflush(stdout);
+  /* (Waited for in short turns: closing a listener does not wake an
+   * accept on every system.) */
+  for (;;) {
+    struct pollfd p = { h->fd, POLLIN, 0 };
+    int ready = poll(&p, 1, 100);
+    if (!__atomic_load_n(&h->open, __ATOMIC_ACQUIRE)) return tr_io_err("accept: the listener is closed", 0);
+    if (ready != 0) break;
+  }
   do fd = accept(h->fd, 0, 0); while (fd < 0 && (errno == EINTR || errno == ECONNABORTED));
   if (fd < 0) return tr_io_err(errno == EAGAIN ? "timed out" : "cannot accept", errno == EAGAIN ? 0 : errno);
   fcntl(fd, F_SETFD, FD_CLOEXEC);
@@ -4760,8 +4848,15 @@ static int64_t tr_addr_text(struct sockaddr_storage *a, int with_host) {
 }
 
 /* The port a socket is on (what was chosen, after listening on port 0). */
+static int64_t tr_tcp_port_on(tr_handle *h);
 API int64_t tr_tcp_port(int64_t hn) {
-  tr_handle *h = tr_handle_open(hn, "port");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return 0;
+  int64_t r = tr_tcp_port_on(h);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_tcp_port_on(tr_handle *h) {
   struct sockaddr_storage a;
   socklen_t n = sizeof a;
   memset(&a, 0, sizeof a);
@@ -4770,8 +4865,15 @@ API int64_t tr_tcp_port(int64_t hn) {
 }
 
 /* The other end of a connection, as "address:port". */
+static int64_t tr_tcp_peer_on(tr_handle *h);
 API int64_t tr_tcp_peer(int64_t hn) {
-  tr_handle *h = tr_handle_open(hn, "peer");
+  tr_handle *h = tr_handle_use(hn);
+  if (!h) return tr_text_new((int64_t)"", 0);
+  int64_t r = tr_tcp_peer_on(h);
+  tr_handle_done(h);
+  return r;
+}
+static int64_t tr_tcp_peer_on(tr_handle *h) {
   struct sockaddr_storage a;
   socklen_t n = sizeof a;
   memset(&a, 0, sizeof a);
@@ -5003,6 +5105,17 @@ static tr_chan *tr_chan_of(int64_t n, const char *what) {
   return c;
 }
 
+static void tr_chans_empty(void) {
+  for (size_t i = 0; i < tr_nchans; i++) {
+    tr_chan *c = tr_chans[i / TR_CHAN_PIECE][i % TR_CHAN_PIECE];
+    while (c->len) {
+      tr_drop(c->q[c->head]);
+      c->head = (c->head + 1) % c->cap;
+      c->len--;
+    }
+  }
+}
+
 /* A channel holding at most `bound` things before a sender waits; 0 for no limit. */
 API int64_t tr_chan_new(int64_t bound) {
   if (bound < 0) tr_die("chan: the limit is negative");
@@ -5027,6 +5140,88 @@ API int64_t tr_chan_new(int64_t bound) {
   int64_t id = (int64_t)at + 1;
   TR_TUNLOCK();
   return id;
+}
+
+/* Tasks waiting on several channels at once wait here: every send and
+ * close moves `tr_any_turn` on while any does. */
+#ifdef TR_THREADS
+static pthread_mutex_t tr_any_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t tr_any_changed = PTHREAD_COND_INITIALIZER;
+static uint64_t tr_any_turn;
+static int tr_any_waiting;
+static void tr_any_wake(void) {
+  if (!__atomic_load_n(&tr_any_waiting, __ATOMIC_ACQUIRE)) return;
+  pthread_mutex_lock(&tr_any_lock);
+  tr_any_turn++;
+  pthread_cond_broadcast(&tr_any_changed);
+  pthread_mutex_unlock(&tr_any_lock);
+}
+#else
+#define tr_any_wake() ((void)0)
+#endif
+
+/* Which of the channels (a list of their numbers) has something to take,
+ * waiting for one: its place in the list. -1 once `secs` (if not negative)
+ * have passed; -2 when every one is closed and empty. */
+API int64_t tr_chan_wait_any(int64_t idsw, int64_t secsw) {
+  tr_list *ids = (tr_list *)idsw;
+  double secs = tr_f(secsw);
+#ifdef TR_THREADS
+  struct timespec until;
+  if (secs >= 0) {
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += (time_t)secs;
+    until.tv_nsec += (long)((secs - (double)(time_t)secs) * 1e9);
+    if (until.tv_nsec >= 1000000000L) {
+      until.tv_sec++;
+      until.tv_nsec -= 1000000000L;
+    }
+  }
+  __atomic_add_fetch(&tr_any_waiting, 1, __ATOMIC_ACQ_REL);
+#endif
+  int64_t found = -1;
+  for (;;) {
+#ifdef TR_THREADS
+    pthread_mutex_lock(&tr_any_lock);
+    uint64_t turn = tr_any_turn;
+    pthread_mutex_unlock(&tr_any_lock);
+#endif
+    int64_t open = 0;
+    for (int64_t i = 0; i < ids->len && found < 0; i++) {
+      tr_chan *c = tr_chan_of(ids->d[i], "select");
+#ifdef TR_THREADS
+      pthread_mutex_lock(&c->lock);
+#endif
+      if (c->len) found = i;
+      else if (!c->closed) open++;
+#ifdef TR_THREADS
+      pthread_mutex_unlock(&c->lock);
+#endif
+    }
+    if (found >= 0) break;
+    if (!open) {
+      found = -2;
+      break;
+    }
+#ifdef TR_THREADS
+    if (secs < 0 && !tr_tasks_ever) tr_die("chan::select would wait for ever: the channels are empty and no task was ever started to send on them");
+    int late = 0;
+    pthread_mutex_lock(&tr_any_lock);
+    while (tr_any_turn == turn && !late) {
+      if (secs >= 0) late = pthread_cond_timedwait(&tr_any_changed, &tr_any_lock, &until) != 0;
+      else pthread_cond_wait(&tr_any_changed, &tr_any_lock);
+    }
+    pthread_mutex_unlock(&tr_any_lock);
+    if (late) break;
+#else
+    if (secs < 0) tr_die("chan::select would wait for ever: the channels are empty and nothing else is running to send on them (tasks run only in a built program)");
+    break;
+#endif
+  }
+#ifdef TR_THREADS
+  __atomic_sub_fetch(&tr_any_waiting, 1, __ATOMIC_ACQ_REL);
+#endif
+  return found;
 }
 
 /* Sends what is in `items` (a list of one). False if the channel is closed. */
@@ -5068,6 +5263,7 @@ API int64_t tr_chan_send(int64_t id, int64_t items) {
   /* (Woken only if one is waiting: waking costs a call into the system.) */
   if (c->takers) pthread_cond_signal(&c->arrived);
   pthread_mutex_unlock(&c->lock);
+  tr_any_wake();
 #endif
   return sent;
 }
@@ -5131,6 +5327,7 @@ API int64_t tr_chan_close(int64_t id) {
   pthread_cond_broadcast(&c->arrived);
   pthread_cond_broadcast(&c->room);
   pthread_mutex_unlock(&c->lock);
+  tr_any_wake();
 #else
   c->closed = 1;
 #endif

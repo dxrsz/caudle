@@ -1,0 +1,75 @@
+// A worker that takes jobs until it is told to stop, waiting on both channels at once.
+fn worker(jobs: chan::Chan[int], stop: chan::Chan[int], out: chan::Chan[int]) -> int {
+  var done = 0
+  while true {
+    match chan::select([stop, jobs]) {
+      some(p) {
+        let (i, v) = p
+        if i == 0 { break }
+        chan::send(out, v * v)
+        done += 1
+      }
+      none { break }
+    }
+  }
+  return done
+}
+
+fn feed(c: chan::Chan[int], from: int, n: int) -> int {
+  for i in 0..n { chan::send(c, from + i) }
+  return n
+}
+
+fn main() {
+  // Without tasks: what is there is taken in the order of the list; nothing there, within a time.
+  let a: chan::Chan[text] = chan::new()
+  let b: chan::Chan[text] = chan::new()
+  chan::send(b, "b1")
+  chan::send(a, "a1")
+  print(chan::select([a, b]), chan::select([a, b]), chan::select_within([a, b], 0.05))
+  chan::close(a)
+  chan::close(b)
+  print(chan::select([a, b]), chan::select_within([a, b], 1.0))
+
+  // With tasks: three workers, jobs from two feeders, then a stop for each.
+  let jobs: chan::Chan[int] = chan::bounded(8)
+  let stop: chan::Chan[int] = chan::new()
+  let out: chan::Chan[int] = chan::new()
+  let ws = [task::spawn(|| worker(jobs, stop, out)), task::spawn(|| worker(jobs, stop, out)), task::spawn(|| worker(jobs, stop, out))]
+  let fs = [task::spawn(|| feed(jobs, 0, 2000)), task::spawn(|| feed(jobs, 2000, 2000))]
+  print(sum(task::join_all(fs)))
+  var total = 0
+  for i in 0..4000 { total += value_or(chan::recv(out), 0) }
+  for w in ws { chan::send(stop, 1) }
+  print(sum(task::join_all(ws)), total, chan::waiting(out))
+
+  // Many channels, one sender each, all closed at the end.
+  var cs: list[chan::Chan[int]] = []
+  for i in 0..20 { push(cs, chan::new()) }
+  var senders: list[task::Task[int]] = []
+  for i in 0..20 {
+    let c = cs[i]
+    push(senders, task::spawn(|| feed(c, i * 1000, 500)))
+  }
+  var got = 0
+  var sums = repeat(0, 20)
+  var live = true
+  let closer = task::spawn(|| sum(task::join_all(senders)))
+  var closed = false
+  while live {
+    match chan::select_within(cs, 0.2) {
+      some(p) {
+        let (i, v) = p
+        got += 1
+        sums[i] += v - i * 1000
+      }
+      none {
+        if closed { live = false } else if task::is_done(closer) {
+          for c in cs { chan::close(c) }
+          closed = true
+        }
+      }
+    }
+  }
+  print(got, task::join(closer), unique(sums))
+}

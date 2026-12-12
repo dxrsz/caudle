@@ -2823,3 +2823,61 @@ function; functions can still be compared through a type parameter.
 Speeds the log analyzer reached, built: 3.4 million lines per second on
 one thread and 13 million on eighteen (parsing, zone conversion, counting
 in maps), after its author split the hot maps into shards.
+
+## Three more programs, with every command timed
+
+Three fresh Claude Opus 5.5 agents, each with `SPEC.md`, the tool, and a
+wrapper that logged every `caudle` command with its time and exit code.
+
+| program | lines | time | commands, tool time | result |
+|---|---|---|---|---|
+| Static site generator: Markdown, a template language, incremental rebuilds over a `kv::` cache, parallel rendering | about 2,700 | about 25 min | 70, 72 s | self-test 47 checks pass; 23 tests; output the same on 1 thread and all |
+| Publish/subscribe broker over TCP: binary framing, wildcards, redelivery, retained messages, a 50-client load test | about 2,000 | about 50 min | 90, 142 s | self-test passes 12 of 12 runs, same output; 11 tests; 101,500 deliveries/s |
+| Generic collections library and an SQL-like engine over 200,000 rows | about 4,500 | about 30 min | 121, 54 s | self-test 112 pass; 45 tests; same answers interpreted, mixed and built |
+
+Where the time went. The tool itself is a small part: 54 to 142 s of 25
+to 50 minutes. Most of that is `caudle build` (4.5 to 6 s each, 6 to 18
+times) and running the programs. `put` took 0.1 s on average. What cost
+the agents minutes was not the tool's speed:
+
+- A fault in the C generator, hit by two of the three: a struct or tuple
+  that names a type parameter, pushed onto a list inside a generic
+  function, was refused by the C compiler with no Caudle location
+  (15 minutes for the broker's author, who rebuilt a trie on a map to
+  get round it). Fixed; a C compiler failure now names the definition.
+- Reading a connection another task had closed ended the whole program,
+  and nothing could wake a task waiting in a read, so the broker was
+  designed around polling with timeouts. A closed connection now gives
+  errors, a close wakes a waiting read or accept, and a handle is not
+  freed under a task still using it (before this, it could be).
+- Nothing waited on several channels: `chan::select`.
+- `where`: a requirement was not looked for in the scope of its result
+  type (`zero: fn() -> T`), nor in the scope of the function that asks
+  for it, so a library could not ship a `compare` for lists to callers
+  elsewhere. Both are now looked in.
+- `std::date::parse` took microseconds and made 12 of a program's 35
+  million blocks: the plain form is now read directly, 13 ns.
+- `ok(_)` was refused for a result that holds nothing (three agents);
+  accepted. Notes about comments set apart from definitions came one per
+  comment on every `put`; one line now.
+- `regex::find` with groups, from the round before: a DFA built at
+  compile time brought a log line from 4.8 µs to 0.35 µs and the
+  benchmark total from 5.6 s to 0.52 s; compiling a pattern is 3.6 times
+  slower.
+
+What the measurement of `where` showed (merge sort of a million ints):
+52.5 ms through a requirement the compiler found, 52.2 ms through a
+named function argument, 51.0 ms written for int alone; 63 ms when the
+function is only known at run time. A `compare` derived for a pair from
+those of its parts cost 1.9 times a hand-written one.
+
+Still open from these reports: `caudle build` time (all of it the C
+compiler on one core); one requirement of a name per `where` list and
+one function of a name per scope, so a `compare` for a pair cannot ask
+for a `compare` of each part by that name; no way to name a group of
+requirements or to override one of several; a structure built with one
+order and searched with another gives wrong answers silently;
+`run --lines` does not run programs that start tasks and charges
+`par_map` work to the calling line; a fault in a built program names no
+function; `\xff` cannot be written in a text; channels themselves are
+never freed.

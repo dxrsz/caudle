@@ -34,6 +34,33 @@ fn recv_within[T](c: Chan[T], seconds: float) -> option[T] {
   return some(got[0])
 }
 
+// Waits on several channels at once: the position of one that has a value, and the value; none once every one is closed and empty. `match chan::select([stop, jobs]) { some(p) { let (i, v) = p ... } none { break } }`
+fn select[T](cs: list[Chan[T]]) -> option[(int, T)] {
+  var ids: list[int] = []
+  for c in cs { @push(ids, c.id) }
+  while true {
+    let i = chan_wait_any(ids, -1.0)
+    if i < 0 { return none }
+    let got = chan_recv(cs[i].id, 0.0, cs[i].none)
+    if len(got) > 0 { return some((i, got[0])) }
+  }
+  return none
+}
+
+// The same, giving up after seconds: none if nothing arrived by then, or every channel is closed and empty.
+fn select_within[T](cs: list[Chan[T]], seconds: float) -> option[(int, T)] {
+  var ids: list[int] = []
+  for c in cs { @push(ids, c.id) }
+  let until = clock() + max(seconds, 0.0)
+  while true {
+    let i = chan_wait_any(ids, max(until - clock(), 0.0))
+    if i < 0 { return none }
+    let got = chan_recv(cs[i].id, 0.0, cs[i].none)
+    if len(got) > 0 { return some((i, got[0])) }
+  }
+  return none
+}
+
 // Closes a channel: nothing more can be sent; what was sent can still be received.
 fn close[T](c: Chan[T]) {
   chan_close(c.id)

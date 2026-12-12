@@ -1,0 +1,8 @@
+ok(1)
+read 0
+err("read: the file or connection is closed") err("write: the file or connection is closed") err("close: not an open file or connection")
+err("read: the file or connection is closed")
+ok(5) ok("hello")
+ok(5) ok("again")
+ok(1)
+err

@@ -270,6 +270,7 @@ pub const RT: &[(&str, usize)] = &[
     ("h_close", 1),
     ("h_timeout", 2),
     ("run_process_within", 3),
+    ("chan_wait_any", 2),
     ("h_seek", 2),
     ("h_sync", 1),
     ("truncate_file", 2),
@@ -2132,7 +2133,7 @@ impl<'a> Ck<'a> {
     /// mentions, else one in the caller's scope or an enclosing one, else
     /// the built-in that does this for any value.
     fn required(&mut self, need: &str, want: &Ty, callee: &str, line: u32) -> R<Expr> {
-        let Ty::Fn(ps, _) = want else { return e(line, format!("`{callee}` requires `{need}`, which is not a function")) };
+        let Ty::Fn(ps, gives) = want else { return e(line, format!("`{callee}` requires `{need}`, which is not a function")) };
         let mut names: Vec<String> = Vec::new();
         if self.lookup(need).is_some() {
             names.push(need.to_string());
@@ -2158,15 +2159,24 @@ impl<'a> Ck<'a> {
         }
         let mut types = Vec::new();
         ps.iter().for_each(|p| mentioned(p, &mut types));
+        // (Then what it gives: `zero: fn() -> T` takes nothing.)
+        mentioned(gives, &mut types);
         let scope_of = |n: &str| n.rsplit_once("::").map_or(String::new(), |p| p.0.to_string());
         let mut scopes: Vec<String> = types.iter().map(|t| scope_of(t)).collect();
-        let mut here = scope_of(&self.here);
-        loop {
-            scopes.push(here.clone());
-            if here.is_empty() {
-                break;
+        // The caller's scope and those around it, then those of the
+        // function that requires it: a library's own `compare` for lists
+        // serves its callers elsewhere.
+        for from in [self.here.as_str(), callee] {
+            let mut here = scope_of(from);
+            loop {
+                if !scopes.contains(&here) {
+                    scopes.push(here.clone());
+                }
+                if here.is_empty() {
+                    break;
+                }
+                here = scope_of(&here);
             }
-            here = scope_of(&here);
         }
         for sc in &scopes {
             let full = if sc.is_empty() { need.to_string() } else { format!("{sc}::{need}") };
@@ -3089,13 +3099,17 @@ impl<'a> Ck<'a> {
                         return e(aline, format!("variant `{name}` has two arms"));
                     }
                     let fields = &variants[tag].1;
+                    // (`ok(_)` for a result that holds nothing is `ok`.)
+                    if fields.is_empty() && name == "Ok" && matches!(subject.ty, Ty::Result(_)) && arms[i].binds.len() == 1 && arms[i].binds[0].0 == "_" {
+                        arms[i].binds.clear();
+                    }
                     if arms[i].binds.len() != fields.len() {
                         let want: Vec<&str> = fields.iter().map(|f| f.0.as_str()).collect();
                         // (`ok`, `err`, `some` and `none` are written in small letters.)
                         if matches!(subject.ty, Ty::Result(_) | Ty::Opt(_)) {
                             let small = name.to_lowercase();
                             return e(aline, match (fields.len(), small.as_str()) {
-                                (0, "ok") => "this result holds nothing when it is `ok`, so the arm names nothing: `ok { ... }`".to_string(),
+                                (0, "ok") => "this result holds nothing when it is `ok`, so the arm names nothing: `ok { ... }` (or `ok(_)`)".to_string(),
                                 (0, _) => format!("`{small}` holds nothing, so the arm names nothing: `{small} {{ ... }}`"),
                                 _ => format!("`{small}` holds one value, so the arm names it: `{small}(x) {{ ... }}` (`_` if it is not needed)"),
                             });
@@ -4653,6 +4667,7 @@ impl<'a> Ck<'a> {
             ("chan_close", [Int]) => ("chan_close", Unit),
             ("chan_closed", [Int]) => ("chan_closed", Bool),
             ("chan_len", [Int]) => ("chan_len", Int),
+            ("chan_wait_any", [List(t), Float]) if **t == Int => ("chan_wait_any", Int),
             ("task_spawn", [Fn(ps, r), Bool]) if ps.is_empty() && matches!(**r, List(_)) => ("task_spawn", Int),
             ("task_join", [Int, List(t)]) => ("task_join", List(t.clone())),
             ("task_done", [Int]) => ("task_done", Bool),

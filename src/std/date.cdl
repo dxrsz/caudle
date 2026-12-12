@@ -167,6 +167,19 @@ fn format(d: Date, pattern: text) -> text {
 
 // The Date written in ISO 8601 form "YYYY-MM-DD", such as "2026-03-09"; an error saying what is wrong otherwise.
 fn parse(t: text) -> result[Date] {
+  // The plain form read directly; anything else goes the general way, which words the error.
+  if len(t) == 10 && ord(t, 4) == '-' && ord(t, 7) == '-' {
+    var digits = true
+    for i in 0..10 {
+      if i != 4 && i != 7 && (ord(t, i) < '0' || ord(t, i) > '9') { digits = false }
+    }
+    if digits {
+      let y = (ord(t, 0) - '0') * 1000 + (ord(t, 1) - '0') * 100 + (ord(t, 2) - '0') * 10 + ord(t, 3) - '0'
+      let m = (ord(t, 5) - '0') * 10 + ord(t, 6) - '0'
+      let d = (ord(t, 8) - '0') * 10 + ord(t, 9) - '0'
+      if m >= 1 && m <= 12 && d >= 1 && d <= days_in_month(y, m) { return date(y, m, d) }
+    }
+  }
   return parse_with(t, "YYYY-MM-DD")
 }
 

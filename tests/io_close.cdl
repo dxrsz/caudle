@@ -1,0 +1,52 @@
+fn must[T](r: result[T]) -> T {
+  match r {
+    ok(v) { return v }
+    err(e) { fault(e) }
+  }
+}
+
+fn reader(c: net::Conn) -> text {
+  match net::read(c, 100) {
+    ok(t) { return "read " + str(len(t)) }
+    err(e) { return "err" }
+  }
+}
+
+fn acceptor(l: net::Listener) -> text {
+  match net::accept(l) {
+    ok(c) { return "accepted" }
+    err(e) { return "err" }
+  }
+}
+
+fn main() {
+  let l = must(net::listen("127.0.0.1", 0))
+  let c = must(net::connect("127.0.0.1", net::port(l)))
+  let sc = must(net::accept(l))
+  // A read waiting when another task closes the connection.
+  let t = task::spawn(|| reader(sc))
+  sleep(0.2)
+  print(net::close(sc))
+  print(task::join(t))
+  // After the close: errors, not faults; a second close too.
+  print(net::read(sc, 10), net::write(sc, "x"), net::close(sc))
+  // The number is not taken by the next connection opened.
+  let c2 = must(net::connect("127.0.0.1", net::port(l)))
+  let sc2 = must(net::accept(l))
+  print(net::read(sc, 10))
+  print(net::write(c2, "hello"), net::read(sc2, 10))
+  // Many opened and closed: the table does not grow without end.
+  for i in 0..3000 {
+    let a = must(net::connect("127.0.0.1", net::port(l)))
+    let b = must(net::accept(l))
+    must(net::close(a))
+    must(net::close(b))
+  }
+  print(net::write(c2, "again"), net::read(sc2, 10))
+  let _ = net::close(c)
+  // A task waiting to accept when the listener is closed.
+  let w = task::spawn(|| acceptor(l))
+  sleep(0.2)
+  print(net::close_listener(l))
+  print(task::join(w))
+}

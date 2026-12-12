@@ -1326,6 +1326,12 @@ rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_tasks.cdl > /dev/null 2
 "$W/taskp" > "$W/task1.out" 2>&1; "$W/taskp" > "$W/task2.out" 2>&1; "$T" --db "$W/task.db" run > "$W/task3.out" 2>&1
 cmp -s "$W/task1.out" tests/io_tasks.out && cmp -s "$W/task2.out" tests/io_tasks.out && cmp -s "$W/task3.out" tests/io_tasks.out
 reg $? "tasks, channels and TCP connections in a built program, and through caudle run"
+rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_close.cdl > /dev/null 2>&1
+[ "$(CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat tests/io_close.out; echo "0 never freed")" ]
+reg $? "a connection closed under a waiting read or accept, and used after it, gives errors"
+rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_select.cdl > /dev/null 2>&1
+[ "$(CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat tests/io_select.out; echo "0 never freed")" ]
+reg $? "chan::select waits on several channels"
 rm -rf "$W/http.db"; "$T" --db "$W/http.db" put tests/http_demo.cdl > /dev/null 2>&1
 "$T" --db "$W/http.db" run --limit 120 2>&1 | cmp -s - tests/http_demo.out
 reg $? "an HTTP server and its clients in one program: routes, large bodies, keep-alive, limits, curl"
@@ -1347,6 +1353,9 @@ r4 'fn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {\n  var best
 reg $? "where inside a function written in place; compare for bool, float and tuples; to_text for text"
 "$T" --db "$W/r4.db" add-param 'limit: int' largest --default 0 > /dev/null 2>&1 && "$T" --db "$W/r4.db" show largest | grep -q "(xs: list\[T\], limit: int) -> T where compare" && [ "$("$T" --db "$W/r4.db" run 2>&1 | head -1)" = '[2, 5] [1, 4] <a> <5> true' ]
 reg $? "add-param puts the parameter before what where requires, in the function and its calls"
+load where2
+{ cat tests/where2.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check where2 /dev/null "$W/want" "a requirement found in the scope of the function that asks for it, and of its result type"
 load genwide
 { cat tests/genwide.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check genwide /dev/null "$W/want" "structs and tuples that name a type parameter, in lists made inside generic functions"
@@ -1366,7 +1375,7 @@ reg $? "caudle run does not build a task program again when nothing changed"
 r4 'fn main() {\n  let t = task::spawn(|| 41 + 2)\n  print(task::join(t))\n}\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" run 2>&1)" = 43 ]
 reg $? "and builds it again when something did"
-r4 'fn f(r: result) -> int {\n  match r {\n    ok(_) { return 1 }\n    err(e) { return len(e) }\n  }\n}\n' 2>&1 | grep -q "the arm names nothing: .ok { ... }."
+r4 'fn f(r: result) -> int {\n  match r {\n    ok(x) { return 1 }\n    err(e) { return len(e) }\n  }\n}\n' 2>&1 | grep -q "the arm names nothing: .ok { ... }."
 reg $? "an arm that names what a plain result does not hold is told how to write it"
 r4 'fn pick(r: result[int]) -> int {\n  match r {\n    ok(v) { return v }\n    err(e) { return fault(e) }\n  }\n}\n' 2>&1 | grep -q "write .fault(...). without .return."
 reg $? "return fault(...) is refused with what to write"
@@ -1390,6 +1399,9 @@ reg $? "repeat of an empty list or map takes its type from where it is used"
 r4 'fn main() {\n  print(fmt::find_last("a/b/c", "/"), fmt::find_last("abc", "x"), fmt::find_last("aaa", "aa"), fmt::find_last("ab", ""))\n  print(fmt::html_escape("<a href=\\"x\\">Tom & Jerry'"'"'s</a>"), fmt::html_escape("plain"))\n}\n' > /dev/null
 both "3 -1 1 2 &lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt; plain "
 reg $? "fmt::find_last and fmt::html_escape"
+r4 'fn f(r: result) -> int {\n  match r {\n    ok(_) { return 1 }\n    err(e) { return len(e) }\n  }\n}\nfn main() {\n  var same = 0\n  for m in 0..14 {\n    for d in 0..33 {\n      let t = "2024-" + (if m < 10 { "0" } else { "" }) + str(m) + "-" + (if d < 10 { "0" } else { "" }) + str(d)\n      if str(date::parse(t)) == str(date::parse_with(t, "YYYY-MM-DD")) { same += 1 }\n    }\n  }\n  print(f(ok()), f(err("abc")), same)\n}\n' > /dev/null
+both "1 3 462 "
+reg $? "ok(_) for a result that holds nothing; date::parse read directly agrees with the pattern"
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)
 rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD
