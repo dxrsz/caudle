@@ -388,6 +388,21 @@ CAUDLE_AUTOPLAY=1 ./breakout                       # watch it play itself
 Here Caudle owns the game loop and calls Rust each frame. On macOS a window must
 be created on the first thread, so `caudle run` runs the program there.
 
+### A typing game
+
+[examples/typer.cdl](examples/typer.cdl) is Glyphfall: words fall on a town at
+night and are typed away. About 900 lines; the rules (aiming by first letter,
+combo and multiplier, levels, lives) are tested without a window, and the
+drawing adds a bitmap font, sparks, beams, screen shake and flashes.
+
+![Glyphfall](examples/typer.png)
+
+```
+caudle --db typer.db put examples/typer.cdl
+caudle --db typer.db run                 # return to start, then type
+CAUDLE_AUTOPLAY=9 caudle --db typer.db run   # watch it play itself
+```
+
 ### A web application
 
 [examples/tracker.cdl](examples/tracker.cdl) is an issue tracker served over
