@@ -1186,9 +1186,9 @@ reg $? "rm-field where a dropped value is a negative float"
 printf 'fn count(lines: list[text]) -> int {\n  return len(lines("a"))\n}\nfn main() {\n  print(count([]))\n}\n' > "$W/kf.cdl"
 rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q "is the variable or parameter of that name"
 reg $? "calling a library function hidden by a parameter of its name says so"
-r4 'struct U {}\nfn one[K](k: K) -> int {\n  var m: map[K, int] = {}\n  let before = has(m, k)\n  m[k] = 1\n  m[k] += 1\n  return m[k] + len(m)\n}\nfn main() {\n  print(str(one(1.5)) + " " + str(one(-0.0)) + " " + str(one(7)) + " " + str(one("t")) + " " + str(U {}))\n}\n' > /dev/null
+r4 'struct U {}\nfn one[K](k: K) -> int {\n  var m: map[K, int] = {}\n  let before = has(m, k)\n  m[k] = 1\n  m[k] += 1\n  return m[k] + len(m)\n}\n// (Refused where the call names the float; not seen through a second function.)\nfn two[K](k: K) -> int { return one(k) }\nfn main() {\n  print(str(two(1.5)) + " " + str(two(-0.0)) + " " + str(one(7)) + " " + str(one("t")) + " " + str(U {}))\n}\n' > /dev/null
 both "3 3 3 3 U {} "
-reg $? "a function written for any key type used with a float; str of a struct with no fields"
+reg $? "a function written for any key type reached with a float; str of a struct with no fields"
 r4 'fn main() {\n  let ws = ["pear", "", "fig", "figs", "fig"]\n  let part = "fi" + "g"\n  let bs = [big(3), big(4)]\n  print(str(index_of(ws, part)) + " " + str(index_of(ws, "")) + " " + str(index_of(ws, "figs")) + " " + str(contains(ws, "pea")) + str(contains(ws, "pear")) + " " + str(index_of(bs, big(2) + big(2))) + " " + str(index_of([[1], [2]], [2])) + " " + str(index_of([some("a"), none], none)))\n}\n' > /dev/null
 both "2 1 3 falsetrue 1 1 1 "
 reg $? "index_of and contains on lists of texts, bigs, lists and options"
@@ -1374,6 +1374,16 @@ reg $? "two tasks run programs fed on their input at once"
 r4 'fn main() {\n  print("before")\n  sleep(5.0)\n}\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" run --limit 1 2>&1 | tr '\n' '|')" = "before|fault: the time limit of 1 s has passed|" ]
 reg $? "what was printed before the time limit is kept"
+r4 'fn count_keys[T](xs: list[T]) -> int {\n  var m: map[T, int] = {}\n  for x in xs { add_to(m, x, 1) }\n  return len(m)\n}\nfn main() {\n  print(count_keys([(1.5, 2), (1.5, 2)]))\n  print(count_keys([1.5]))\n}\n' 2>&1 | grep -q "line 8: .count_keys. keys a map by its type parameter, which is float here"
+reg $? "a float is refused as a map key through a type parameter"
+r4 'fn go() -> result {\n  let r = proc::run_within(["sh", "-c", "sleep 30 & echo $!; wait"], "", 0.5)?\n  print(r.code)\n  sleep(0.2)\n  let alive = proc::run(["sh", "-c", "kill -0 " + trim(r.out) + " 2>/dev/null && echo yes || echo no"])?\n  print(trim(alive.out))\n  return ok()\n}\nfn main() {\n  match go() {\n    ok { }\n    err(e) { print(e) }\n  }\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --limit 20 2>&1 | tr '\n' '|')" = "124|no|" ]
+reg $? "a program ended at its time limit takes what it started with it"
+r4 'fn go() -> result {\n  return ok\n}\n' 2>&1 | grep -q "write .ok(). for a result that holds nothing"
+reg $? "a bare ok is answered with ok()"
+r4 'struct P { xs: list[list[int]] }\nfn g(m: list[map[text, int]]) -> int { return len(m) }\nfn main() {\n  var p = P { xs: repeat([], 2) }\n  p.xs = repeat([], 4)\n  push(p.xs[0], 5)\n  print(p.xs, g(repeat({}, 2)))\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1)" = "[[5], [], [], []] 2" ] && [ "$("$T" --db "$W/r4.db" run 2>&1)" = "[[5], [], [], []] 2" ]
+reg $? "repeat of an empty list or map takes its type from where it is used"
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)
 rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD

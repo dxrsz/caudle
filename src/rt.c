@@ -4816,7 +4816,16 @@ static int64_t tr_run_proc(int64_t argsw, int64_t inputw, double within) {
     posix_spawn_file_actions_adddup2(&fa, out[1], 1);
     posix_spawn_file_actions_adddup2(&fa, err[1], 2);
     fflush(stdout);
-    code = posix_spawnp(&pid, argv[0], &fa, 0, argv, environ);
+    /* (With a time limit the program leads a group of its own, so that
+     * what it started is ended with it.) */
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+    if (within > 0) {
+      posix_spawnattr_setpgroup(&at, 0);
+      posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+    }
+    code = posix_spawnp(&pid, argv[0], &fa, &at, argv, environ);
+    posix_spawnattr_destroy(&at);
     posix_spawn_file_actions_destroy(&fa);
   }
   TR_UNLOCK(&tr_spawn_lock);
@@ -4878,6 +4887,7 @@ static int64_t tr_run_proc(int64_t argsw, int64_t inputw, double within) {
     }
     if (within > 0 && ready == 0 && tr_mono() >= until) {
       /* Out of time: it is ended, and what it wrote so far is kept. */
+      kill(-pid, SIGKILL);
       kill(pid, SIGKILL);
       late = 1;
       break;

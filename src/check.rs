@@ -1048,6 +1048,8 @@ pub struct Env {
     /// The requirements of a function that has them (`where name: ...`):
     /// the names of its last parameters, which a call may leave out.
     pub needs: HashMap<String, Vec<String>>,
+    /// By function, the type parameters it uses as the key of a map.
+    pub keyed: HashMap<String, Vec<usize>>,
     /// Contexts declared `context mut`.
     pub mut_contexts: std::collections::HashSet<String>,
     /// The contexts that are constants: read as their value, never set.
@@ -1548,6 +1550,21 @@ impl Env {
                         LATE.with(|l| l.borrow_mut().insert(name.clone()));
                     }
                     self.generic.insert(name.clone(), f.tparams.clone());
+                }
+                if !f.tparams.is_empty() {
+                    // (Type parameters it keys a map by: what is chosen for
+                    // one at a call must be able to be a key.)
+                    let pr = crate::print::short();
+                    let mut text = pr.body_text(&f.body);
+                    for p in f.declared() {
+                        text.push_str(&pr.ty(&p.ty));
+                        text.push(' ');
+                    }
+                    text.push_str(&pr.ty(&f.ret));
+                    let keyed: Vec<usize> = (0..f.tparams.len()).filter(|i| text.contains(&format!("map[{}, ", f.tparams[*i]))).collect();
+                    if !keyed.is_empty() {
+                        self.keyed.insert(name.clone(), keyed);
+                    }
                 }
                 if f.needs > 0 {
                     let all: Vec<String> = f.declared().map(|p| p.name.clone()).collect();
@@ -3683,6 +3700,9 @@ impl<'a> Ck<'a> {
                         return Ok(());
                     }
                     None if RT[..RT.len() - HIDDEN].iter().any(|r| r.0 == name.as_str()) || SUGAR.contains(&name.as_str()) => {
+                        if name == "ok" {
+                            return e(line, "`ok` alone is not a value: write `ok()` for a result that holds nothing, `ok(v)` for one that holds `v`".to_string());
+                        }
                         return e(line, format!("`{name}` is built in, and stands for a function only where the type of function wanted is known: give the type (`let f: fn(text) -> text = {name}`, a parameter of that type), or wrap it where it is used, `|x| {name}(x)`"))
                     }
                     None => {
@@ -4249,6 +4269,20 @@ impl<'a> Ck<'a> {
                     }
                 }
             }
+            if let Some(keyed) = self.env.keyed.get(name.as_str()) {
+                for i in keyed {
+                    let Some(Some(k)) = chosen.get(*i) else { continue };
+                    let why = match k {
+                        Ty::Float => Some("a float"),
+                        Ty::Result(_) => Some("a result"),
+                        Ty::Var(..) => None,
+                        _ => self.key_fault(k, &mut Vec::new()),
+                    };
+                    if let Some(why) = why {
+                        return e(line, format!("`{}` keys a map by its type parameter, which is {k} here, and a map key cannot be {why}", crate::print::short_name(name).unwrap_or(name)));
+                    }
+                }
+            }
             // What the function requires of its types, when the call leaves
             // it out: a function of that name, found from the types chosen.
             if left_out > 0 && chosen.iter().all(|c| c.is_some()) {
@@ -4387,6 +4421,11 @@ impl<'a> Ck<'a> {
                     Some(k.as_ref().clone())
                 }
                 ("get" | "map_get_or" | "map_set", 2, Some(Ty::Map(_, v))) => Some(v.as_ref().clone()),
+                // (`repeat([], n)` where a list of lists is wanted.)
+                ("repeat", 0, _) if untyped(&args[0]) => match &self.call_want {
+                    Some(Ty::List(t)) => Some(t.as_ref().clone()),
+                    _ => None,
+                },
                 _ => None,
             };
             self.expr(&mut args[i], elem.as_ref())?;

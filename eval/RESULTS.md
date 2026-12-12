@@ -2787,7 +2787,8 @@ did report, and what was done:
   0.85 s at `-O0`). Splitting the build across cores is not done.
 - `break` and `continue` were refused in an arm of a `match` used as a
   value (reported by all three and by the HTTP module's author). Allowed.
-- No way to end a subprocess: `proc::run_within`.
+- No way to end a subprocess: `proc::run_within`. What the program started is
+  ended with it.
 - Printed output was held back while a server waited: output is written
   before `sleep` and `accept`, and `flush()` exists.
 - `task::start(|| chan::send(c, v))` was refused because `send` gives a
@@ -2815,9 +2816,9 @@ did report, and what was done:
 
 Still open from these reports: build time when the program changed; no
 `select` over channels (one channel per waiting task is the pattern); a
-float can be a map key through a type parameter, and functions can be
-compared through one; a time-limited subprocess that started others
-leaves them running.
+float is now refused as a map key where a call gives it to a function
+that keys a map by its type parameter, but not through a second generic
+function; functions can still be compared through a type parameter.
 
 Speeds the log analyzer reached, built: 3.4 million lines per second on
 one thread and 13 million on eighteen (parsing, zone conversion, counting
