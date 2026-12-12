@@ -1523,6 +1523,8 @@ struct Ck<'a> {
     at: std::cell::Cell<u32>,
     last_use: std::cell::RefCell<HashMap<usize, u32>>,
     last_change: std::cell::RefCell<HashMap<usize, u32>>,
+    /// Variables changed by a call whose result was wanted.
+    kept: std::cell::RefCell<std::collections::HashSet<usize>>,
     used: std::cell::RefCell<std::collections::HashSet<usize>>,
     errors: Vec<String>,
     /// Set when the statement being checked reads a binding whose own
@@ -1711,6 +1713,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         at: std::cell::Cell::new(0),
         last_use: Default::default(),
         last_change: Default::default(),
+        kept: Default::default(),
         used: std::cell::RefCell::new(std::collections::HashSet::new()),
         errors: Vec::new(),
         touched: std::cell::Cell::new(false),
@@ -1810,7 +1813,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             let (uses, changes) = (ck.last_use.borrow(), ck.last_change.borrow());
             for (slot, name, at, from, named) in &ck.taken {
                 let Some(changed) = changes.get(slot) else { continue };
-                let unused = uses.get(slot).map_or(true, |u| u <= changed);
+                let unused = uses.get(slot).map_or(true, |u| u <= changed) && !ck.kept.borrow().contains(slot);
                 // (When porting, every changed copy is worth a look.)
                 if unused || std::env::var_os("CAUDLE_NOTE_CALLS").is_some() {
                     let after = if unused { format!(", and `{name}` is not used after them") } else { String::new() };
@@ -1884,7 +1887,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
             let (uses, changes) = (ck.last_use.borrow(), ck.last_change.borrow());
             for (slot, name, at, from, named) in &ck.taken {
                 let Some(changed) = changes.get(slot) else { continue };
-                let unused = uses.get(slot).map_or(true, |u| u <= changed);
+                let unused = uses.get(slot).map_or(true, |u| u <= changed) && !ck.kept.borrow().contains(slot);
                 // (When porting, every changed copy is worth a look.)
                 if unused || std::env::var_os("CAUDLE_NOTE_CALLS").is_some() {
                     let after = if unused { format!(", and `{name}` is not used after them") } else { String::new() };
@@ -4389,6 +4392,11 @@ impl<'a> Ck<'a> {
                         continue;
                     }
                     self.changeable(a, &format!("`{name}` changes its argument {}, so it", i + 1))?;
+                    // What the function gives back came of the change: the
+                    // change was used, whatever happens to the variable.
+                    if let (EK::Local(_, slot), false) = (&unheld(a).kind, matches!(ret, Ty::Unit)) {
+                        self.kept.borrow_mut().insert(*slot);
+                    }
                     let root = root_of(a).unwrap_or_default();
                     if twice(&mut roots, &root, a) {
                         return e(line, format!("`{root}` is given to `{name}` twice as something it changes; one call can change a variable through one parameter only (two different fields of it, `{root}.a` and `{root}.b`, are allowed)"));

@@ -1437,6 +1437,9 @@ printf 'fn big(n: int) -> int {\n  return 0\n}\n' | "$T" --db "$W/r4.db" put 2>&
 reg $? "a definition replaced by one a quarter its length is noted"
 r4 'fn f(o: option[int]) -> int {\n  let t = match o { some(x) { x } none { match o { some(i) { i } none { 4 } } }\n  if t > 2 { return 1 }\n  return t\n}\n' | grep -q "line 3: .*a \`match\` above is still open here"
 reg $? "a statement where a match arm should start: a brace is missing"
+r4 'struct G { n: int }\nfn bump(mut g: G) {\n  g.n += 1\n}\nfn total(mut g: G) -> int {\n  g.n += 1\n  return g.n\n}\nfn lost() {\n  var g = G { n: 1 }\n  var a = g\n  bump(a)\n  print(g.n)\n}\nfn main() {\n  var g = G { n: 1 }\n  var a = g\n  bump(a)\n  print(total(a) + g.n)\n}\n' > "$W/copy.txt"
+[ "$(grep -c 'is a copy of' "$W/copy.txt")" = 1 ] && grep -q 'in `lost`, line 11: `a` is a copy of `g`' "$W/copy.txt"
+reg $? "a changed copy is noted as unused, unless a call that changed it gave back a value"
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)
 rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD

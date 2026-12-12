@@ -3047,5 +3047,6 @@ came back empty, then faulted). Both page builds, compiled and interpreted,
 now forget their constants when a call ends. `tests/wasm.sh` calls a
 function that reads a constant twice, and builds and plays the game's page.
 
-Open: a note on a test claims a copy "is not used after" its changes when
-a later `expect` reads it.
+A note claimed a copy "is not used after" its changes where the last change
+was a call that also gave back a value (`draw(a) == draw(b)`): such a change
+now counts as used.

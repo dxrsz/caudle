@@ -33,6 +33,7 @@ measures whether any of this pays off, including where it does not.
 
 [examples/typer.cdl](examples/typer.cdl) is a typing game in about 1,100 lines
 of Caudle: words fall on a town at night and are typed away.
+**[Play it in your browser](https://dxrsz.github.io/caudle/)**.
 
 ![Glyphfall](examples/typer.png)
 
