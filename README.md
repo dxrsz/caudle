@@ -234,6 +234,19 @@ hundreds of functions by hand. So the tool does it.
 - A definition can be a `rust fn` whose body is Rust, with crates from
   crates.io, for anything the language lacks. See [Rust interop](#rust-interop).
 
+## Watching it work
+
+```
+caudle watch
+```
+
+serves a page on this machine that shows the database as a model works on
+it: the scopes as a tree, each definition in all three renderings, what it
+uses and what uses it, which tests ran it and how each test stands, and the
+commands as they are run. With "follow changes" on, the page jumps to each
+definition as it is written and marks the lines that changed. It reads the
+database and writes nothing.
+
 ## Does it pay off?
 
 Measured with Claude Opus agents that had never seen Caudle, given only the

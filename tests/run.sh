@@ -1278,4 +1278,31 @@ r4 'context mut n: int = 0\nfn f(i: int) -> int {\n  n += i\n  return n\n}\nfn m
 par_same "a context was changed inside a parallel task"; reg $? "a parallel task cannot change a context it did not set"
 r4 'fn main() {\n  var m: map[int, list[int]] = {}\n  for i in 0..500 { m[i] = [i] }\n  let a = par_map(range(0, 500), |i| m[i][0] + len(m))\n  m[7] = [1, 2]\n  push(m[8], 9)\n  print(sum(a), len(m[7]), len(m[8]), par_run(3, |c: int| [c]))\n}\n' > /dev/null
 par_same "374750 2 2 \[\[0\], \[1\], \[2\]\]" && CAUDLE_RC_STATS=1 "$W/parp" 2>&1 | grep -q " 0 never freed"; reg $? "a map shared with tasks is changed afterwards, and everything is freed"
+# `caudle watch`: the page, and the state it shows, from a server on this machine.
+r4 'struct shop::Item { name: text, cents: int }\nfn shop::total(xs: list[Item]) -> int {\n  return sum_by(xs, |i| i.cents)\n}\ntest shop::adds { expect total([Item { name: "a", cents: 5 }]) == 5 }\ntest shop::wrong { expect total([]) == 1 }\n' > /dev/null
+"$T" --db "$W/r4.db" watch --port 0 > "$W/watch.out" 2>&1 &
+watcher=$!
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q "open http" "$W/watch.out" && break; sleep 0.2; done
+url=$(sed -n 's/.*open \(http[^ ]*\)\/$/\1/p' "$W/watch.out")
+curl -s "$url/" | grep -q "<title>caudle watch</title>" \
+  && curl -s "$url/state" > "$W/state.json" \
+  && grep -q '"name":"shop::total","kind":"fn","sig":"fn shop::total(xs: list\[shop::Item\]) -> int"' "$W/state.json" \
+  && grep -q '"users":\["shop::adds","shop::wrong"\],"tests":\["shop::adds"\]' "$W/state.json" \
+  && grep -q '"name":"shop::adds".*"test":{"state":"pass"' "$W/state.json" \
+  && grep -q '"name":"shop::wrong".*"test":{"state":"fail"' "$W/state.json" \
+  && grep -q '"args":"put"' "$W/state.json" \
+  && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$W/state.json" \
+  && [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: other.example' "$url/state")" = 403 ] \
+  && [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/nothing")" = 404 ]
+reg $? "watch serves the page and the database's state, to this machine only"
+v=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$W/state.json")
+( curl -s "$url/state?v=$v" > "$W/state2.json" ) &
+asker=$!
+sleep 0.5
+printf 'fn shop::total(xs: list[Item]) -> int {\n  return sum_by(xs, |i| i.cents) + 1\n}\n' | "$T" --db "$W/r4.db" put > /dev/null 2>&1
+wait $asker
+curl -s "$url/state" > "$W/state3.json"
+grep -q 'i.cents) + 1' "$W/state2.json" && grep -q '"name":"shop::adds".*"test":{"state":"fail"' "$W/state3.json" && grep -q '"name":"shop::wrong".*"test":{"state":"pass"' "$W/state3.json"
+reg $? "a page that is waiting is told when a definition is written, and then how its tests stand"
+kill $watcher 2> /dev/null; wait $watcher 2> /dev/null
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

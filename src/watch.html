@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>caudle watch</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  --bg: #fbfaf7; --panel: #ffffff; --line: #e4e1d9; --text: #1d1c1a; --dim: #77736a; --faint: #a9a59b;
+  --accent: #b4532a; --sel: #f3ede2; --hover: #f6f3ec;
+  --pass: #2e8b57; --fail: #c8372d; --stale: #b8b3a6; --slow: #c98a1b;
+  --kw: #8a3ea8; --ty: #1f6f8b; --str: #3f7d2c; --num: #a0561a; --com: #9a968c; --fn: #1d1c1a;
+  --add: #e3f4e4; --addbar: #58a868; --del: #fbe6e3; --flash: #ffe9a8;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171614; --panel: #1e1d1a; --line: #33312c; --text: #e9e6df; --dim: #9c978b; --faint: #6b675e;
+    --accent: #e58a5e; --sel: #2b2822; --hover: #24221e;
+    --pass: #56b881; --fail: #ec6a5f; --stale: #5d594f; --slow: #e0a63e;
+    --kw: #c58be0; --ty: #6cc0dc; --str: #9bcf85; --num: #e0a070; --com: #7a766b; --fn: #e9e6df;
+    --add: #1f3324; --addbar: #4f9a60; --del: #3a2220; --flash: #5a4a12;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 13px/1.45 -apple-system, "Segoe UI", system-ui, sans-serif; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+header { display: flex; align-items: center; gap: 18px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 14px; margin: 0; font-weight: 650; letter-spacing: .01em; }
+header .db { color: var(--dim); font-family: var(--mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; direction: rtl; text-align: left; }
+.live { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; }
+.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--pass); display: inline-block; }
+.live.off i { background: var(--fail); }
+.live.beat i { animation: beat .6s ease-out; }
+@keyframes beat { 0% { box-shadow: 0 0 0 0 var(--pass); } 100% { box-shadow: 0 0 0 9px transparent; } }
+.counts { display: flex; gap: 12px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+.counts b { color: var(--text); font-weight: 600; }
+.pill { display: inline-flex; align-items: center; gap: 5px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: var(--stale); }
+.dot.pass { background: var(--pass); } .dot.fail { background: var(--fail); } .dot.slow { background: var(--slow); }
+.toggle { font-size: 12px; color: var(--dim); display: inline-flex; gap: 5px; align-items: center; cursor: pointer; user-select: none; white-space: nowrap; }
+main { display: grid; grid-template-columns: 290px minmax(0, 1fr) 330px; min-height: 0; }
+section { min-height: 0; display: flex; flex-direction: column; }
+#tree-pane { border-right: 1px solid var(--line); background: var(--panel); }
+#feed-pane { border-left: 1px solid var(--line); background: var(--panel); }
+.pane-head { padding: 8px 10px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+.pane-head h2 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); font-weight: 600; flex: 1; }
+input[type=search] { width: 100%; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); outline: none; }
+input[type=search]:focus { border-color: var(--accent); }
+.scroll { overflow: auto; flex: 1; min-height: 0; }
+#tree { padding: 6px 0 20px; font-size: 12.5px; }
+.row { display: flex; align-items: center; gap: 6px; padding: 2px 10px 2px 0; cursor: pointer; white-space: nowrap; border-left: 2px solid transparent; }
+.row:hover { background: var(--hover); }
+.row.sel { background: var(--sel); border-left-color: var(--accent); }
+.row .name { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
+.row .kind { color: var(--faint); font-family: var(--mono); font-size: 10.5px; width: 34px; flex: none; text-align: right; }
+.row.scope .name { font-family: inherit; font-weight: 600; font-size: 12.5px; }
+.row .caret { width: 12px; flex: none; color: var(--faint); font-size: 9px; text-align: center; }
+.row .n { color: var(--faint); font-size: 11px; margin-left: auto; padding-left: 8px; }
+.row.fresh .name { color: var(--accent); }
+.row.flash { animation: flash 2.4s ease-out; }
+@keyframes flash { 0% { background: var(--flash); } 100% { background: transparent; } }
+.row .new { font-size: 9.5px; color: var(--accent); border: 1px solid var(--accent); border-radius: 3px; padding: 0 3px; line-height: 13px; }
+#def { padding: 18px 26px 60px; }
+.empty { color: var(--dim); padding: 60px 26px; max-width: 520px; }
+.crumbs { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
+.crumbs button { color: var(--dim); } .crumbs button:hover { color: var(--accent); }
+.title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.title h3 { margin: 0; font: 600 19px/1.3 var(--mono); }
+.badge { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+.badge.pass { color: var(--pass); border-color: var(--pass); } .badge.fail { color: var(--fail); border-color: var(--fail); }
+.badge.slow { color: var(--slow); border-color: var(--slow); } .badge.changed { color: var(--accent); border-color: var(--accent); }
+.sig { font-family: var(--mono); font-size: 12px; color: var(--dim); margin: 4px 0 14px; white-space: pre-wrap; }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 0; align-items: flex-end; }
+.tabs button { padding: 6px 12px; font-size: 12.5px; color: var(--dim); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.tabs .hint { margin-left: auto; color: var(--faint); font-size: 11.5px; padding: 6px 2px; }
+.versions { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--dim); padding: 6px 2px; margin-left: 14px; }
+.versions button { border: 1px solid var(--line); border-radius: 5px; width: 22px; height: 20px; line-height: 16px; }
+.versions button:disabled { opacity: .35; cursor: default; }
+pre.code { margin: 0; padding: 12px 0; font: 12.5px/1.6 var(--mono); background: var(--panel); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; overflow-x: auto; tab-size: 2; }
+pre.code .ln { display: block; padding: 0 14px 0 0; border-left: 3px solid transparent; min-height: 1.6em; }
+pre.code .ln::before { content: attr(data-n); display: inline-block; width: 38px; padding-right: 12px; text-align: right; color: var(--faint); user-select: none; }
+pre.code .ln.add { background: var(--add); border-left-color: var(--addbar); }
+pre.code .ln.del { background: var(--del); color: var(--dim); text-decoration: line-through; text-decoration-color: var(--faint); }
+pre.code .ln.del::before { content: "−"; }
+.k { color: var(--kw); } .t { color: var(--ty); } .s { color: var(--str); } .d { color: var(--num); } .c { color: var(--com); font-style: italic; }
+.ref { color: inherit; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; cursor: pointer; }
+.ref:hover { color: var(--accent); text-decoration-color: var(--accent); }
+.msg { margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--fail); border-radius: 8px; font: 12px/1.5 var(--mono); white-space: pre-wrap; color: var(--fail); background: var(--panel); }
+.msg.slow { border-color: var(--slow); color: var(--slow); }
+.links { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 18px; margin-top: 22px; }
+.links h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); font-weight: 600; }
+.links ul { list-style: none; margin: 0; padding: 0; }
+.links li { padding: 1.5px 0; display: flex; gap: 6px; align-items: center; }
+.links li button { font-family: var(--mono); font-size: 12px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.links li button:hover { color: var(--accent); }
+.links .none { color: var(--faint); font-size: 12px; }
+#feed { font-size: 12px; }
+.ev { padding: 7px 12px; border-bottom: 1px solid var(--line); }
+.ev.new { animation: flash 2.4s ease-out; }
+.ev .top { display: flex; gap: 8px; align-items: baseline; }
+.ev .cmd { font-family: var(--mono); font-weight: 600; }
+.ev .when { margin-left: auto; color: var(--faint); font-size: 11px; white-space: nowrap; }
+.ev .args { font-family: var(--mono); color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev .out { color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev.bad .out { color: var(--fail); }
+.ev .touched { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px; }
+.ev .touched button { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+.ev .touched button:hover { border-color: var(--accent); color: var(--accent); }
+.ev .touched .gone { font-family: var(--mono); font-size: 11px; color: var(--faint); text-decoration: line-through; padding: 0 3px; }
+@media (max-width: 1050px) { main { grid-template-columns: 240px minmax(0, 1fr); } #feed-pane { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>caudle watch</h1>
+  <span class="live" id="live"><i></i><span id="live-text">connecting</span></span>
+  <span class="counts" id="counts"></span>
+  <span class="db" id="db"></span>
+  <label class="toggle" title="Jump to each definition as it is written"><input type="checkbox" id="follow" checked> follow changes</label>
+  <label class="toggle" title="Show the standard library's definitions"><input type="checkbox" id="std"> std</label>
+</header>
+<main>
+  <section id="tree-pane">
+    <div class="pane-head"><input type="search" id="filter" placeholder="Filter definitions" aria-label="Filter definitions"></div>
+    <div class="scroll"><div id="tree"></div></div>
+  </section>
+  <section><div class="scroll" id="def-scroll"><div id="def"></div></div></section>
+  <section id="feed-pane">
+    <div class="pane-head"><h2>Commands</h2></div>
+    <div class="scroll"><div id="feed"></div></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+let state = null;            // what the server last said
+let byName = new Map();
+let selected = decodeURIComponent(location.hash.slice(1)) || null;
+let tab = localStorage.getItem("caudle.tab") || "written";
+let closed = new Set(JSON.parse(localStorage.getItem("caudle.closed") || "[]"));
+const versionsOf = new Map();   // name -> versions seen while the page is open: {hash, at, written, reading, stored}
+const shownVersion = new Map(); // name -> index into its history, when not the latest
+const fresh = new Map();     // name -> when it changed while the page was open
+const touched = new Map();   // log entry n -> {changed: [names], gone: [names]}
+let seenLog = -1, firstLoad = true;
+
+const KEYWORDS = new Set("fn struct enum test context const mut var let if else for in while match return break continue with expect and or not true false none ok err rust type crate def elif pass".split(" "));
+const TYPES = new Set("int float bool text big list map option result".split(" "));
+
+function ago(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 5) return "just now";
+  if (s < 60) return s + " s ago";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " d ago";
+}
+
+// A name written in a definition, to the definition it means: one it depends on.
+function resolve(def, word) {
+  if (!def) return null;
+  for (const dep of def.deps) if (dep === word) return dep;
+  for (const dep of def.deps) if (dep.endsWith("::" + word)) return dep;
+  const last = word.split("::").pop();
+  if (last !== word) for (const dep of def.deps) if (dep.endsWith("::" + word.replace(/^::/, ""))) return dep;
+  return null;
+}
+
+function highlight(line, def, into, python) {
+  const re = python
+    ? /(#.*$)|("(?:[^"\\]|\\.)*"?)|(\b\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?\b|\b0x[0-9a-fA-F_]+\b)|((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)/g
+    : /(\/\/.*$)|("(?:[^"\\]|\\.)*"?)|(\b\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?\b|\b0x[0-9a-fA-F_]+\b)|((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)/g;
+  let at = 0, m;
+  while ((m = re.exec(line))) {
+    if (m.index > at) into.append(line.slice(at, m.index));
+    at = m.index + m[0].length;
+    if (m[1]) into.append(el("span", "c", m[0]));
+    else if (m[2]) into.append(el("span", "s", m[0]));
+    else if (m[3]) into.append(el("span", "d", m[0]));
+    else {
+      const w = m[0];
+      if (KEYWORDS.has(w)) into.append(el("span", "k", w));
+      else {
+        const to = resolve(def, w);
+        if (to && to !== def.name) {
+          const a = el("span", "ref" + (/^[A-Z]/.test(w.split("::").pop()) ? " t" : ""), w);
+          a.title = to;
+          a.onclick = () => select(to, true);
+          into.append(a);
+        } else if (TYPES.has(w) || /^[A-Z]/.test(w.split("::").pop())) into.append(el("span", "t", w));
+        else into.append(w);
+      }
+    }
+  }
+  if (at < line.length) into.append(line.slice(at));
+}
+
+// Which lines of `now` are not in `was`, and which of `was` are gone (longest common run of lines).
+function diff(was, now) {
+  const a = was.split("\n"), b = now.split("\n"), n = a.length, m = b.length;
+  if (n * m > 4e6) return b.map(text => ({ text, kind: "" }));
+  const t = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i][j] = a[i] === b[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i] === b[j]) { out.push({ text: b[j], kind: "" }); i++; j++; }
+    else if (i < n && (j === m || t[i + 1][j] >= t[i][j + 1])) out.push({ text: a[i++], kind: "del" });
+    else out.push({ text: b[j++], kind: "add" });
+  }
+  return out;
+}
+
+function select(name, scroll) {
+  selected = name;
+  shownVersion.delete(name);
+  window.history.replaceState(null, "", "#" + encodeURIComponent(name));
+  // (Its scopes are opened, so that it can be seen in the tree.)
+  const parts = name.split("::");
+  for (let i = 1; i < parts.length; i++) closed.delete(parts.slice(0, i).join("::"));
+  if (name.startsWith("std::") && !$("std").checked) $("std").checked = true;
+  renderTree();
+  renderDef();
+  if (scroll) {
+    $("def-scroll").scrollTop = 0;
+    const row = document.querySelector("#tree .row.sel");
+    if (row) row.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function testState(def) { return def.test ? def.test.state : null; }
+
+function renderCounts() {
+  const mine = state.defs.filter(d => !d.name.startsWith("std::"));
+  const tests = mine.filter(d => d.test);
+  const n = s => tests.filter(d => d.test.state === s).length;
+  const c = $("counts");
+  c.replaceChildren();
+  const add = (html) => { const s = el("span", "pill"); s.innerHTML = html; c.append(s); };
+  add(`<b>${mine.length - tests.length}</b> definitions`);
+  add(`<i class="dot pass"></i><b>${n("pass")}</b> passing`);
+  if (n("fail")) add(`<i class="dot fail"></i><b>${n("fail")}</b> failing`);
+  if (n("slow")) add(`<i class="dot slow"></i><b>${n("slow")}</b> slow`);
+  if (n("stale")) add(`<i class="dot"></i><b>${n("stale")}</b> not run`);
+  $("db").textContent = "\u200e" + state.db;
+  document.title = (n("fail") ? "✗ " : "") + "caudle watch · " + state.db.split("/").pop();
+}
+
+function renderTree() {
+  if (!state) return;
+  const q = $("filter").value.trim().toLowerCase();
+  const withStd = $("std").checked;
+  const root = { scopes: new Map(), defs: [], path: "" };
+  for (const d of state.defs) {
+    if (!withStd && d.name.startsWith("std::")) continue;
+    if (q && !d.name.toLowerCase().includes(q) && !d.sig.toLowerCase().includes(q)) continue;
+    const parts = d.name.split("::");
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const path = parts.slice(0, i + 1).join("::");
+      if (!node.scopes.has(parts[i])) node.scopes.set(parts[i], { scopes: new Map(), defs: [], path });
+      node = node.scopes.get(parts[i]);
+    }
+    node.defs.push(d);
+  }
+  const tally = node => {
+    let n = node.defs.length, fail = 0, freshIn = false;
+    for (const d of node.defs) { if (testState(d) === "fail") fail++; if (fresh.has(d.name)) freshIn = true; }
+    for (const s of node.scopes.values()) { const t = tally(s); n += t.n; fail += t.fail; freshIn = freshIn || t.freshIn; }
+    return Object.assign(node, { n, fail, freshIn });
+  };
+  tally(root);
+  const order = { struct: 0, enum: 0, "rust type": 0, context: 1, const: 1, fn: 2, "rust fn": 2, crate: 3, test: 4 };
+  const frag = document.createDocumentFragment();
+  const draw = (node, depth) => {
+    for (const [name, s] of [...node.scopes].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const open = q ? true : !closed.has(s.path);
+      const row = el("div", "row scope" + (s.freshIn && !open ? " fresh" : ""));
+      row.style.paddingLeft = (8 + depth * 14) + "px";
+      row.append(el("span", "caret", open ? "▼" : "▶"), el("span", "name", name));
+      if (s.fail) row.append(el("i", "dot fail"));
+      row.append(el("span", "n", String(s.n)));
+      row.onclick = () => { open ? closed.add(s.path) : closed.delete(s.path); localStorage.setItem("caudle.closed", JSON.stringify([...closed])); renderTree(); };
+      frag.append(row);
+      if (open) draw(s, depth + 1);
+    }
+    const defs = node.defs.slice().sort((a, b) => (order[a.kind] ?? 2) - (order[b.kind] ?? 2) || a.name.localeCompare(b.name));
+    for (const d of defs) {
+      const row = el("div", "row" + (d.name === selected ? " sel" : "") + (fresh.has(d.name) ? " fresh" : ""));
+      row.dataset.name = d.name;
+      row.style.paddingLeft = (8 + depth * 14) + "px";
+      row.title = d.sig;
+      row.append(el("span", "kind", d.kind === "rust fn" ? "rust" : d.kind === "context" ? "ctx" : d.kind === "struct" ? "type" : d.kind));
+      if (d.test) row.append(el("i", "dot " + d.test.state));
+      row.append(el("span", "name", d.name.split("::").pop()));
+      const f = fresh.get(d.name);
+      if (f && f.isNew) row.append(el("span", "new", "new"));
+      row.onclick = () => select(d.name, false);
+      frag.append(row);
+    }
+  };
+  draw(root, 0);
+  if (!frag.childNodes.length) frag.append(el("div", "empty", q ? "Nothing matches." : "No definitions yet."));
+  $("tree").replaceChildren(frag);
+}
+
+function flashRows(names) {
+  for (const row of document.querySelectorAll("#tree .row[data-name]"))
+    if (names.includes(row.dataset.name)) { row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash"); }
+}
+
+function linkList(title, names, into) {
+  const box = el("div");
+  box.append(el("h4", null, `${title} (${names.length})`));
+  if (!names.length) box.append(el("div", "none", "none"));
+  const ul = el("ul");
+  for (const n of names.slice(0, 80)) {
+    const li = el("li");
+    const d = byName.get(n);
+    if (d && d.test) li.append(el("i", "dot " + d.test.state));
+    const b = el("button", null, n);
+    b.onclick = () => select(n, true);
+    li.append(b);
+    ul.append(li);
+  }
+  if (names.length > 80) ul.append(el("li", "none", `and ${names.length - 80} more`));
+  box.append(ul);
+  into.append(box);
+}
+
+function renderDef() {
+  const box = $("def");
+  const d = selected && byName.get(selected);
+  if (!d) {
+    const e = el("div", "empty");
+    e.textContent = selected ? `There is no definition named ${selected} now.` : "Pick a definition on the left. With “follow changes” on, each definition is shown here as it is written.";
+    box.replaceChildren(e);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  const parts = d.name.split("::");
+  const crumbs = el("div", "crumbs");
+  parts.slice(0, -1).forEach((p, i) => {
+    const b = el("button", null, p);
+    const path = parts.slice(0, i + 1).join("::");
+    b.onclick = () => { $("filter").value = path + "::"; renderTree(); };
+    crumbs.append(b, " :: ");
+  });
+  if (parts.length > 1) frag.append(crumbs);
+  const title = el("div", "title");
+  title.append(el("h3", null, parts[parts.length - 1]), el("span", "badge", d.kind));
+  if (d.test) title.append(el("span", "badge " + d.test.state, { pass: `passes · ${d.test.ms} ms`, fail: "fails", slow: "too slow for a write", stale: "not run against this code" }[d.test.state]));
+  const f = fresh.get(d.name);
+  title.append(el("span", "badge" + (f ? " changed" : ""), (f && f.isNew ? "added " : "changed ") + ago(state.now - d.at + (Date.now() - state.got))));
+  frag.append(title);
+  if (d.kind !== "test") frag.append(el("div", "sig", d.sig));
+  else frag.append(el("div", "sig", ""));
+
+  const versions = versionsOf.get(d.name) || [];
+  const vi = shownVersion.has(d.name) ? shownVersion.get(d.name) : versions.length - 1;
+  const v = versions[vi] || d;
+  const tabs = el("div", "tabs");
+  for (const [key, label] of [["written", "Written"], ["reading", "Reading"], ["stored", "Stored"]]) {
+    const b = el("button", tab === key ? "on" : "", label);
+    b.onclick = () => { tab = key; localStorage.setItem("caudle.tab", key); renderDef(); };
+    tabs.append(b);
+  }
+  if (versions.length > 1) {
+    const vs = el("div", "versions");
+    const prev = el("button", null, "‹"), next = el("button", null, "›");
+    prev.disabled = vi === 0; next.disabled = vi === versions.length - 1;
+    prev.onclick = () => { shownVersion.set(d.name, vi - 1); renderDef(); };
+    next.onclick = () => { vi + 1 === versions.length - 1 ? shownVersion.delete(d.name) : shownVersion.set(d.name, vi + 1); renderDef(); };
+    vs.append(prev, `version ${vi + 1} of ${versions.length}`, next);
+    tabs.append(vs);
+  }
+  tabs.append(el("span", "hint", { written: "what a model reads and puts back", reading: "a Python-like view for people", stored: "every name in full, as the database keeps it" }[tab]));
+  frag.append(tabs);
+
+  const pre = el("pre", "code");
+  const before = vi > 0 ? versions[vi - 1][tab] : null;
+  const lines = before != null && before !== v[tab] ? diff(before, v[tab]) : v[tab].replace(/\n$/, "").split("\n").map(text => ({ text, kind: "" }));
+  if (lines.length && lines[lines.length - 1].text === "" && lines[lines.length - 1].kind === "") lines.pop();
+  let n = 0;
+  for (const l of lines) {
+    const row = el("span", "ln" + (l.kind ? " " + l.kind : ""));
+    if (l.kind !== "del") row.dataset.n = String(++n);
+    highlight(l.text, d, row, tab === "reading");
+    pre.append(row);
+  }
+  frag.append(pre);
+  if (d.test && d.test.msg && d.test.state !== "pass") frag.append(el("div", "msg" + (d.test.state === "slow" ? " slow" : ""), d.test.msg));
+
+  const links = el("div", "links");
+  if (d.kind === "test") {
+    const ran = state.defs.filter(o => o.tests.includes(d.name)).map(o => o.name).filter(n => !n.startsWith("std::"));
+    linkList("Runs", ran, links);
+  } else {
+    linkList("Tested by", d.tests, links);
+  }
+  linkList("Uses", d.deps.filter(n => !n.startsWith("std::")), links);
+  linkList("Used by", d.users, links);
+  frag.append(links);
+  box.replaceChildren(frag);
+}
+
+function renderFeed(newFrom) {
+  const frag = document.createDocumentFragment();
+  for (const e of state.log.slice().reverse()) {
+    const words = e.args.split(" ");
+    const bad = !/^ok\b/.test(e.outcome) && e.outcome !== "";
+    const ev = el("div", "ev" + (bad ? " bad" : "") + (e.n > newFrom && newFrom >= 0 ? " new" : ""));
+    const top = el("div", "top");
+    top.append(el("span", "cmd", words[0] || ""), el("span", "when", ago(state.now - e.at * 1000)));
+    ev.append(top);
+    if (words.length > 1) { const a = el("div", "args", words.slice(1).join(" ")); a.title = a.textContent; ev.append(a); }
+    if (e.outcome && e.outcome !== "ok") { const o = el("div", "out", e.outcome); o.title = e.outcome; ev.append(o); }
+    const t = touched.get(e.n);
+    if (t && (t.changed.length || t.gone.length)) {
+      const row = el("div", "touched");
+      for (const n of t.changed.slice(0, 12)) { const b = el("button", null, n); b.onclick = () => select(n, true); row.append(b); }
+      if (t.changed.length > 12) row.append(el("span", "gone", `+${t.changed.length - 12}`));
+      for (const n of t.gone.slice(0, 6)) row.append(el("span", "gone", n));
+      ev.append(row);
+    }
+    frag.append(ev);
+  }
+  if (!state.log.length) frag.append(el("div", "empty", "No commands yet."));
+  $("feed").replaceChildren(frag);
+}
+
+function take(next) {
+  next.got = Date.now();
+  const was = byName;
+  byName = new Map(next.defs.map(d => [d.name, d]));
+  const changed = [], gone = [];
+  for (const d of next.defs) {
+    const old = was.get(d.name);
+    const h = versionsOf.get(d.name) || [];
+    if (!h.length || h[h.length - 1].hash !== d.hash) {
+      h.push({ hash: d.hash, at: d.at, written: d.written, reading: d.reading, stored: d.stored });
+      versionsOf.set(d.name, h);
+      if (!firstLoad) { changed.push(d.name); fresh.set(d.name, { at: Date.now(), isNew: !old && h.length === 1 }); }
+    }
+  }
+  if (!firstLoad) for (const n of was.keys()) if (!byName.has(n)) gone.push(n);
+  // What changed belongs to the commands logged since the last look (the last writing one).
+  const newFrom = seenLog;
+  if (!firstLoad && (changed.length || gone.length)) {
+    const since = next.log.filter(e => e.n > seenLog);
+    const writer = since.reverse().find(e => /^(put|rm|mv|replace|add-param|rm-param|add-field|rm-field)\b/.test(e.args)) || since[0];
+    if (writer) touched.set(writer.n, { changed: changed.filter(n => !n.startsWith("std::")), gone });
+  }
+  if (next.log.length) seenLog = next.log[next.log.length - 1].n;
+  state = next;
+  renderCounts();
+  if (!firstLoad && changed.length && $("follow").checked) {
+    // The one written last; a function before the test that came with it.
+    const pick = changed.map(n => byName.get(n)).filter(d => !d.name.startsWith("std::")).sort((a, b) => (a.kind === "test") - (b.kind === "test") || b.at - a.at)[0];
+    if (pick) { select(pick.name, true); }
+  }
+  if (firstLoad && !selected) {
+    const mine = next.defs.filter(d => !d.name.startsWith("std::"));
+    const start = mine.find(d => d.name === "main") || mine.slice().sort((a, b) => b.at - a.at)[0];
+    if (start) selected = start.name;
+  }
+  renderTree();
+  renderDef();
+  renderFeed(firstLoad ? -1 : newFrom);
+  flashRows(changed);
+  const live = $("live");
+  live.classList.remove("off", "beat"); void live.offsetWidth; live.classList.add("beat");
+  $("live-text").textContent = "live";
+  firstLoad = false;
+}
+
+async function poll() {
+  let lost = false;
+  for (;;) {
+    try {
+      // (After a break, asked for outright: the answer says it is back.)
+      const r = await fetch("/state?v=" + encodeURIComponent(state && !lost ? state.version : ""));
+      lost = false;
+      if (r.status === 200) {
+        const next = await r.json();
+        if (next.error) { $("live").classList.add("off"); $("live-text").textContent = next.error; await new Promise(f => setTimeout(f, 1500)); }
+        else take(next);
+      } else if (r.status !== 204) throw new Error(String(r.status));
+      else { $("live").classList.remove("off"); $("live-text").textContent = "live"; }
+    } catch (e) {
+      $("live").classList.add("off");
+      $("live-text").textContent = "not connected";
+      lost = true;
+      await new Promise(f => setTimeout(f, 1500));
+    }
+  }
+}
+
+$("filter").oninput = renderTree;
+$("std").onchange = renderTree;
+window.onhashchange = () => { const n = decodeURIComponent(location.hash.slice(1)); if (n && n !== selected && byName.has(n)) select(n, true); };
+document.addEventListener("keydown", e => {
+  if (e.key === "/" && document.activeElement !== $("filter")) { e.preventDefault(); $("filter").focus(); }
+  else if (e.key === "Escape") { $("filter").value = ""; $("filter").blur(); renderTree(); }
+});
+// (Times shown as "n s ago" move on without news.)
+setInterval(() => { if (state) { state.now += Date.now() - state.got; state.got = Date.now(); renderFeed(-1); const now = Date.now(); for (const [n, f] of fresh) if (now - f.at > 120000) fresh.delete(n); } }, 15000);
+poll();
+</script>
+</body>
+</html>

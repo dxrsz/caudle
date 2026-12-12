@@ -89,6 +89,9 @@ run
                       they last ran (every write does this too, for up to a
                       few seconds); --all reruns every one
   status              how many functions have current compiled code
+  watch [--port N]    a page on this machine that shows the database as it
+                      changes: scopes, every definition in each rendering,
+                      tests' standing, and the commands as they are run
 
 help
   help rust           using Rust: rust fn, crates, Rust types, callbacks
@@ -1401,9 +1404,18 @@ fn real_main() -> R<()> {
         return Ok(());
     };
     let rest = &args[1..];
+    // (Reads the database afresh for each change; holds nothing open.)
+    if cmd == "watch" && !rest.iter().any(|a| a == "--help" || a == "-h") {
+        let port = match rest {
+            [] => 7878,
+            [flag, n] if flag == "--port" => n.parse().map_err(|_| format!("--port needs a number, not `{n}`"))?,
+            _ => return Err("usage: caudle watch [--port N]".into()),
+        };
+        return caudle::watch::watch(&dir, port);
+    }
     const COMMANDS: &[&str] = &[
         "put", "rm", "mv", "add-param", "rm-param", "add-field", "rm-field", "replace", "index", "find", "ls", "show", "view", "deps", "users", "check", "reindex", "test",
-        "run", "warm", "build", "bundle", "status", "help", "--help", "-h",
+        "run", "warm", "build", "bundle", "status", "watch", "help", "--help", "-h",
     ];
     // Checked before the database is opened, which would create it.
     if !COMMANDS.contains(&cmd.as_str()) {
