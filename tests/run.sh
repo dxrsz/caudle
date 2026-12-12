@@ -1329,6 +1329,9 @@ reg $? "tasks, channels and TCP connections in a built program, and through caud
 rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_close.cdl > /dev/null 2>&1
 [ "$(CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat tests/io_close.out; echo "0 never freed")" ]
 reg $? "a connection closed under a waiting read or accept, and used after it, gives errors"
+rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_share.cdl > /dev/null 2>&1
+[ "$(cd "$W" && CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat tests/io_share.out; echo "0 never freed")" ]
+reg $? "two tasks read one file and one connection; a closed listener ends every accept"
 rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_select.cdl > /dev/null 2>&1
 [ "$(CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat tests/io_select.out; echo "0 never freed")" ]
 reg $? "chan::select waits on several channels"

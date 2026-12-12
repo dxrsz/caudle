@@ -1,0 +1,97 @@
+fn read_file_part(f: fs::File) -> int {
+  var n = 0
+  while true {
+    match fs::read(f, 7) {
+      ok(t) {
+        if t == "" { break }
+        n += len(t)
+      }
+      err(e) { break }
+    }
+  }
+  return n
+}
+
+fn read_lines(c: net::Conn) -> int {
+  var n = 0
+  while true {
+    match net::read_line(c) {
+      ok(line) {
+        match line {
+          some(t) { n += len(t) + 1 }
+          none { break }
+        }
+      }
+      err(e) { break }
+    }
+  }
+  return n
+}
+
+fn serve(l: net::Listener) -> int {
+  match net::accept(l) {
+    ok(c) {
+      for i in 0..5000 {
+        let sent = net::write(c, "line " + str(i) + "\n")
+      }
+      let closed = net::close(c)
+    }
+    err(e) { }
+  }
+  return 0
+}
+
+fn acceptor(l: net::Listener) -> int {
+  var n = 0
+  while true {
+    match net::accept(l) {
+      ok(c) {
+        n += 1
+        let closed = net::close(c)
+      }
+      err(e) { break }
+    }
+  }
+  return n
+}
+
+fn main() {
+  let path = "caudle_io_share.txt"
+  let wrote = write_file(path, fmt::repeat_text("0123456789", 20000))
+  let f = match fs::open(path) {
+    ok(f) { f }
+    err(e) { fault(e) }
+  }
+  let a = task::spawn(|| read_file_part(f))
+  let b = task::spawn(|| read_file_part(f))
+  print("file", task::join(a) + task::join(b))
+  let closed = fs::close(f)
+  let gone = remove_file(path)
+
+  let l = match net::listen("127.0.0.1", 0) {
+    ok(l) { l }
+    err(e) { fault(e) }
+  }
+  let server = task::spawn(|| serve(l))
+  let c = match net::connect("127.0.0.1", net::port(l)) {
+    ok(c) { c }
+    err(e) { fault(e) }
+  }
+  let r1 = task::spawn(|| read_lines(c))
+  let r2 = task::spawn(|| read_lines(c))
+  print("conn", task::join(r1) + task::join(r2))
+  let done = task::join(server)
+  let shut = net::close(c)
+
+  let ts = [task::spawn(|| acceptor(l)), task::spawn(|| acceptor(l)), task::spawn(|| acceptor(l))]
+  let one = match net::connect("127.0.0.1", net::port(l)) {
+    ok(k) { k }
+    err(e) { fault(e) }
+  }
+  let end = net::read(one, 1)
+  sleep(0.1)
+  print(net::close_listener(l))
+  print("accepted", sum(task::join_all(ts)))
+  let quiet: chan::Chan[int] = chan::new()
+  print(chan::recv_within(quiet, 0.0))
+}

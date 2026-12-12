@@ -2927,3 +2927,24 @@ compiler failures, reference-count faults or leaks. What it found:
   name for generic callers (refused safely); a mistyped `add-field`
   reports a second, unrelated error; a struct field or enum variant
   cannot be renamed by a command.
+
+A second breaker spent 40 minutes on connections, `select`, channels and
+subprocesses in built programs. Channels and `select` held (exactly-once
+delivery under racing selectors and receivers, no lost wakeups, close
+while blocked, 540,000 connections with no stale handle reading
+another's data). What it found:
+
+- Fixed: two tasks reading one connection or one file shared the
+  read-ahead buffer with no lock: 17 of 100 runs crashed and 6 delivered
+  bytes twice on a connection; a file was wrong every time. Each read
+  now holds the handle's own lock (20 of 20 runs correct for each).
+- Fixed: with several tasks in `accept`, a connection woke them all, one
+  took it and the rest blocked where closing the listener could not
+  reach them (12 of 20 runs hung). The listener no longer blocks.
+- Fixed: `recv_within` and `select_within` with a timeout above 1e18
+  returned at once; `set_timeout` below a microsecond meant for ever.
+- Documented: a read that times out loses the bytes it had taken.
+- Open: the 65,537th open handle is a fault, not an error;
+  `run_within` reports 124 for a child that exited while a grandchild
+  holds its output, and keeps all output in memory; `read` with a
+  negative count faults; `bounded(0)` holds one value.

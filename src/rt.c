@@ -4445,6 +4445,11 @@ typedef struct {
    * that one task may close what another is reading. */
   uint32_t gen;
   int users, open;
+#ifdef TR_THREADS
+  /* Held by the one call that is reading: what was read ahead is the
+   * handle's, and two tasks may read one file or connection. */
+  pthread_mutex_t reading;
+#endif
 } tr_handle;
 /* (A table that never moves, so that finding a handle takes no lock:
  * a line read by one task does not wait for a line read by another.) */
@@ -4478,6 +4483,9 @@ static int64_t tr_handle_new(int fd, int listening) {
   if (!h) {
     h = calloc(1, sizeof *h);
     if (!h) tr_die("out of memory");
+#ifdef TR_THREADS
+    pthread_mutex_init(&h->reading, 0);
+#endif
   }
   h->fd = fd;
   h->listening = listening;
@@ -4616,7 +4624,9 @@ static int64_t tr_h_read_on(tr_handle *h, int64_t n);
 API int64_t tr_h_read(int64_t hn, int64_t n) {
   tr_handle *h = tr_handle_use(hn);
   if (!h) return tr_io_err("read: the file or connection is closed", 0);
+  TR_LOCK(&h->reading);
   int64_t r = tr_h_read_on(h, n);
+  TR_UNLOCK(&h->reading);
   tr_handle_done(h);
   return r;
 }
@@ -4637,7 +4647,9 @@ static int64_t tr_h_read_line_on(tr_handle *h);
 API int64_t tr_h_read_line(int64_t hn) {
   tr_handle *h = tr_handle_use(hn);
   if (!h) return tr_io_err("read_line: the file or connection is closed", 0);
+  TR_LOCK(&h->reading);
   int64_t r = tr_h_read_line_on(h);
+  TR_UNLOCK(&h->reading);
   tr_handle_done(h);
   return r;
 }
@@ -4713,7 +4725,9 @@ static int64_t tr_h_seek_on(tr_handle *h, int64_t pos);
 API int64_t tr_h_seek(int64_t hn, int64_t pos) {
   tr_handle *h = tr_handle_use(hn);
   if (!h) return tr_io_err("seek: the file or connection is closed", 0);
+  TR_LOCK(&h->reading);
   int64_t r = tr_h_seek_on(h, pos);
+  TR_UNLOCK(&h->reading);
   tr_handle_done(h);
   return r;
 }
@@ -4767,6 +4781,9 @@ API int64_t tr_h_timeout(int64_t hn, int64_t sw) {
 static int64_t tr_h_timeout_on(tr_handle *h, int64_t sw) {
   double secs = tr_f(sw);
   if (!(secs >= 0)) secs = 0;
+  /* (The least there is, not none; and no more than the system takes.) */
+  if (secs > 0 && secs < 1e-6) secs = 1e-6;
+  if (secs > 1e9) secs = 1e9;
   struct timeval tv;
   tv.tv_sec = (time_t)secs;
   tv.tv_usec = (suseconds_t)((secs - (double)tv.tv_sec) * 1e6);
@@ -4840,7 +4857,10 @@ static int64_t tr_tcp_accept_on(tr_handle *h) {
   int fd;
   fflush(stdout);
   /* (Waited for in short turns: closing a listener does not wake an
-   * accept on every system.) */
+   * accept on every system. And the listener does not block: of several
+   * tasks woken for one connection, one gets it and the rest wait on.) */
+  fcntl(h->fd, F_SETFL, fcntl(h->fd, F_GETFL) | O_NONBLOCK);
+again:
   for (;;) {
     struct pollfd p = { h->fd, POLLIN, 0 };
     int ready = poll(&p, 1, 100);
@@ -4848,8 +4868,11 @@ static int64_t tr_tcp_accept_on(tr_handle *h) {
     if (ready != 0) break;
   }
   do fd = accept(h->fd, 0, 0); while (fd < 0 && (errno == EINTR || errno == ECONNABORTED));
-  if (fd < 0) return tr_io_err(errno == EAGAIN ? "timed out" : "cannot accept", errno == EAGAIN ? 0 : errno);
+  /* (Another task took the connection this one was woken for.) */
+  if (fd < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) goto again;
+  if (fd < 0) return tr_io_err("cannot accept", errno);
   fcntl(fd, F_SETFD, FD_CLOEXEC);
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
   int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
   return tr_ok(tr_handle_new(fd, 0), 0);
@@ -5189,6 +5212,8 @@ static void tr_any_wake(void) {
 API int64_t tr_chan_wait_any(int64_t idsw, int64_t secsw) {
   tr_list *ids = (tr_list *)idsw;
   double secs = tr_f(secsw);
+  /* (Longer than any program runs, where a time could not hold it.) */
+  if (secs > 1e9) secs = 1e9;
 #ifdef TR_THREADS
   struct timespec until;
   if (secs >= 0) {
@@ -5296,6 +5321,8 @@ API int64_t tr_chan_send(int64_t id, int64_t items) {
 API int64_t tr_chan_recv(int64_t id, int64_t secsw, int64_t none) {
   tr_chan *c = tr_chan_of(id, "recv");
   double secs = tr_f(secsw);
+  /* (Longer than any program runs, where a time could not hold it.) */
+  if (secs > 1e9) secs = 1e9;
 #ifdef TR_THREADS
   pthread_mutex_lock(&c->lock);
   if (secs >= 0) {
