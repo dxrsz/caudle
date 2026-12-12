@@ -260,6 +260,9 @@ CAUDLE_RC_CHECK=1 check flatrefs9 /dev/null "$W/want" "tuples that hold texts, l
 load tupleord
 { cat tests/tupleord.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check tupleord /dev/null "$W/want" "tuples in order, a heap of tuples, pop_front"
+load printmany
+{ cat tests/printmany.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check printmany /dev/null "$W/want" "print of several values, and of whole values"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -863,7 +866,7 @@ r4 'struct A { x: int }\nstruct B { x: A }\nfn pr(b: B) {\n  print(b.x.x)\n  pri
 printf 'struct A { x: bool }\nfn main() { pr(B { x: A { x: true } }) }\n' | "$T" --db "$W/r4.db" put > /dev/null 2>&1 && both "true true! "; reg $? "a field's type changes under a stored print and str"
 
 r4 'fn main() {\n  let a = 0b1100\n  let b = 0b1010\n  var m = 5\n  m |= 8\n  m &= 12\n  m ^= 1\n  let f = |x: int| x | 1\n  print(str(a & b) + " " + str(a | b << 2 & 0xff) + " " + str(1 << 4 + 1) + " " + str(-16 >> 2) + " " + str(a & b == 8) + " " + str(a - (b - 1) & 3) + " " + str(a ^ (b | 1) ^ 2) + " " + str(m) + " " + str(f(4)) + " " + str(bit_and(a, 6) + 1))\n}\n' > /dev/null
-"$T" --db "$W/r4.db" show main | grep -q 'str(a | b << 2 & 0xff)' && "$T" --db "$W/r4.db" show main | grep -q 'str((a & 6) + 1)' && both "8 44 32 -4 true 3 5 13 5 5 "; reg $? "bit operators: precedence as Rust and Python, shown as operators, read back"
+"$T" --db "$W/r4.db" show main | grep -q 'print(a & b, a | b << 2 & 0xff, 1 << 4 + 1' && "$T" --db "$W/r4.db" show main | grep -q ', (a & 6) + 1)' && "$T" --db "$W/r4.db" show main | "$T" --db "$W/r4.db" put 2>&1 | grep -q unchanged && both "8 44 32 -4 true 3 5 13 5 5 "; reg $? "bit operators: precedence as Rust and Python, shown as operators, read back"
 
 r4 'const primes: list[int] = [2, 3, 5, 0x7, -11]\nconst names: list[text] = ["zero", "one", "two"]\nconst halves: list[float] = [0.5, -1.5]\nconst none_yet: list[int] = []\nfn main() {\n  var t = 0\n  for r in range(0, 100) {\n    for i in range(0, len(primes)) { t += primes[i] }\n  }\n  var mine = primes\n  push(mine, 13)\n  mine[0] = 100\n  print(str(t) + " " + str(len(mine)) + " " + str(len(primes)) + " " + str(primes[0]) + " " + names[2] + " " + str(halves[1]) + " " + str(len(none_yet)))\n}\n' > /dev/null
 both "600 6 5 2 two -1.5 0 "; reg $? "constant lists: made once, read everywhere, copied to change"
@@ -1114,8 +1117,14 @@ reg $? "str of a list of structs"
 [ "$("$T" --db "$W/r4.db" run 2>&1)" = "[P { x: 1, y: 2, z: 7 }]" ] && [ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1)" = "[P { x: 1, y: 2, z: 7 }]" ] && "$T" --db "$W/r4.db" show show_all | grep -q "return str(ps)"
 reg $? "str of a struct follows a field added later, and show prints it as written"
 printf 'fn main() {\n  print([1, 2])\n}\n' > "$W/kf.cdl"
-rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q 'print(str(x))'
-reg $? "print of a list names print(str(x))"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" > /dev/null 2>&1 && [ "$("$T" --db "$W/kf.db" run 2>&1)" = "[1, 2]" ]
+reg $? "print of a list writes it as str does"
+printf 'fn main() {\n  print(1, main)\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q 'cannot write a value of type fn()'
+reg $? "print of a function is refused"
+printf 'fn main() {\n  let n = 2\n  print("a" + " " + str(n), [n])\n}\n' > "$W/kf.cdl"
+rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" > /dev/null 2>&1 && "$T" --db "$W/kf.db" show main | grep -qF 'print("a", n, [n])' && "$T" --db "$W/kf.db" show main | "$T" --db "$W/kf.db" put 2>&1 | grep -q "unchanged"
+reg $? "print of several values is shown as written and reads back"
 printf 'fn main() {\n  let f = |x: int| x + 1\n  print(str([f]))\n}\n' > "$W/kf.cdl"
 rm -rf "$W/kf.db"; "$T" --db "$W/kf.db" put "$W/kf.cdl" 2>&1 | grep -q 'it holds a function'
 reg $? "str of a value holding a function is refused"

@@ -1,0 +1,11 @@
+struct P { x: int, y: float }
+fn main() {
+  let n = 3
+  print("n", n, 2.5, true, big(7))
+  print([1, 2], P { x: 1, y: 2.0 }, some("a"))
+  print([1, 2])
+  print(("a", 1))
+  print("a" + " " + str(n))
+  print("x", "a" + "b", n + 1)
+  print(n)
+}

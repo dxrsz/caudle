@@ -30,7 +30,7 @@ rather than for a person to organise in files.
   `rust fn` whose body is Rust; `crate regex = "1"` adds a dependency. The
   glue is generated and `rustc` checks it when the definition is written.
 
-[SPEC.md](SPEC.md) is the full reference, written to be handed to a model. Rust interop and the browser build are kept out of it, in `caudle help rust` and `caudle help browser` ([docs/](docs/)), since most programs need neither.
+[SPEC.md](SPEC.md) is the reference, written to be handed to a model and kept as short as it can be. Everything else is in `caudle help TOPIC` ([docs/](docs/)): `rust`, `browser`, `perf`, `refactor`, and `reference` for the long form with the edge cases.
 [eval/](eval/README.md) tests whether a model that has never seen Caudle can
 write it from that file alone.
 

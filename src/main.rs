@@ -93,6 +93,9 @@ run
 help
   help rust           using Rust: rust fn, crates, Rust types, callbacks
   help browser        building for a WebAssembly page
+  help perf           finding where time and memory go
+  help refactor       add-param, add-field, replace across a program
+  help reference      the long reference, with the edge cases
 ";
 
 static PUT_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -1433,7 +1436,10 @@ fn real_main() -> R<()> {
         match args[1].as_str() {
             "rust" => print!("{}", include_str!("../docs/rust.md")),
             "browser" => print!("{}", include_str!("../docs/browser.md")),
-            other => return Err(format!("no help on `{other}`; topics are: rust, browser")),
+            "perf" => print!("{}", include_str!("../docs/perf.md")),
+            "refactor" => print!("{}", include_str!("../docs/refactor.md")),
+            "reference" => print!("{}", include_str!("../docs/reference.md")),
+            other => return Err(format!("no help on `{other}`; topics are: rust, browser, perf, refactor, reference")),
         }
         return Ok(());
     }

@@ -322,6 +322,27 @@ impl<'a> Pr<'a> {
                 if n == "@list_concat" && args.len() == 2 {
                     return self.infix(Op::Add, &args[0], &args[1], min);
                 }
+                // print(a, b): kept as one text joined with spaces.
+                if self.sugar && n == "@print_text" && args.len() == 1 {
+                    let mut parts: Vec<&Expr> = Vec::new();
+                    let mut at = &args[0];
+                    while let EK::Call(c, two, _) = &at.kind {
+                        if c != "@text_concat" || two.len() != 2 { break }
+                        parts.push(&two[1]);
+                        at = &two[0];
+                    }
+                    parts.push(at);
+                    parts.reverse();
+                    let space = |x: &Expr| matches!(&x.kind, EK::Str(t, _) if t == " ");
+                    if parts.len() >= 3 && parts.len() % 2 == 1 && parts.iter().enumerate().all(|(i, x)| (i % 2 == 1) == space(x)) {
+                        let shown: Vec<String> = parts.iter().step_by(2).map(|x| match &x.kind {
+                            EK::Call(c, inner, _) if matches!(c.as_str(), "@int_to_text" | "@bool_to_text" | "@float_to_text" | "@big_to_text" | "@any_to_text") && !inner.is_empty() => self.expr(&inner[0], 1),
+                            _ => self.expr(x, 1),
+                        }).collect();
+                        let name = if !self.py && ((self.user)("print") || bound("print")) { "@print" } else { "print" };
+                        return format!("{name}({})", shown.join(", "));
+                    }
+                }
                 if self.sugar && args.len() == 2 && (n == "@text_concat" || n == "@list_concat" || n == "@text_eq" || n == "@eq") {
                     let op = if n == "@text_concat" || n == "@list_concat" { Op::Add } else { Op::Eq };
                     return self.infix(op, &args[0], &args[1], min);

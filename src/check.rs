@@ -2372,6 +2372,29 @@ impl<'a> Ck<'a> {
     /// What, in a value of this type, has no equality: a function, or a
     /// Rust value.
     /// The description of a type that `tr_any_to_text` walks (see rt.c).
+    /// A value as `print` writes it: a text as it is, anything else through `str`.
+    fn as_text(&mut self, a: Expr) -> R<Expr> {
+        let line = a.line;
+        let conv = match &a.ty {
+            Ty::Text => return Ok(a),
+            Ty::Int => "int_to_text",
+            Ty::Bool => "bool_to_text",
+            Ty::Float => "float_to_text",
+            Ty::Big => "big_to_text",
+            Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(_) | Ty::Struct(_) | Ty::Of(..) => {
+                let mut desc = String::new();
+                let ty = a.ty.clone();
+                if let Err(why) = self.describe(&ty, &mut Vec::new(), &mut desc) {
+                    return e(line, format!("`print` cannot write a value of type {ty}: it holds {why}"));
+                }
+                let d = Expr { kind: EK::Str(desc, std::cell::Cell::new(0)), ty: Ty::Text, line };
+                return Ok(Expr { kind: EK::Call("@any_to_text".into(), vec![a, d], Callee::Rt(rt_id("any_to_text"))), ty: Ty::Text, line });
+            }
+            t => return e(line, format!("`print` cannot write a value of type {t}")),
+        };
+        Ok(Expr { kind: EK::Call(format!("@{conv}"), vec![a], Callee::Rt(rt_id(conv))), ty: Ty::Text, line })
+    }
+
     fn describe(&mut self, t: &Ty, seen: &mut Vec<String>, out: &mut String) -> Result<(), &'static str> {
         match t {
             Ty::Int => out.push('i'),
@@ -4130,6 +4153,27 @@ impl<'a> Ck<'a> {
             *callee = Callee::Rt(rt_id("sort_by"));
             return Ok(Ty::Unit);
         }
+        if name == "print" && args.len() > 1 {
+            // print(a, b, ...): the parts as text with a space between, kept
+            // as `print(a + " " + str(b))` and shown with commas again.
+            let mut joined: Option<Expr> = None;
+            for mut a in std::mem::take(args) {
+                self.expr(&mut a, None)?;
+                let part = self.as_text(a)?;
+                joined = Some(match joined {
+                    None => part,
+                    Some(l) => {
+                        let sp = Expr { kind: EK::Str(" ".into(), std::cell::Cell::new(0)), ty: Ty::Text, line };
+                        let l = Expr { kind: EK::Call("@text_concat".into(), vec![l, sp], Callee::Rt(rt_id("text_concat"))), ty: Ty::Text, line };
+                        Expr { kind: EK::Call("@text_concat".into(), vec![l, part], Callee::Rt(rt_id("text_concat"))), ty: Ty::Text, line }
+                    }
+                });
+            }
+            args.push(joined.unwrap());
+            *name = "@print_text".into();
+            *callee = Callee::Rt(rt_id("print_text"));
+            return Ok(Ty::Unit);
+        }
         for i in 0..args.len() {
             // What the first argument says about this one, so `[]` and `{}` can be typed.
             let elem = match (name.as_str(), i, args.first().map(|a| &a.ty)) {
@@ -4160,6 +4204,13 @@ impl<'a> Ck<'a> {
             *name = "@any_to_text".into();
             *callee = Callee::Rt(rt_id("any_to_text"));
             return Ok(Ty::Text);
+        }
+        if name == "print" && args.len() == 1 && matches!(args[0].ty, Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(_) | Ty::Struct(_) | Ty::Of(..)) {
+            let a = args.pop().unwrap();
+            args.push(self.as_text(a)?);
+            *name = "@print_text".into();
+            *callee = Callee::Rt(rt_id("print_text"));
+            return Ok(Ty::Unit);
         }
         let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
         use Ty::*;
@@ -4345,7 +4396,6 @@ impl<'a> Ck<'a> {
                     ("int" | "to_int", [Text]) => ". For the int written in a text, use `parse_int(t)`, or `try_int(t)` for a result",
                     ("float", [Text]) => ". For the float written in a text, use `parse_float(t)`, or `try_float(t)` for a result",
                     ("str", [Text]) => ". A text is text already: use it as it is",
-                    ("print", [List(_) | Map(..) | Tuple(_) | Opt(_) | Result(_) | Struct(_) | Of(..)]) => ". To print a whole value as a program writes it: `print(str(x))`",
                     _ => "",
                 };
                 return e(line, format!("`{name}` does not accept ({}); it is {}{hint}", got.join(", "), usage(name)));
@@ -4369,7 +4419,7 @@ impl<'a> Ck<'a> {
 /// The accepted argument types of a built-in, for error messages.
 fn usage(name: &str) -> &'static str {
     match name {
-        "print" => "print(int | bool | text | float | big)",
+        "print" => "print(value, ...): each an int, bool, text, float, big, or anything `str` writes",
         "str" => "str(int | bool | float | big), or a list, map, tuple, struct, enum, option or result, written as a program writes it",
         "float" => "float(int) -> float",
         "int" => "int(float) -> int, dropping the fraction",
