@@ -1365,6 +1365,9 @@ CAUDLE_RC_CHECK=1 check lend /dev/null "$W/want" "what a function was lent outli
 load jump
 { cat tests/jump.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check jump /dev/null "$W/want" "break and continue where a match or if arm's value was wanted"
+load gen41
+{ cat tests/gen41.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check gen41 /dev/null "$W/want" "a function called through a match mut name; a requirement behind a variable of its name; a written struct beside a lambda"
 r4 'const primes: list[int] = [2, 3, 5, 7, 11, 13]\nfn nth(i: int) -> int {\n  return primes[i]\n}\nfn twice(f: fn()) {\n  f()\n  f()\n}\nfn main() {\n  let c: chan::Chan[int] = chan::new()\n  twice(|| chan::send(c, nth(3)))\n  chan::close(c)\n  print(chan::drain(c), proc::run_within(["sleep", "5"], "", 0.2), json::to_text(json::object([("a", json::null())])))\n}\n' > /dev/null
 "$T" --db "$W/r4.db" warm 2>&1 | grep -q "compiled [0-9]* function" && [ "$("$T" --db "$W/r4.db" run 2>&1)" = '[7, 7] ok(proc::Output { code: 124, out: "", err: "" }) {"a":null}' ]
 reg $? "warm compiles a function that reads a constant list; run_within; a dropped result; json::object"
@@ -1402,6 +1405,11 @@ reg $? "fmt::find_last and fmt::html_escape"
 r4 'fn f(r: result) -> int {\n  match r {\n    ok(_) { return 1 }\n    err(e) { return len(e) }\n  }\n}\nfn main() {\n  var same = 0\n  for m in 0..14 {\n    for d in 0..33 {\n      let t = "2024-" + (if m < 10 { "0" } else { "" }) + str(m) + "-" + (if d < 10 { "0" } else { "" }) + str(d)\n      if str(date::parse(t)) == str(date::parse_with(t, "YYYY-MM-DD")) { same += 1 }\n    }\n  }\n  print(f(ok()), f(err("abc")), same)\n}\n' > /dev/null
 both "1 3 462 "
 reg $? "ok(_) for a result that holds nothing; date::parse read directly agrees with the pattern"
+r4 'fn lib::compare(a: int, b: int) -> int {\n  return 0\n}\nfn lib::largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {\n  return xs[0]\n}\nfn main() {\n  let z = lib::largest([(1, 2)])\n  print(z.0)\n}\n' >/dev/null
+"$T" --db "$W/r4.db" rm lib::compare 2>&1 | grep -q "removed lib::compare" && [ "$("$T" --db "$W/r4.db" run 2>&1)" = "1" ]
+reg $? "a requirement candidate that was passed over is not a dependency"
+r4 'fn pusher[T](mut xs: list[T], x: T) {\n  push(xs, x)\n}\nfn main() {\n  let g: fn(mut list[int], int) = pusher\n  var xs = [1]\n  g(xs, 3)\n}\n' | grep -q "cannot be wrapped in"
+reg $? "a generic function with a mut parameter used as a value: the message says why"
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)
 rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD

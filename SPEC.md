@@ -50,7 +50,7 @@ caudle --db p.db build -o prog    # native binary
 | `test [NAME...]` | Run tests whose result could have changed (every write does this). `--all`, `--list`, `--uncovered`. |
 | `run [-- ARG...]` | Run `main`. `--limit SECS` faults after that long. `--lines` profiles (`caudle help perf`). |
 | `warm` | Compile everything now. `run` interprets definitions changed since the last compile, then compiles them afterwards (`--no-warm`: never); before timing a run, `warm` or `build`. |
-| `build -o FILE` | Native program. `--quick`: built about 3x sooner (unchanged parts are reused), code up to 10% slower: use while iterating. |
+| `build -o FILE` | Native program. `--quick`: built about 3x sooner (unchanged parts are reused), code usually as fast, sometimes much slower: use while iterating, not to measure. |
 
 `put`:
 - Same name replaces; new name adds. Identical text is a no-op, so re-putting a whole file is safe.
@@ -142,7 +142,7 @@ let _ = f()                  // discard
 - Literals: `42`, `0xff`, `0b1010`, `1.5`, `true`, `"text"` with `\n \r \t \" \\ \0 \x1f`, characters `'a'` `'\n'` (an int: the byte). 
 - Multi-line text: `"""` ends a line, lines follow, a line starting with `"""` closes; the closing line's indentation is stripped; no trailing line break.
 - Int `/` truncates toward zero, `%` takes the sign of the left (`-7 / 2 == -3`, `-7 % 2 == -1`). Division by zero faults.
-- `== !=` on any two values of one type, by content (not on functions). `< <= > >=` on ints, floats, bigs, texts (byte order), and tuples of int/bool/text part by part.
+- `== !=` on any two values of one type, by content (not on functions). A float inside another value or compared as a `T` is compared by bits: `[nan] == [nan]`, `[0.0] != [-0.0]`. `< <= > >=` on ints, floats, bigs, texts (byte order), and tuples of int/bool/text part by part.
 - `&& || !` short-circuit. `& | ^ << >>` on ints (`>>` keeps the sign; `ushift_right`, `rotate_left`).
 - `+` joins two texts or two lists. Other values need `str`: `"n = " + str(n)`. To build a long text, push pieces to a `list[text]` and `join` once.
 - Precedence, loosest first: `||`, `&&`, comparisons, `|`, `^`, `&`, `<< >>`, `+ -`, `* / %`, unary `- !`. Evaluation is left to right.

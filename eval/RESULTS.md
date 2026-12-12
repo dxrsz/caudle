@@ -2881,3 +2881,49 @@ order and searched with another gives wrong answers silently;
 `par_map` work to the calling line; a fault in a built program names no
 function; `\xff` cannot be written in a text; channels themselves are
 never freed.
+
+## Build time, and a breaker on generics and `where`
+
+Build time was the largest tool cost in the timed sessions above, all of
+it the C compiler on one core. `caudle build -o FILE --quick` now
+compiles the generated C in parts, all at once, and keeps each part's
+object until its code changes. Small functions are every part's own
+copy, so calls of them are still put in line.
+
+| program (definitions) | whole | `--quick` | `--quick`, nothing changed |
+|---|---|---|---|
+| log analyzer (311) | 4.6 s | 1.7 s | 0.05 s |
+| site generator (305) | 6.3 s | 2.0 s | |
+| chat server (351) | 5.2 s | 2.0 s | |
+| query engine (237) | 4.6 s | 1.7 s | |
+
+The cost is speed where larger functions in different parts call each
+other: of the query engine's twelve queries, ten ran within run-to-run
+noise and two about 10% slower, and its worst case, a `compare` derived
+for a pair from those of its parts, 47% slower (363 against 246 ms).
+The log analyzer ran the same. Whole builds stay the default; the main suite also passes with
+every program forced into parts of 1.5 KB.
+
+A breaker agent then spent 25 minutes on generics and `where` with about
+130 programs, most run interpreted, compiled, mixed and built. No C
+compiler failures, reference-count faults or leaks. What it found:
+
+- Fixed: calling a function through a name a `match mut` arm gave
+  faulted when run and printed a wrong number when built.
+- Fixed: a caller's own `where` parameter of the same name hid a
+  function that fitted, instead of being passed over. (The fix also
+  mended `::name` inside `|...|`, which lost its mark when stored.)
+- Fixed: a generic struct or variant written as an argument stopped a
+  lambda beside it from taking its parameter's type.
+- Fixed: a requirement candidate that was passed over still counted as
+  used, so it could not be removed.
+- Fixed: messages for a generic function with a `mut` parameter or more
+  than six parameters used as a value, and for `sorted`, `sum`, `max`.
+- Documented: `==` on a float inside another value, or through a type
+  parameter, compares bits, so `nan` equals itself there and `0.0`
+  differs from `-0.0`.
+- Open: function values can be compared through a type parameter and
+  through `contains`; `add-param` does not translate a type parameter's
+  name for generic callers (refused safely); a mistyped `add-field`
+  reports a second, unrelated error; a struct field or enum variant
+  cannot be renamed by a command.

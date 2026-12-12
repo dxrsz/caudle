@@ -1485,6 +1485,8 @@ struct Ck<'a> {
     /// The names a `match mut` arm gives to a variant's fields: each stands
     /// for the field where it is.
     parts: HashMap<usize, Expr>,
+    /// Inside a `|...|`: the names of the variables of the functions around it.
+    around: std::collections::HashSet<String>,
     /// Each `match mut` being checked: its number, and the variable what it
     /// matches starts from.
     opened: Vec<(usize, String)>,
@@ -1691,6 +1693,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         fixed: Vec::new(),
         copies: std::collections::HashSet::new(),
         parts: HashMap::new(),
+        around: std::collections::HashSet::new(),
         opened: Vec::new(),
         opens: 0,
         counters: std::collections::HashSet::new(),
@@ -2180,7 +2183,13 @@ impl<'a> Ck<'a> {
         }
         for sc in &scopes {
             let full = if sc.is_empty() { need.to_string() } else { format!("{sc}::{need}") };
-            if self.env.fns.contains_key(full.as_str()) && !names.contains(&full) {
+            if !self.env.fns.contains_key(full.as_str()) {
+                continue;
+            }
+            // (A variable of the name that does not fit is passed over
+            // too: the function it hides is written `::name`.)
+            let full = if self.lookup(&full).is_some() && ps.len() <= 6 { format!("::{full}") } else { full };
+            if !names.contains(&full) {
                 names.push(full);
             }
         }
@@ -2205,14 +2214,22 @@ impl<'a> Ck<'a> {
             if own {
                 let Some(l) = written(n, line) else { continue };
                 x = l;
+            } else if let Some(top) = n.strip_prefix("::") {
+                let params: Vec<(String, Option<Ty>, usize)> = (0..ps.len()).map(|i| (format!("__a{i}"), None, 0)).collect();
+                let args = params.iter().map(|p| Expr { kind: EK::Local(p.0.clone(), 0), ty: Ty::Unit, line }).collect();
+                let body = Expr { kind: EK::Call(format!("::{top}"), args, Callee::Unresolved), ty: Ty::Unit, line };
+                x.kind = EK::Lambda(Box::new(crate::syntax::Lambda { params, body, captures: Vec::new(), inner: Vec::new(), nlocals: 0, index: 0 }));
             } else {
                 self.named_fn(&mut x, ps.len());
             }
+            // (One passed over is not something this definition uses.)
+            let deps = self.deps.clone();
             match self.want(&mut x, want, &format!("`{n}`, which `{callee}` requires as `{need}`,")) {
                 Ok(()) => return Ok(x),
                 Err(err) if why.is_empty() => why = format!("\n  ({err})"),
                 Err(_) => {}
             }
+            self.deps = deps;
         }
         let beside = types.first().map_or(String::new(), |t| format!(" beside `{t}`"));
         e(line, format!("`{callee}` requires `{need}: {want}`, and no such function was found: define `{need}`{beside} with that signature, or give one as the last argument of the call{why}"))
@@ -2224,7 +2241,8 @@ impl<'a> Ck<'a> {
             return;
         }
         let known = match self.env.fns.get(name.as_str()) {
-            Some(_) => self.env.generic.contains_key(name.as_str()),
+            // (One with a `mut` parameter cannot be wrapped: `|...|` has none.)
+            Some(_) => self.env.generic.contains_key(name.as_str()) && !self.env.muts.contains_key(name.as_str()),
             None => RT[..RT.len() - HIDDEN].iter().any(|r| r.0 == name.as_str() && !r.0.starts_with('@')) || SUGAR.contains(&name.as_str()),
         };
         if !known {
@@ -2376,7 +2394,7 @@ impl<'a> Ck<'a> {
                     if name.starts_with("__a") {
                         return e(line, "nothing here says which types this function, named as a value, is to take: write it in place with its parameters' types, `|a: int, b: int| name(a, b)`".into());
                     }
-                    return e(line, format!("nothing here says what `{name}` is; write its type: `|{name}: int| ...`"));
+                    return e(line, format!("nothing here says what `{name}` is; write its type, as in `|{name}: int| ...`"));
                 }
             };
             // (Written or not, the type is one this definition depends on:
@@ -2417,6 +2435,8 @@ impl<'a> Ck<'a> {
         l.index = self.lambda_count;
         self.lambda_count += 1;
         // The body is checked as a function of its own.
+        let around = self.around.clone();
+        self.around.extend(self.scopes.iter().flatten().map(|v| v.0.clone()));
         let scopes = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
         let n = std::mem::replace(&mut self.n, 0);
         let loops = std::mem::replace(&mut self.loops, 0);
@@ -2470,6 +2490,7 @@ impl<'a> Ck<'a> {
         self.copies = copies;
         self.counters = counters;
         self.parts = parts;
+        self.around = around;
         self.opened = opened;
         self.taken = taken;
         *self.last_use.borrow_mut() = last_use;
@@ -3528,7 +3549,10 @@ impl<'a> Ck<'a> {
             if self.lookup(name).is_none() && name != "none" {
                 if let Some((id, params, ret)) = self.env.fns.get(name) {
                     if self.env.generic.contains_key(name) {
-                        return e(x.line, format!("`{name}` has type parameters, and a function used as a value cannot have them: wrap it where it is used, `|x| {name}(x)`"));
+                        // (One that could be wrapped already was: see `named_fn`.)
+                        let fits = params.len() <= 6 && !self.env.muts.contains_key(name);
+                        let how = if fits { format!("wrap it where it is used, `|x| {name}(x)`") } else { "and it cannot be wrapped in `|...|` either, which takes at most 6 parameters and none that is `mut`: write a function without type parameters that calls it, and use that".to_string() };
+                        return e(x.line, format!("`{name}` has type parameters, and a function used as a value cannot have them: {how}"));
                     }
                     let params = match self.env.muts.get(name) {
                         Some(muts) => params.iter().zip(muts).map(|(t, m)| if *m { Ty::Mut(Box::new(t.clone())) } else { t.clone() }).collect(),
@@ -3748,7 +3772,7 @@ impl<'a> Ck<'a> {
                 let top = name.starts_with("::");
                 let ty = self.call(name, args, callee, line);
                 // (The mark stays where a variable has the name, so that it is written back.)
-                if top && matches!(callee, Callee::Fn(_)) && self.scopes.iter().flatten().any(|v| v.0 == *name) {
+                if top && matches!(callee, Callee::Fn(_)) && (self.scopes.iter().flatten().any(|v| v.0 == *name) || self.around.contains(name.as_str())) {
                     name.insert_str(0, "::");
                 }
                 self.call_want = None;
@@ -4157,6 +4181,13 @@ impl<'a> Ck<'a> {
         let forced = name.starts_with('@');
         // A local holding a function is called like a function.
         if let (false, Some((_, slot, Ty::Fn(params, ret), _))) = (top, self.lookup(name).cloned()) {
+            // (A name a `match mut` arm gave stands for a place: what is
+            // there is called, as `rule.test(x)` is.)
+            if self.parts.contains_key(&slot) {
+                args.insert(0, Expr { kind: EK::Local(name.clone(), slot), ty: Ty::Fn(params, ret), line });
+                *name = "@apply".into();
+                return self.call(name, args, callee, line);
+            }
             if params.len() != args.len() {
                 return e(line, format!("`{name}` takes {} argument(s), {} given", params.len(), args.len()));
             }
@@ -4236,12 +4267,29 @@ impl<'a> Ck<'a> {
                 _ if empty(a) => 2,
                 _ => 0,
             };
-            let turns: Vec<usize> = args.iter().map(|a| turn(a)).collect();
+            let mut turns: Vec<usize> = args.iter().map(|a| turn(a)).collect();
+            // A struct or variant written out in full says its type by
+            // itself, and a function written in place beside it may need
+            // that: `reduce(xs, Sum { n: 0 }, |acc, x| ...)`.
+            if turns.contains(&1) {
+                for (i, (a, t)) in args.iter_mut().zip(params).enumerate() {
+                    if turns[i] != 2 || !matches!(a.kind, EK::StructLit(..) | EK::Variant(..)) {
+                        continue;
+                    }
+                    let mut tried_arg = a.clone();
+                    let mut tried = chosen.clone();
+                    if self.expr(&mut tried_arg, None).is_ok() && !has_var(&tried_arg.ty) && tried_arg.ty != Ty::Error && fit(t, &tried_arg.ty, &mut tried) {
+                        *a = tried_arg;
+                        chosen = tried;
+                        turns[i] = 3;
+                    }
+                }
+            }
             for later in [0, 1, 2] {
                 // (Before the arguments, some of which may say nothing of
                 // their type: what the call is wanted to give says what
                 // it can.)
-                if later == 2 && turns.contains(&2) && chosen.iter().any(|c| c.is_none()) {
+                if later >= 1 && turns.contains(&2) && chosen.iter().any(|c| c.is_none()) {
                     if let Some(w) = &call_want {
                         let mut tried = chosen.clone();
                         if fit(ret, w, &mut tried) {
@@ -4779,7 +4827,9 @@ fn usage(name: &str) -> &'static str {
         "join" => "join(list[text], separator text) -> text",
         "find" => "find(text, text) -> int, or find(text, text, from) to look at or after a byte position",
         "trim" | "lower" | "upper" => "(text) -> text",
-        "min" | "max" => "(int, int) or (float, float)",
+        "min" | "max" => "(int, int), (float, float), or one list[int] or list[float]",
+        "sorted" => "sorted(list[T]) for a T that `<` orders: for other items, `sort_by` or `sort_by_key`; in a function written for any type, require `compare` with `where` and use `sort_by`",
+        "sum" => "sum(list[int]) or sum(list[float])",
         "abs" => "abs(int | float | big)",
         "input" => "input() -> list[text]",
         "fault" => "fault(text)",

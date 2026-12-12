@@ -1,0 +1,53 @@
+struct Rule[T] { f: option[fn(T) -> T], x: T }
+enum Step { Keep, Apply(g: fn(int) -> int) }
+struct Sum[A] { n: A, seen: option[A] }
+enum Acc[A] { Empty, Got(v: A) }
+
+fn inc(x: int) -> int { return x + 1 }
+
+fn compare(a: list[int], b: list[int]) -> int { return len(a) - len(b) }
+
+fn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {
+  var best = xs[0]
+  for x in xs { if compare(x, best) > 0 { best = x } }
+  return best
+}
+
+fn longest[T](xs: list[T]) -> list[int] where compare: fn(T, T) -> int {
+  let own = largest(xs)
+  return largest([[1], [2, 3], [4]])
+}
+
+fn run_rule[T](mut r: Rule[T]) {
+  var next = r.x
+  match mut r.f {
+    some(f) { next = f(f(next)) }
+    none { }
+  }
+  r.x = next
+}
+
+fn start[U](first: U, f: fn(U) -> U) -> U { return f(first) }
+
+fn main() {
+  var o: option[fn(int) -> int] = some(inc)
+  match mut o {
+    some(f) { print(f(5)) }
+    none { }
+  }
+  var s = Step.Apply(|n: int| n * 10)
+  match mut s {
+    Apply(g) { print(g(4)) }
+    Keep { }
+  }
+  var r = Rule { f: some(|t: text| t + "!"), x: "hi" }
+  run_rule(r)
+  print(r.x)
+  print(longest([3, 9, 4]))
+  let xs = [1, 2, 3]
+  print(reduce(xs, Sum { n: 0, seen: none }, |acc, x| Sum { n: acc.n + x, seen: some(x) }))
+  print(reduce(xs, Acc.Got(0), |acc, x| match acc { Got(v) { Acc.Got(v + x) } Empty { Acc.Got(x) } }))
+  let e: Acc[int] = reduce(xs, Acc.Empty, |acc, x| Acc.Got(x))
+  print(e)
+  print(start(Sum { n: 2, seen: some(1) }, |p| Sum { n: p.n * 2, seen: p.seen }))
+}
