@@ -49,6 +49,7 @@ caudle --db p.db build -o prog    # native binary
 | `add-param 'N: T' FN...`, `rm-param FN N`, `add-field STRUCT 'N: T' --default EXPR`, `rm-field STRUCT N` | Change a signature or struct and every caller or literal in one write. See `caudle help refactor`. |
 | `test [NAME...]` | Run tests whose result could have changed (every write does this). `--all`, `--list`, `--uncovered`. |
 | `run [-- ARG...]` | Run `main`. `--limit SECS` faults after that long. `--lines` profiles (`caudle help perf`). |
+| `warm` | Compile everything now. `run` interprets definitions changed since the last compile, then compiles them afterwards (`--no-warm`: never); before timing a run, `warm` or `build`. |
 | `build -o FILE` | Native program. |
 
 `put`:

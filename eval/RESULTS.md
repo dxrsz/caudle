@@ -2729,3 +2729,34 @@ time, 1.1 to 1.2 times the tokens). No agent reported missing anything from
 the short spec. Few used `print(a, b)`: most still joined text with `+`.
 The ledger's Rust and Python figures are from the first run, whose prompt
 did not yet forbid a reference implementation.
+
+## Depot a third time, with the short spec
+
+The same queue again (72 tickets, same reference outputs, hidden variants
+and brief), one fresh Claude Opus 5.5 agent, given the 25 KB `SPEC.md` in
+place of the 81 KB one. Only the Caudle arm was run.
+
+| | time | lines | tool calls | new work | earlier still passing |
+|---|---|---|---|---|---|
+| Depot, short spec | 84 min | 11,224 | 467 | 70/72 | 2470/2556 |
+| Depot, long spec, with the library | about 70 min | 10,951 | 468 | 71/72 | 2503/2556 |
+| Depot, first Caudle run | 66 min | 11,778 | 338 | 69/72 | 2500/2556 |
+| Depot, Rust | 94 min | 14,810 | 383 | 71/72 | 2503/2556 |
+
+The short spec did not make the long job quicker: this is the slowest of
+the three Caudle runs, by 14 to 18 minutes, and it broke more earlier
+examples (86 failures against 53). It is still ten minutes ahead of Rust.
+
+How far to trust the comparison: one run; and the machine was busier than
+in the earlier runs, with the compiler being rebuilt and the five test
+suites run repeatedly alongside it for the whole 84 minutes. How much of
+the difference that accounts for was not measured. So the result does not
+show the short spec is worse for long jobs, only that it is not a visible
+gain there; the gain measured on the small tasks (95 s to about 74 s) is
+in the time spent learning the language, which a long job spends once.
+
+What the developer reported `SPEC.md` did not tell it: that `caudle warm`
+exists and that a timed run depends on it (found through `caudle help
+perf`; now in the commands table). It also noted that `ticket check all`
+exits 0 when examples differ, which let it close one ticket with an
+example still failing. `results-short-spec/` holds the per-ticket figures.
