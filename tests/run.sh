@@ -604,7 +604,7 @@ printf 'fn f(a: bool, b: bool) -> bool {\n  return a and not b\n}\n' | hb put 2>
 printf 'fn f(t: text) -> list[text] {\n  return t.split(" ")\n}\n' | hb put 2>&1 | grep -q 'values have no methods'; reg $? "a method call is explained"
 printf 'fn num(t: text) -> result[int] {\n  if !is_digits(t) { return err("not a number: " + t) }\n  return ok(parse_int(t))\n}\nscope lex\nfn a() -> text {\n  return pad_right("ab", 5, ".") + "\\x01\\0|"\n}\nfn b() -> int {\n  return 1\n}\ntest lex::good { expect num("12")? == 12 }\ntest bad { expect num("x")? == 12 }\nscope\nfn main() {\n  print(lex::a())\n  print(len(read_all()))\n}\n' | hb put > "$W/o" 2>&1
 grep -q 'FAIL lex::bad: `?` met an error: not a number: x' "$W/o" && grep -q 'reran: lex::bad, lex::good' "$W/o"; reg $? "? in a test fails the test with the error, and the tests rerun are named"
-[ "$(printf 'ab\r\ncd' | hb run --interp --no-warm | od -c | head -1 | tr -s ' ')" = "0000000 a b . . . 001 \\0 | \\n 6 \\n " ] && hb show lex::a | hb put | grep -q 'same as stored'; reg $? "read_all keeps every byte; pad_right and the new escapes work and read back"
+[ "$(printf 'ab\r\ncd' | hb run --interp --no-warm | od -An -tx1 | tr -d ' \n')" = "61622e2e2e01007c0a360a" ] && hb show lex::a | hb put | grep -q 'same as stored'; reg $? "read_all keeps every byte; pad_right and the new escapes work and read back"
 hb mv lex::a lex::b util:: | grep -q 'moved 2 definition(s) into `util`' && hb mv util::a util::render | grep -q '1 definition(s) that use it'; reg $? "several definitions move into a scope at once, and a rename says how many users it has"
 hb test --help | grep -q 'every test: pass, FAIL or pending'; reg $? "a command explains itself with --help"
 ( mkdir "$W/nodb" && cd "$W/nodb" && "$T" --version > /dev/null 2>&1; [ -z "$(ls)" ] ); reg $? "an unknown command creates nothing"
@@ -671,7 +671,7 @@ ux add-field Doc 'pages: int' 2>&1 | grep -q 'give --default EXPR' && ux add-fie
 # release build has the same room as `caudle run`.
 printf 'fn deep(n: int) -> int {\n  if n == 0 { return 0 }\n  let below = deep(n - 1)\n  return below + 1\n}\nfn main() {\n  print("before")\n  print(deep(parse_int(input()[0])))\n}\n' | t put > /dev/null
 echo 50000000 | t run --interp --no-warm > "$W/o" 2>&1; grep -q '^before$' "$W/o" && grep -q 'fault: recursion is too deep' "$W/o"; reg $? "interpreted recursion that is too deep faults and keeps its output"
-t warm > /dev/null; echo 50000000 | t run --no-warm > "$W/o" 2>&1; grep -q '^before$' "$W/o" && grep -q 'fault: recursion is too deep' "$W/o"; reg $? "compiled recursion that is too deep faults and keeps its output"
+t warm > /dev/null; echo 50000000 | t run --no-warm > "$W/o" 2>&1; grep -q '^before$' "$W/o" && grep -q 'fault: recursion is too deep' "$W/o"; r=$?; [ $r = 0 ] || { echo "  got: $(head -c 400 "$W/o")"; }; reg $r "compiled recursion that is too deep faults and keeps its output"
 t build -o "$W/deep" > /dev/null && [ "$(echo 1000000 | "$W/deep" | tail -1)" = 1000000 ]; reg $? "a release build recurses a million deep"
 t run --mix 2 > "$W/o" 2>&1; grep -q 'does not take' "$W/o"; reg $? "an unknown run flag is refused"
 
