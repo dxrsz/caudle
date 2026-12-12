@@ -107,6 +107,40 @@ typedef struct { int64_t len, cap; int64_t *d; int64_t off; } tr_list;
 
 TR_OWN int tr_dying_of_fault;
 static void tr_job_stop(const char *msg, int code);
+#if defined(TR_STATIC) && defined(__APPLE__)
+#include <dlfcn.h>
+#include <execinfo.h>
+/* A built program keeps no note of the line it is on, which would cost it
+ * speed. What it can say of a fault is which functions it was in, from
+ * the names the program's own code has: `caudle_<name>_<id>`. (A function
+ * put in line where it is called shows as its caller.) */
+static void tr_fault_place(void) {
+  void *pcs[64];
+  int n = backtrace(pcs, 64), said = 0;
+  for (int i = 0; i < n && said < 6; i++) {
+    Dl_info info;
+    if (!dladdr(pcs[i], &info) || !info.dli_sname || strncmp(info.dli_sname, "caudle_", 7) != 0) continue;
+    char name[200];
+    size_t len = strlen(info.dli_sname + 7), k = 0;
+    const char *from = info.dli_sname + 7;
+    while (len && from[len - 1] >= '0' && from[len - 1] <= '9') len--;
+    if (len) len--;
+    for (size_t j = 0; j < len && k + 2 < sizeof name; j++) {
+      if (from[j] == '_' && j + 1 < len && from[j + 1] == '_') {
+        name[k++] = ':';
+        name[k++] = ':';
+        j++;
+      } else name[k++] = from[j];
+    }
+    name[k] = 0;
+    fprintf(stderr, said ? ", called from %s" : "  at %s (or a small function it calls)", name);
+    said++;
+  }
+  if (said) fprintf(stderr, "; `caudle run` gives the line\n");
+}
+#else
+static void tr_fault_place(void) {}
+#endif
 static void tr_die(const char *msg) {
   tr_job_stop(msg, 2);
   tr_dying_of_fault = 1;
@@ -115,6 +149,8 @@ static void tr_die(const char *msg) {
 #ifndef TR_STATIC
   if (tr_where) tr_where(tr_at);
   if (tr_ending) tr_ending();
+#else
+  tr_fault_place();
 #endif
   exit(2);
 }

@@ -910,6 +910,10 @@ impl Parser {
                 self.p += 1;
                 Ok(s)
             }
+            // (A statement where an arm should start: a brace is missing above.)
+            Tok::Ident(s) if ["if", "let", "var", "for", "while", "return", "match", "break", "continue", "expect"].contains(&s.as_str()) => {
+                self.err(&format!("{what} (a `match` above is still open here: a `}}` is probably missing before this line)"))
+            }
             _ => self.ident(what),
         }
     }
@@ -1895,7 +1899,7 @@ impl Parser {
                             break;
                         }
                         if !matches!(body.last().map(|s| &s.kind), Some(SK::Expr(Expr { kind: EK::Call(..) | EK::Try(_), .. }))) {
-                            return Err(format!("line {}: in an arm of a `match` used as a value, the last line is the value, and what comes before it may be `let` lines and calls: `A(n) {{ let m = n * 2; m + 1 }}`", p.line()));
+                            return Err(format!("line {}: in an arm of a `match` used as a value, the last line is the value, and what comes before it may be `let` lines and calls: `A(n) {{ let m = n * 2; m + 1 }}`. (If the `match` was meant to end above this line, a `}}` is missing there.)", p.line()));
                         }
                     }
                     p.p += 1;

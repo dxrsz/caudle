@@ -535,6 +535,13 @@ impl Db {
                     } else {
                         "replaced, interface unchanged"
                     };
+                    // (A long definition replaced by a few lines: perhaps a
+                    // placeholder of the same name left in a file.)
+                    let was = std::fs::read_to_string(def_path(&self.dir, id)).map_or(0, |t| t.lines().count().saturating_sub(1));
+                    let now = pr.item(&item).lines().count();
+                    if was >= 12 && now * 4 <= was {
+                        eprintln!("note: `{}` goes from {was} lines to {now}", item.name);
+                    }
                     d.item = item;
                     d.loaded = true;
                     submitted.push((id, note));

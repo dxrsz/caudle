@@ -2948,3 +2948,30 @@ another's data). What it found:
   `run_within` reports 124 for a child that exited while a grandchild
   holds its output, and keeps all output in memory; `read` with a
   negative count faults; `bounded(0)` holds one value.
+
+### A job scheduler, built with `--quick`
+
+One more timed program on the fixed tool: a build-system-like scheduler
+(job file parser, validation with cycles named, levels, up to N jobs at
+once as tasks running subprocesses with timeouts and retries, skipping
+what depends on a failure, incremental runs by content hash, `why`).
+About 120 definitions, 10 tests; its self-test (a random 300-job graph,
+a failing chain, a timeout, parallelism measured, five invalid files)
+passes, the same from the quick and the whole build.
+
+The session took 8 minutes and 35 tool commands, 15.4 s of tool time in
+all: 7 builds (13.8 s: 1.7 to 1.9 s after a change, 0.04 s unchanged,
+3.2 s whole) and 15 `put`s (1.3 s). The programs of the round before
+spent 54 to 142 s in the tool. No crashes, C compiler errors or wrong
+output. What cost it time, all since changed:
+
+- 3 minutes: a placeholder of the same name left in one file replaced
+  the real 80-line function on a later `put`, silently. A definition
+  replaced by one a quarter its length is now noted.
+- 1.5 minutes: a missing `}` reported as "expected a variant name,
+  found `if`, a reserved word; choose another name". It now says a
+  `match` above is still open.
+- 1 minute: SPEC wrote `Chan[T]` where the type is `chan::Chan[T]`.
+
+A fault in a built program now also names the functions it was in, read
+from the call stack when it happens (macOS), at no cost while running.

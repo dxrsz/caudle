@@ -446,7 +446,7 @@ a=$(pt run --interp --no-warm 2>&1 | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/pai
 LD="$W/lend.db"; lt() { "$T" --db "$LD" "$@"; }
 printf 'context mut ls: list[list[int]] = []\ncontext fl: float = -2.5\nfn g(mut v: list[int]) {\n  ls = []\n  push(v, 1)\n}\nfn add(mut v: list[int], n: int) {\n  push(v, n)\n}\nfn main() {\n  print(fl)\n  with ls = [[2]] {\n    add(ls[0], 7)\n    print(len(ls[0]))\n    g(ls[0])\n  }\n}\n' | lt put > /dev/null
 CAUDLE_RC_CHECK=1 lt build -o "$W/lendp" > /dev/null 2>&1
-a=$(lt run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/lendp" 2>&1 | tr '\n' ' ')
+a=$(lt run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' ' '); b=$(CAUDLE_RC_CHECK=1 "$W/lendp" 2>&1 | grep -v '^  at ' | tr '\n' ' ')
 [ "$a" = "$b" ] && echo "$a" | grep -q '^-2.5 2 fault: a context was used by its name while a call was changing it'; reg $? "a context lent to a mut parameter cannot be used by name meanwhile; a negative float default"
 
 # A context whose default is an empty map or list is read, with no `with`, in every mode.
@@ -1267,8 +1267,8 @@ reg $? "a tuple with a float in it has no order"
 par_same() {
   "$T" --db "$W/r4.db" build -o "$W/parp" > /dev/null 2>&1 || return 1
   "$T" --db "$W/r4.db" run --interp --no-warm < /dev/null 2>&1 | grep -v '^  at ' > "$W/par1"
-  CAUDLE_THREADS=4 "$W/parp" < /dev/null > "$W/par2" 2>&1
-  CAUDLE_THREADS=1 "$W/parp" < /dev/null > "$W/par3" 2>&1
+  CAUDLE_THREADS=4 "$W/parp" < /dev/null 2>&1 | grep -v '^  at ' > "$W/par2"
+  CAUDLE_THREADS=1 "$W/parp" < /dev/null 2>&1 | grep -v '^  at ' > "$W/par3"
   cmp -s "$W/par1" "$W/par2" && cmp -s "$W/par2" "$W/par3" && grep -q "$1" "$W/par2"
 }
 r4 'fn f(i: int) -> int {\n  print(i)\n  if i % 7 == 0 { eprint("seven " + str(i)) }\n  if i == 13 { fault("thirteen") }\n  if i == 40 { fault("forty") }\n  return i\n}\nfn main() {\n  print(sum(par_map(range(0, 100), f)))\n}\n' > /dev/null
@@ -1413,6 +1413,15 @@ r4 'fn lib::compare(a: int, b: int) -> int {\n  return 0\n}\nfn lib::largest[T](
 reg $? "a requirement candidate that was passed over is not a dependency"
 r4 'fn pusher[T](mut xs: list[T], x: T) {\n  push(xs, x)\n}\nfn main() {\n  let g: fn(mut list[int], int) = pusher\n  var xs = [1]\n  g(xs, 3)\n}\n' | grep -q "cannot be wrapped in"
 reg $? "a generic function with a mut parameter used as a value: the message says why"
+r4 'fn lib::pick(xs: list[int], i: int) -> int {\n  var t = 0\n  for k in 0..3 {\n    t += xs[i + k]\n  }\n  return t\n}\nfn work(n: int) -> int {\n  var t = 0\n  for i in 0..n {\n    t += lib::pick([1, 2, 3, 4, 5, 6, 7], i)\n  }\n  return t\n}\nfn main() {\n  print(work(len(args()) + 9))\n}\n' >/dev/null
+"$T" --db "$W/r4.db" build -o "$W/r4.bin" >/dev/null 2>&1
+if [ "$(uname)" = Darwin ]; then "$W/r4.bin" 2>&1 | grep -q "  at work (or a small function it calls), called from main"; else "$W/r4.bin" 2>&1 | grep -q "fault: list index 7"; fi
+reg $? "a fault in a built program names the functions it was in"
+r4 'fn big(n: int) -> int {\n  print(1)\n  print(2)\n  print(3)\n  print(4)\n  print(5)\n  print(6)\n  print(7)\n  print(8)\n  print(9)\n  print(10)\n  print(11)\n  return n\n}\nfn main() {\n  print(big(1))\n}\n' >/dev/null
+printf 'fn big(n: int) -> int {\n  return 0\n}\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'note: `big` goes from 14 lines to 3'
+reg $? "a definition replaced by one a quarter its length is noted"
+r4 'fn f(o: option[int]) -> int {\n  let t = match o { some(x) { x } none { match o { some(i) { i } none { 4 } } }\n  if t > 2 { return 1 }\n  return t\n}\n' | grep -q "line 3: .*a \`match\` above is still open here"
+reg $? "a statement where a match arm should start: a brace is missing"
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)
 rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD
