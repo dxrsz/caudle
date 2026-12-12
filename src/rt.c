@@ -3955,7 +3955,9 @@ static const char *tr_show_name_end(const char *p) {
 /* Steps over one type's description, noting the structs and enums in it. */
 static const char *tr_show_skip(tr_show *o, const char *p) {
   switch (*p++) {
-    case 'L': case 'O': case 'R': return tr_show_skip(o, p);
+    case 'L': case 'O': return tr_show_skip(o, p);
+    /* (A result: what it holds, then what its error is.) */
+    case 'R': return tr_show_skip(o, tr_show_skip(o, p));
     case 'M': return tr_show_skip(o, tr_show_skip(o, p));
     case '(':
       while (*p != ')') p = tr_show_skip(o, p);
@@ -4088,12 +4090,12 @@ static const char *tr_show_at(tr_show *o, const char *p, int64_t w) {
         if (*p == 'u') p++;
         else p = tr_show_at(o, p, TR_PART(w, 1));
         TR_PUTS(o, ")");
-        return p;
+        return tr_show_skip(o, p);
       }
       TR_PUTS(o, "err(");
-      tr_show_text(o, TR_PART(w, 1));
+      p = tr_show_at(o, tr_show_skip(o, p), TR_PART(w, 1));
       TR_PUTS(o, ")");
-      return tr_show_skip(o, p);
+      return p;
     case '(': {
       const int64_t *x = (const int64_t *)w;
       TR_PUTS(o, "(");

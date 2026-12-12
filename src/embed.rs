@@ -255,6 +255,16 @@ pub unsafe extern "C" fn tr_host_keep(block: *mut u8) -> i32 {
     NEEDED.with(|n| n.borrow_mut().insert(block as usize)) as i32
 }
 
+thread_local! {
+    static SCRUB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For tests: overwrite each block as it is freed, so that anything
+/// still used after its call ended shows at once.
+pub fn set_scrub(on: bool) {
+    SCRUB.with(|s| s.set(on));
+}
+
 /// Frees the blocks made since `mark`, apart from those a held value needs.
 unsafe fn empty(mark: usize) {
     extern "C" {
@@ -271,12 +281,19 @@ unsafe fn empty(mark: usize) {
             return;
         }
         let made = a.split_off(mark);
+        let scrub = SCRUB.with(|s| s.get());
         NEEDED.with(|n| {
             let n = n.borrow();
             for (p, size) in made {
                 if n.contains(&(p.add(HEAD) as usize)) {
                     a.push((p, size));
                 } else {
+                    if scrub {
+                        // (Volatile: a plain write to memory about to be freed is dropped.)
+                            for i in 0..size {
+                                std::ptr::write_volatile(p.add(i), 0xdd);
+                            }
+                    }
                     dealloc(p, Layout::from_size_align_unchecked(size, 16));
                 }
             }

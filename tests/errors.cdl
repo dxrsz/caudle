@@ -1,0 +1,125 @@
+// Errors that are values of a type: `result[T, E]`.
+enum StoreError { NotFound(id: int), Invalid(field: text, why: text), Io(message: text) }
+
+struct Ticket { id: int, title: text }
+
+fn find(ts: list[Ticket], id: int) -> result[Ticket, StoreError] {
+  for t in ts { if t.id == id { return ok(t) } }
+  return err(StoreError.NotFound(id))
+}
+
+fn rename(ts: list[Ticket], id: int, title: text) -> result[Ticket, StoreError] {
+  var t = find(ts, id)?
+  if title == "" { return err(StoreError.Invalid("title", "is empty")) }
+  t.title = title
+  return ok(t)
+}
+
+fn check(ts: list[Ticket], id: int) -> result[ok, StoreError] {
+  find(ts, id)?
+  return ok()
+}
+
+fn status(e: StoreError) -> int {
+  match e {
+    NotFound(_) { return 404 }
+    Invalid(_, _) { return 422 }
+    Io(_) { return 500 }
+  }
+}
+
+fn load(path: text) -> result[text, StoreError] {
+  return ok(map_err(read_file(path), |m| StoreError.Io(m))?)
+}
+
+fn title_text(ts: list[Ticket], id: int) -> result[text] {
+  let t = map_err(find(ts, id), |e| str(e))?
+  return ok(t.title)
+}
+
+fn first() {
+  let ts = [Ticket { id: 1, title: "a" }, Ticket { id: 2, title: "b" }]
+  for id in [1, 7] {
+    match rename(ts, id, "") {
+      ok(t) { print("ok", t.title) }
+      err(e) { print(status(e), e) }
+    }
+  }
+  print(rename(ts, 2, "new"))
+  print(check(ts, 9), check(ts, 1), is_ok(check(ts, 1)))
+  print(load("/nonexistent/x"))
+  print(title_text(ts, 3), title_text(ts, 2))
+  print(ok_or(find(ts, 5), Ticket { id: 0, title: "none" }))
+  let rs = [find(ts, 1), find(ts, 4)]
+  print(rs, rs[0] == rs[1], find(ts, 4) == find(ts, 4))
+}
+
+test typed_errors {
+  let ts = [Ticket { id: 1, title: "a" }]
+  expect find(ts, 2) == err(StoreError.NotFound(2))
+  let t = find(ts, 1)?
+  expect t.title == "a"
+}
+
+enum Why { Missing, Denied, Busy }
+struct Pos { line: int, col: int }
+enum Mixed { Plain, At(p: Pos) }
+
+fn pick(n: int) -> result[int, Why] {
+  if n == 0 { return err(Why.Missing) }
+  if n == 1 { return err(Why.Busy) }
+  return ok(n * 2)
+}
+
+fn parse(t: text) -> result[text, Pos] {
+  if len(t) > 3 { return err(Pos { line: 1, col: len(t) }) }
+  return ok(t + "!")
+}
+
+fn both(n: int) -> result[int, Mixed] {
+  if n < 0 { return err(Mixed.Plain) }
+  if n > 5 { return err(Mixed.At(Pos { line: n, col: 0 })) }
+  return ok(n)
+}
+
+fn chain(n: int) -> result[int, Why] {
+  let a = pick(n)?
+  let b = pick(a - 3)?
+  return ok(a + b)
+}
+
+fn total(ns: list[int]) -> result[int, Why] {
+  var t = 0
+  for n in ns { t += chain(n)? }
+  return ok(t)
+}
+
+fn second() {
+  for n in 0..4 { print(pick(n), chain(n)) }
+  print(parse("ab"), parse("abcdef"))
+  for n in [-1, 3, 9] {
+    match both(n) {
+      ok(v) { print("ok", v) }
+      err(e) {
+        match e {
+          Plain { print("plain") }
+          At(p) { print("at", p.line) }
+        }
+      }
+    }
+  }
+  print(total([2, 3, 4]), total([2, 0]))
+  var seen: map[text, result[int, Why]] = {}
+  seen["a"] = pick(0)
+  seen["b"] = pick(5)
+  print(seen, len(filter([pick(0), pick(1), pick(2)], |r| is_ok(r))))
+  let rs = map([0, 1, 2], |n| map_err(pick(n), |w| Pos { line: n, col: if w == Why.Busy { 1 } else { 0 } }))
+  print(rs)
+  let pairs = map([0, 5], |n| ok(pick(n)? + 1))
+  print(pairs)
+}
+
+fn main() {
+  first()
+  second()
+}

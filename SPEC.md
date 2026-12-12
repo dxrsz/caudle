@@ -84,6 +84,7 @@ Develop with `put`, `test` and `run`; `build` once, when done. `put` checks and 
 | `map[K, V]` | Hash map that keeps insertion order. K: int, text, bool, or a tuple/struct/enum/option/list of those. Not a bare float (use `float_bits(x)`), big, map, result or function. |
 | `(A, B)` | Tuple of 2+ parts. |
 | `option[T]`, `result[T]`, `result` | A value or nothing; a value or an error text; success or an error text. |
+| `result[T, E]`, `result[ok, E]` | The same with an error that is an `E`: a struct or enum of yours. |
 | `fn(A, mut B) -> R` | Function value. |
 | `Name`, `Name[A, B]` | Struct or enum, with type arguments if it has parameters. |
 
@@ -196,6 +197,8 @@ let age = match u.age { some(a) { a } none { 0 } }
 ```
 
 - `expr?`: on `ok`/`some` gives the value; on `err`/`none` returns it from the enclosing function, which must return a result (for `err`) or an option (for `none`). Usable anywhere in an expression. In a test it fails the test.
+- Errors of a type: `fn find(id: int) -> result[Ticket, StoreError]`, `return err(StoreError.NotFound(id))`, `match r { ok(t) { ... } err(e) { match e { NotFound(id) { ... } ... } } }`.
+- `?` returns only the enclosing function's own kind of error. To change kinds: `map_err(read_file(p), |m| StoreError.Io(m))?`; to text: `map_err(r, |e| str(e))?`.
 - To turn `none` into an error: `let u = match find(n) { some(u) { u } none { return err("no " + n) } }`.
 - `is_ok(r)`, `ok_or(r, default)`; `is_some(o)`, `is_none(o)`, `value_or(o, default)`; `lookup(m, key) -> option[V]`; `find_first(xs, f) -> option[T]`.
 - Options compare with `==`: `port == some(80)`, `found == none`.

@@ -19,6 +19,10 @@ KEYS = ["k1", "k2", "k3", "a", "zebra"]
 PRELUDE = """struct Rec { n: int, name: text, items: list[int] }
 enum Kind { Idle, Count(n: int), Named(name: text, n: int) }
 context mut level: int = 3
+const primes: list[int] = [2, 3, 5, 7, 11, 13]
+const names: list[text] = ["ash", "bay", "cog", "dew"]
+const limit: int = 41
+const scale: float = 1.5
 
 fn at(xs: list[int], i: int) -> int {
   if len(xs) == 0 { return 0 }
@@ -41,6 +45,24 @@ fn pick[T](xs: list[T], i: int, otherwise: T) -> T {
 
 fn twice[T](x: T, f: fn(T) -> T) -> T {
   return f(f(x))
+}
+
+fn checked(n: int) -> result[int, Kind] {
+  if n % 3 == 0 { return err(Kind.Count(n)) }
+  if n % 7 == 0 { return err(Kind.Named("seven", n)) }
+  if n < 0 { return err(Kind.Idle) }
+  return ok(n / 2)
+}
+
+fn both(a: int, b: int) -> result[int, Kind] {
+  return ok(checked(a)? ^ checked(b)?)
+}
+
+fn settle(a: int, b: int) -> int {
+  match both(a, b) {
+    ok(v) { return v }
+    err(k) { return weigh(k) }
+  }
 }
 
 fn weigh(k: Kind) -> int {
@@ -143,6 +165,15 @@ class Gen:
             c = self.call(ty, d)
             if c:
                 return c
+        # A constant: a list of them is made at its first use, and kept.
+        if r.random() < 0.07 and ty in (INT, TEXT, FLOAT, LI, LT):
+            return {
+                INT: r.choice(["limit", f"at(primes, {self.expr(INT, 0)})", "len(names)"]),
+                TEXT: f"word(names, {self.expr(INT, 0)})",
+                FLOAT: "scale",
+                LI: "primes",
+                LT: "names",
+            }[ty]
         if ty == INT:
             k = r.randint(0, 23)
             if k < 5:
@@ -174,7 +205,7 @@ class Gen:
             if k == 17:
                 return f"{e(REC)}.n"
             if k == 18:
-                return f"weigh({e(ENUM)})"
+                return f"weigh({e(ENUM)})" if r.random() < 0.6 else f"settle({e(INT)}, {e(INT)})"
             if k == 19 and not self.in_lambda:
                 self.in_lambda += 1
                 x = self.name("a")
@@ -479,6 +510,12 @@ class Gen:
 
         def body():
             self.stmts(self.budget, ret)
+            # What the function came to, where a wrong value in the middle
+            # might otherwise never reach the output.
+            if not self.quiet:
+                shown = [v[0] for v in self.scopes[-1]][:6]
+                if shown:
+                    self.line(f'print("{name}", {", ".join(shown)})')
             if ret:
                 self.line(f"return {self.expr(ret)}")
 
@@ -552,6 +589,7 @@ class Gen:
                 name = self.name("g")
                 self.line(f"var {name}: {ty} = {self.lit(ty)}")
                 self.declare(name, ty, True)
+            self.line("grid()")
             top = list(self.scopes[-1])
             self.stmts(self.budget)
             if self.tasks:
@@ -559,8 +597,31 @@ class Gen:
             for name, _, _ in top:
                 self.line(f'print("{name}", {name})')
 
+        self.grid()
         self.block("fn main() {", body)
         return "\n".join(self.out) + "\n"
+
+    def grid(self):
+        """Every operator over every pair from a list of numbers of all sizes,
+        each summed up: a wrong answer for some values, which the program's
+        own few sums would seldom meet, shows here."""
+        r = self.r
+        def n():
+            k = r.randint(0, 5)
+            v = [r.randint(0, 9), r.randint(10, 300), r.randint(0, 1 << 20), r.randint(0, 1 << 40), r.randint(1 << 61, (1 << 63) - 1), r.choice([0, 1, 2, 63, 64, 255, 256])][k]
+            return str(-v) if r.random() < 0.3 else str(v)
+        nums = ", ".join(n() for _ in range(12))
+        fl = ", ".join(r.choice(["0.0", "1.0", "-1.0", "0.5", "2.25", "1.0e10", "3.0e-3", "-100.0", "0.1", f"{r.randint(0, 999)}.{r.randint(0, 99)}"]) for _ in range(6))
+        ws = ", ".join('"' + r.choice(WORDS) + '"' for _ in range(6))
+        ops = ["a + b", "a - b", "a * b", "a / (b | 1)", "a % (b | 1)", "a & b", "a | b", "a ^ b", "a << small(b)", "a >> small(b)", "min(a, b)", "max(a, b)", "abs(a) ^ b",
+               "if a < b { 1 } else { 2 }", "if a <= b { 1 } else { 2 }", "if a == b { 1 } else { 2 }", "if a > b { 1 } else { 2 }", "if a >= b { 1 } else { 2 }", "if a != b { 1 } else { 2 }"]
+        self.out += ["fn grid() {", f"  let ns = [{nums}]", f"  var sums = [{', '.join('0' for _ in ops)}]", "  for a in ns {", "    for b in ns {"]
+        for i, op in enumerate(ops):
+            self.out.append(f"      sums[{i}] = sums[{i}] * 31 + ({op})")
+        self.out += ["    }", "  }", '  print("ints", sums)', f"  let fs = [{fl}]", "  var shown: list[text] = []", "  for a in fs {", "    for b in fs {",
+                     "      push(shown, str(a + b) + \" \" + str(a - b) + \" \" + str(a * b) + \" \" + str(a < b) + str(a == b) + \" \" + str(int(a) + int(b)))", "    }", "  }", '  print("floats", shown)',
+                     f"  let ws = [{ws}]", "  var joined: list[text] = []", "  var order = 0", "  for a in ws {", "    for b in ws {",
+                     "      push(joined, a + b)", "      order = order * 3 + (if a < b { 1 } else { 0 }) + (if a == b { 2 } else { 0 })", "    }", "  }", '  print("texts", order, len(join(joined, "|")), sorted(ws))', "}", ""]
 
 
 def main():

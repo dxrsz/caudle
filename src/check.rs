@@ -599,7 +599,11 @@ fn stored_at(body: &[Stmt], out: &mut HashMap<usize, u32>) {
 fn retag_ty(t: &mut Ty, at: &[usize]) {
     match t {
         Ty::Var(_, i) => *i = at[*i],
-        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => retag_ty(t, at),
+        Ty::Result(t, e) => {
+            retag_ty(t, at);
+            retag_ty(e, at);
+        }
+        Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => retag_ty(t, at),
         Ty::Map(k, v) => {
             retag_ty(k, at);
             retag_ty(v, at);
@@ -664,7 +668,8 @@ fn retag(e: &mut Expr, at: &[usize]) {
 fn open_var(t: &Ty, chosen: &[Option<Ty>]) -> Option<String> {
     match t {
         Ty::Var(n, i) => chosen.get(*i).map_or(true, |c| c.is_none()).then(|| n.clone()),
-        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => open_var(t, chosen),
+        Ty::Result(t, e) => open_var(t, chosen).or_else(|| open_var(e, chosen)),
+        Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => open_var(t, chosen),
         Ty::Map(k, v) => open_var(k, chosen).or_else(|| open_var(v, chosen)),
         Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().find_map(|t| open_var(t, chosen)),
         Ty::Fn(ps, r) => ps.iter().find_map(|t| open_var(t, chosen)).or_else(|| open_var(r, chosen)),
@@ -1083,7 +1088,7 @@ pub fn converts(t: &Ty) -> bool {
 pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
     match t {
         // (A function value is a block: it may hold values of its own.)
-        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(_) | Ty::Opt(_) | Ty::Fn(..) => true,
+        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Big | Ty::Tuple(_) | Ty::Result(..) | Ty::Opt(_) | Ty::Fn(..) => true,
         Ty::Struct(n) => !handle(n),
         Ty::Of(..) => true,
         // Not known until the function runs; see `EK::Flag`.
@@ -1096,7 +1101,8 @@ pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
 fn mentions(t: &Ty, i: usize) -> bool {
     match t {
         Ty::Var(_, v) => *v == i,
-        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => mentions(t, i),
+        Ty::Result(t, e) => mentions(t, i) || mentions(e, i),
+        Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => mentions(t, i),
         Ty::Map(k, v) => mentions(k, i) || mentions(v, i),
         Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().any(|t| mentions(t, i)),
         Ty::Fn(ps, r) => ps.iter().any(|t| mentions(t, i)) || mentions(r, i),
@@ -1108,7 +1114,8 @@ fn mentions(t: &Ty, i: usize) -> bool {
 pub fn has_var(t: &Ty) -> bool {
     match t {
         Ty::Var(..) => true,
-        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => has_var(t),
+        Ty::Result(t, e) => has_var(t) || has_var(e),
+        Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => has_var(t),
         Ty::Map(k, v) => has_var(k) || has_var(v),
         Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().any(has_var),
         Ty::Fn(ps, r) => ps.iter().any(has_var) || has_var(r),
@@ -1120,7 +1127,8 @@ pub fn has_var(t: &Ty) -> bool {
 fn has_var_of(t: &Ty, chosen: &[Option<Ty>]) -> bool {
     match t {
         Ty::Var(_, i) => chosen.get(*i).map_or(false, |c| c.is_none()),
-        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => has_var_of(t, chosen),
+        Ty::Result(t, e) => has_var_of(t, chosen) || has_var_of(e, chosen),
+        Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => has_var_of(t, chosen),
         Ty::Map(k, v) => has_var_of(k, chosen) || has_var_of(v, chosen),
         Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().any(|t| has_var_of(t, chosen)),
         Ty::Fn(ps, r) => ps.iter().any(|t| has_var_of(t, chosen)) || has_var_of(r, chosen),
@@ -1174,7 +1182,7 @@ pub fn subst(t: &Ty, chosen: &[Option<Ty>]) -> Ty {
         Ty::Var(_, i) => chosen.get(*i).cloned().flatten().unwrap_or_else(|| t.clone()),
         Ty::Of(n, ts) => Ty::Of(n.clone(), ts.iter().map(|t| subst(t, chosen)).collect()),
         Ty::List(t) => Ty::List(Box::new(subst(t, chosen))),
-        Ty::Result(t) => Ty::Result(Box::new(subst(t, chosen))),
+        Ty::Result(t, e) => Ty::Result(Box::new(subst(t, chosen)), Box::new(subst(e, chosen))),
         Ty::Opt(t) => Ty::Opt(Box::new(subst(t, chosen))),
         Ty::Mut(t) => Ty::Mut(Box::new(subst(t, chosen))),
         Ty::Map(k, v) => Ty::Map(Box::new(subst(k, chosen)), Box::new(subst(v, chosen))),
@@ -1196,7 +1204,11 @@ pub fn retype(f: &mut FnDef, chosen: &[(String, Ty)]) {
                     *t = to.clone();
                 }
             }
-            Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => ty(t, c),
+            Ty::Result(t, e) => {
+                ty(t, c);
+                ty(e, c);
+            }
+            Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => ty(t, c),
             Ty::Map(k, v) => {
                 ty(k, c);
                 ty(v, c);
@@ -1312,7 +1324,8 @@ pub fn fit(param: &Ty, arg: &Ty, chosen: &mut Vec<Option<Ty>>) -> bool {
                 true
             }
         },
-        (Ty::List(p), Ty::List(a)) | (Ty::Result(p), Ty::Result(a)) | (Ty::Opt(p), Ty::Opt(a)) | (Ty::Mut(p), Ty::Mut(a)) => fit(p, a, chosen),
+        (Ty::List(p), Ty::List(a)) | (Ty::Opt(p), Ty::Opt(a)) | (Ty::Mut(p), Ty::Mut(a)) => fit(p, a, chosen),
+        (Ty::Result(p, pe), Ty::Result(a, ae)) => fit(p, a, chosen) && fit(pe, ae, chosen),
         (Ty::Map(pk, pv), Ty::Map(ak, av)) => fit(pk, ak, chosen) && fit(pv, av, chosen),
         (Ty::Tuple(ps), Ty::Tuple(az)) => ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)),
         (Ty::Of(pn, ps), Ty::Of(an, az)) => pn == an && ps.len() == az.len() && ps.iter().zip(az).all(|(p, a)| fit(p, a, chosen)),
@@ -1508,7 +1521,7 @@ struct Ck<'a> {
     /// checked, and how many this definition has had so far.
     lambdas: usize,
     /// The line of a `?` in the `|...|` being checked, if it has one.
-    lam_try: Option<u32>,
+    lam_try: Option<(u32, Ty)>,
     /// Set where a `match` is made around a subject already checked.
     subject_checked: bool,
     lambda_count: usize,
@@ -2035,7 +2048,8 @@ impl<'a> Ck<'a> {
                     fn plain(t: &Ty) -> bool {
                         match t {
                             Ty::Map(..) | Ty::Big | Ty::Fn(..) | Ty::Mut(_) | Ty::Unit | Ty::Error => false,
-                            Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => plain(t),
+                            Ty::Result(t, e) => plain(t) && plain(e),
+                            Ty::List(t) | Ty::Opt(t) => plain(t),
                             Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().all(plain),
                             _ => true,
                         }
@@ -2043,7 +2057,7 @@ impl<'a> Ck<'a> {
                     let whole = matches!(**k, Ty::Tuple(_) | Ty::Struct(_) | Ty::Of(..) | Ty::Opt(_) | Ty::List(_));
                     let why = match &**k {
                         Ty::Float => Some("a float (for a key that is one float, use its bits: `float_bits(x)`)"),
-                        Ty::Result(_) => Some("a result (a key can be an option)"),
+                        Ty::Result(..) => Some("a result (a key can be an option)"),
                         _ if !whole || !plain(k) => self.key_fault(k, &mut Vec::new()).or(Some("something that cannot be a key")),
                         _ => self.key_fault(k, &mut Vec::new()),
                     };
@@ -2055,7 +2069,16 @@ impl<'a> Ck<'a> {
                 self.ty(v, line)
             }
             Ty::Opt(t) if **t == Ty::Unit => e(line, "an option holds a value; for yes or no, use bool".into()),
-            Ty::Result(t) | Ty::Opt(t) => self.ty(t, line),
+            Ty::Result(t, e) => {
+                self.ty(t, line)?;
+                // (The runtime keeps an error as a counted word: a text, or
+                // a value of a struct or an enum.)
+                if !matches!(**e, Ty::Text | Ty::Struct(_) | Ty::Of(..) | Ty::Var(..)) {
+                    return self::e(line, format!("a result's error is a text, or a struct or an enum of yours (`result[{t}, MyError]`), not `{e}`: wrap it in one"));
+                }
+                self.ty(e, line)
+            }
+            Ty::Opt(t) => self.ty(t, line),
             Ty::Fn(ps, r) => {
                 ps.iter().try_for_each(|t| self.ty(if let Ty::Mut(inner) = t { inner } else { t }, line))?;
                 self.ty(r, line)
@@ -2154,7 +2177,11 @@ impl<'a> Ck<'a> {
                         ts.iter().for_each(|t| mentioned(t, out));
                     }
                 }
-                Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => mentioned(t, out),
+                Ty::Result(t, e) => {
+                    mentioned(t, out);
+                    mentioned(e, out);
+                }
+                Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => mentioned(t, out),
                 Ty::Map(k, v) => {
                     mentioned(k, out);
                     mentioned(v, out);
@@ -2472,8 +2499,12 @@ impl<'a> Ck<'a> {
         if checked.is_ok() {
             checked = self.expr(&mut l.body, gives.as_ref());
         }
-        if let (Some(at), true) = (self.lam_try, checked.is_ok() && !matches!(l.body.ty, Ty::Result(_))) {
-            checked = e(at, format!("`?` returns the error from this `|...|`, so the `|...|` must itself give a result[...], and it gives {}: wrap its value in `ok(...)`", l.body.ty));
+        if let (Some((at, failed)), true) = (self.lam_try.clone(), checked.is_ok()) {
+            match &l.body.ty {
+                Ty::Result(_, mine) if **mine == failed => {}
+                Ty::Result(_, mine) => checked = e(at, format!("`?` would return this error, a {failed}, from a `|...|` whose errors are {mine}: turn one into the other first with `map_err(r, |e| ...)?`")),
+                _ => checked = e(at, format!("`?` returns the error from this `|...|`, so the `|...|` must itself give a result[...], and it gives {}: wrap its value in `ok(...)`", l.body.ty)),
+            }
         }
         self.lam_try = outer_try;
         l.nlocals = self.n;
@@ -2594,7 +2625,7 @@ impl<'a> Ck<'a> {
             Ty::Bool => "bool_to_text",
             Ty::Float => "float_to_text",
             Ty::Big => "big_to_text",
-            Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(_) | Ty::Struct(_) | Ty::Of(..) => {
+            Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(..) | Ty::Struct(_) | Ty::Of(..) => {
                 let mut desc = String::new();
                 let ty = a.ty.clone();
                 if let Err(why) = self.describe(&ty, &mut Vec::new(), &mut desc) {
@@ -2624,9 +2655,10 @@ impl<'a> Ck<'a> {
                 out.push('O');
                 self.describe(t, seen, out)?;
             }
-            Ty::Result(t) => {
+            Ty::Result(t, e) => {
                 out.push('R');
                 self.describe(t, seen, out)?;
+                self.describe(e, seen, out)?;
             }
             Ty::Map(k, v) => {
                 out.push('M');
@@ -2703,7 +2735,8 @@ impl<'a> Ck<'a> {
             Ty::Map(..) => Some("a map"),
             Ty::Big => Some("a big"),
             Ty::Fn(..) | Ty::Mut(_) => Some("a function"),
-            Ty::List(t) | Ty::Result(t) | Ty::Opt(t) => self.key_fault(t, seen),
+            Ty::Result(t, e) => self.key_fault(t, seen).or_else(|| self.key_fault(e, seen)),
+            Ty::List(t) | Ty::Opt(t) => self.key_fault(t, seen),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.key_fault(t, seen)),
             Ty::Of(n, args) => {
                 if n == "std::sorted::Map" || n == "std::sorted_text::Map" || n == "std::ordered::Map" {
@@ -2745,7 +2778,8 @@ impl<'a> Ck<'a> {
             // (A float inside something else is compared exactly, bit for
             // bit. Two floats on their own compare as numbers.)
             Ty::Fn(..) | Ty::Mut(_) => Some("a function"),
-            Ty::List(t) | Ty::Result(t) | Ty::Opt(t) => self.incomparable(t, seen),
+            Ty::Result(t, e) => self.incomparable(t, seen).or_else(|| self.incomparable(e, seen)),
+            Ty::List(t) | Ty::Opt(t) => self.incomparable(t, seen),
             Ty::Map(_, v) => self.incomparable(v, seen),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.incomparable(t, seen)),
             // (Two sorted maps that hold the same things may be cut into
@@ -2811,7 +2845,12 @@ impl<'a> Ck<'a> {
     fn value(&mut self, x: &mut Expr, want: Option<&Ty>) -> R<()> {
         let line = x.line;
         let EK::Try(inner) = &mut x.kind else { return self.expr(x, want) };
-        let wanted = want.map(|t| Ty::Result(Box::new(t.clone())));
+        // (An `err(...)` under `?` is one of this function's errors.)
+        let fails = match &self.ret {
+            Ty::Result(_, e) => (**e).clone(),
+            _ => Ty::Text,
+        };
+        let wanted = want.map(|t| Ty::Result(Box::new(t.clone()), Box::new(fails.clone())));
         // (Where the wanted type decides what a part is, and a part is a
         // `none` or a `some(...)`, it is an option that is wanted.)
         let hidden = self.scopes.iter().flatten().any(|v| v.0 == "none");
@@ -2845,19 +2884,44 @@ impl<'a> Ck<'a> {
             self.subject_checked = true;
             return self.expr(x, want);
         }
-        let Ty::Result(t) = inner.ty.clone() else {
+        let Ty::Result(t, failed) = inner.ty.clone() else {
             return e(line, format!("`?` needs a result[...] or an option[...], found {}", inner.ty));
         };
         // In a test, `?` on an error fails the test with that error.
         // Inside `|...|`, `?` returns the error from the `|...|` itself,
         // which must then give a result (checked when its body's type is known).
+        // In a test, an error that is not a text fails the test as `str` writes it.
+        if self.in_test && self.lambdas == 0 && *failed != Ty::Text {
+            let at = |kind: EK| Expr { kind, ty: Ty::Unit, line };
+            let subject = std::mem::replace(&mut **inner, at(EK::Int(0)));
+            let arm = |variant: &str, binds: Vec<(String, usize)>, value: Expr| Arm { variant: variant.into(), binds, tys: Vec::new(), tag: 0, body: vec![Stmt { kind: SK::Expr(value), line }], line };
+            let said = at(EK::Bin(
+                Op::Add,
+                Box::new(at(EK::Str("`?` met an error: ".into(), std::cell::Cell::new(0)))),
+                Box::new(at(EK::Call("str".into(), vec![at(EK::Local("?e".into(), 0))], Callee::Unresolved))),
+            ));
+            let value = if *t == Ty::Unit { Vec::new() } else { vec![("?".to_string(), 0)] };
+            let given = if *t == Ty::Unit { at(EK::Int(0)) } else { at(EK::Local("?".into(), 0)) };
+            let arms = vec![arm("ok", value, given), arm("err", vec![("?e".to_string(), 0)], at(EK::Call("fault".into(), vec![said], Callee::Unresolved)))];
+            *x = at(EK::Match(Box::new(Stmt { kind: SK::Match { subject, arms, els: None, mutable: false }, line })));
+            self.subject_checked = true;
+            return self.expr(x, want);
+        }
+        let other = |mine: &Ty| format!("`?` would return this error, a {failed}, from a function whose errors are {mine}. Turn one into the other first: `map_err(r, |e| ...)?`{}", if *mine == Ty::Text { " (`|e| str(e)` for the error as text)" } else { "" });
         if self.lambdas > 0 {
-            self.lam_try.get_or_insert(line);
+            match &self.lam_try {
+                Some((_, first)) if *first != *failed => return e(line, other(first)),
+                _ => {}
+            }
+            self.lam_try.get_or_insert((line, (*failed).clone()));
             x.ty = *t;
             return Ok(());
         }
-        if !matches!(self.ret, Ty::Result(_)) && !self.in_test {
-            return e(line, "`?` returns the error from this function, so the function must itself return a result[...]".into());
+        match &self.ret {
+            Ty::Result(_, mine) if **mine != *failed && !self.in_test => return e(line, other(mine)),
+            Ty::Result(..) => {}
+            _ if self.in_test => {}
+            _ => return e(line, "`?` returns the error from this function, so the function must itself return a result[...]".into()),
         }
         x.ty = *t;
         Ok(())
@@ -3070,11 +3134,11 @@ impl<'a> Ck<'a> {
                         &env.enums[n].1
                     }
                     // A result matches like `enum { Ok(value: T), Err(message: text) }`.
-                    Ty::Result(t) => {
+                    Ty::Result(t, failed) => {
                         let value = if **t == Ty::Unit { Vec::new() } else { vec![("value".to_string(), (**t).clone())] };
                         of_result = vec![
                             ("Ok".to_string(), value),
-                            ("Err".to_string(), vec![("message".to_string(), Ty::Text)]),
+                            ("Err".to_string(), vec![("message".to_string(), (**failed).clone())]),
                         ];
                         &of_result
                     }
@@ -3104,7 +3168,7 @@ impl<'a> Ck<'a> {
                 }
                 // A result is made with `ok(...)` and `err(...)`, so its arms
                 // may be written that way too. They are stored capitalised.
-                if matches!(subject.ty, Ty::Result(_)) {
+                if matches!(subject.ty, Ty::Result(..)) {
                     for arm in arms.iter_mut() {
                         if arm.variant == "ok" {
                             arm.variant = "Ok".into();
@@ -3124,13 +3188,13 @@ impl<'a> Ck<'a> {
                     }
                     let fields = &variants[tag].1;
                     // (`ok(_)` for a result that holds nothing is `ok`.)
-                    if fields.is_empty() && name == "Ok" && matches!(subject.ty, Ty::Result(_)) && arms[i].binds.len() == 1 && arms[i].binds[0].0 == "_" {
+                    if fields.is_empty() && name == "Ok" && matches!(subject.ty, Ty::Result(..)) && arms[i].binds.len() == 1 && arms[i].binds[0].0 == "_" {
                         arms[i].binds.clear();
                     }
                     if arms[i].binds.len() != fields.len() {
                         let want: Vec<&str> = fields.iter().map(|f| f.0.as_str()).collect();
                         // (`ok`, `err`, `some` and `none` are written in small letters.)
-                        if matches!(subject.ty, Ty::Result(_) | Ty::Opt(_)) {
+                        if matches!(subject.ty, Ty::Result(..) | Ty::Opt(_)) {
                             let small = name.to_lowercase();
                             return e(aline, match (fields.len(), small.as_str()) {
                                 (0, "ok") => "this result holds nothing when it is `ok`, so the arm names nothing: `ok { ... }` (or `ok(_)`)".to_string(),
@@ -3237,7 +3301,7 @@ impl<'a> Ck<'a> {
                 self.value(x, want.as_ref())?;
                 // A result that says only whether something worked, left
                 // unread: a failure would go unnoticed.
-                if !self.arm_value && x.ty == Ty::Result(Box::new(Ty::Unit)) && matches!(x.kind, EK::Call(..)) {
+                if !self.arm_value && x.ty == Ty::res(Ty::Unit) && matches!(x.kind, EK::Call(..)) {
                     self.remarks.push(format!("line {line}: this call returns a result that nothing reads, so a failure would go unnoticed. Write `...?` to pass an error on, or `match` it"));
                 }
                 // The first arm of a `match` used as a value says what the
@@ -3641,7 +3705,7 @@ impl<'a> Ck<'a> {
                 // Success with no value: `ok()`, for a plain `result`.
                 if bare == "ok" && args.is_empty() {
                     match want {
-                        Some(Ty::Result(t)) if **t != Ty::Unit => {
+                        Some(Ty::Result(t, _)) if **t != Ty::Unit => {
                             return e(line, format!("this `ok` must hold {t}: `ok(value)`. (`ok()` is for a function that returns plain `result`)"));
                         }
                         _ => {}
@@ -3649,18 +3713,21 @@ impl<'a> Ck<'a> {
                     args.push(Expr { kind: EK::Int(0), ty: Ty::Unit, line });
                     let EK::Call(_, args, _) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
                     x.kind = EK::Variant("result".into(), "Ok".into(), args, 0);
-                    x.ty = Ty::Result(Box::new(Ty::Unit));
+                    x.ty = match want {
+                        Some(t @ Ty::Result(..)) => t.clone(),
+                        _ => Ty::res(Ty::Unit),
+                    };
                     return Ok(());
                 }
                 if args.len() != 1 {
                     return e(line, format!("`{bare}` takes one value"));
                 }
-                if bare == "ok" && matches!(want, Some(Ty::Result(t)) if **t == Ty::Unit) {
+                if bare == "ok" && matches!(want, Some(Ty::Result(t, _)) if **t == Ty::Unit) {
                     return e(line, "this result carries no value: write `ok()`".into());
                 }
-                let inner = match want {
-                    Some(Ty::Result(t)) => Some((**t).clone()),
-                    _ => None,
+                let (inner, failed) = match want {
+                    Some(Ty::Result(t, f)) => (Some((**t).clone()), (**f).clone()),
+                    _ => (None, Ty::Text),
                 };
                 let ty = if bare == "ok" {
                     self.expr(&mut args[0], inner.as_ref())?;
@@ -3670,16 +3737,21 @@ impl<'a> Ck<'a> {
                     }
                     t
                 } else {
-                    self.want(&mut args[0], &Ty::Text, "an error message")?;
+                    self.want(&mut args[0], &failed, if failed == Ty::Text { "an error message" } else { "this result's error" })?;
                     match inner {
                         Some(t) => t,
                         None => return e(line, "cannot tell which result type this `err` is; use it in a `return`, or write `let r: result[int] = err(...)`".into()),
                     }
                 };
+                // (An `ok(f(x)? + 1)` on its own in a `|...|` is a result with the error that `?` returns.)
+                let failed = match (&self.lam_try, want) {
+                    (Some((_, f)), None) if self.lambdas > 0 => f.clone(),
+                    _ => failed,
+                };
                 let EK::Call(_, args, _) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
                 let (v, tag) = if bare == "ok" { ("Ok", 0) } else { ("Err", 1) };
                 x.kind = EK::Variant("result".into(), v.into(), args, tag);
-                x.ty = Ty::Result(Box::new(ty));
+                x.ty = Ty::Result(Box::new(ty), Box::new(failed));
                 return Ok(());
             }
         }
@@ -4339,7 +4411,7 @@ impl<'a> Ck<'a> {
                     let Some(Some(k)) = chosen.get(*i) else { continue };
                     let why = match k {
                         Ty::Float => Some("a float"),
-                        Ty::Result(_) => Some("a result"),
+                        Ty::Result(..) => Some("a result"),
                         Ty::Var(..) => None,
                         _ => self.key_fault(k, &mut Vec::new()),
                     };
@@ -4362,11 +4434,24 @@ impl<'a> Ck<'a> {
             }
             // (A plain `result` is a result of nothing: `fail[T]() -> result[T]`
             // may be one, when nothing else mentions `T`.)
-            let plain = |i: usize| matches!(ret, Ty::Result(t) if matches!(&**t, Ty::Var(_, k) if *k == i)) && !params.iter().any(|p| mentions(p, i));
+            let plain = |i: usize| matches!(ret, Ty::Result(t, _) if matches!(&**t, Ty::Var(_, k) if *k == i)) && !params.iter().any(|p| mentions(p, i));
             if let Some(i) = chosen.iter().position(|c| matches!(c, Some(Ty::Unit))).filter(|i| !plain(*i)) {
                 return e(line, format!("`{name}` needs a value for `{}`, and what it is given here gives nothing (a function that returns no value){}", names.unwrap()[i], if name.ends_with("spawn") { "; `task::start` runs a task that gives nothing" } else { "" }));
             }
             let ret = &subst(ret, &chosen);
+            // (An error is kept as a counted word: see `ty`.)
+            fn failure(t: &Ty) -> Option<&Ty> {
+                match t {
+                    Ty::Result(t, e) => (!matches!(**e, Ty::Text | Ty::Struct(_) | Ty::Of(..) | Ty::Var(..))).then_some(&**e).or_else(|| failure(t)),
+                    Ty::List(t) | Ty::Opt(t) => failure(t),
+                    Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().find_map(failure),
+                    Ty::Map(k, v) => failure(k).or_else(|| failure(v)),
+                    _ => None,
+                }
+            }
+            if let Some(bad) = failure(ret) {
+                return e(line, format!("this would make a result whose error is {bad}; a result's error is a text, or a struct or an enum of yours: wrap it in one"));
+            }
             if let Some(muts) = env.muts.get(name.as_str()) {
                 // A value given whole to the same call that changes a part
                 // of it is the value as it was, so the part is copied.
@@ -4503,7 +4588,7 @@ impl<'a> Ck<'a> {
         // `str` of a list, map, tuple, struct, enum, option or result: the
         // runtime writes it from a description of its type, given as a
         // second argument (and worked out again whenever this is checked).
-        if matches!(name.as_str(), "str" | "any_to_text") && !args.is_empty() && matches!(args[0].ty, Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(_) | Ty::Struct(_) | Ty::Of(..)) && (args.len() == 1 || name == "any_to_text") {
+        if matches!(name.as_str(), "str" | "any_to_text") && !args.is_empty() && matches!(args[0].ty, Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(..) | Ty::Struct(_) | Ty::Of(..)) && (args.len() == 1 || name == "any_to_text") {
             if args.len() > 2 || args.get(1).is_some_and(|d| !matches!(d.kind, EK::Str(..))) {
                 return e(line, "`@any_to_text` is the stored form of `str(x)`; its second argument is the checker's own, a text it writes: write `str(x)`".into());
             }
@@ -4518,7 +4603,7 @@ impl<'a> Ck<'a> {
             *callee = Callee::Rt(rt_id("any_to_text"));
             return Ok(Ty::Text);
         }
-        if name == "print" && args.len() == 1 && matches!(args[0].ty, Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(_) | Ty::Struct(_) | Ty::Of(..)) {
+        if name == "print" && args.len() == 1 && matches!(args[0].ty, Ty::List(_) | Ty::Map(..) | Ty::Tuple(_) | Ty::Opt(_) | Ty::Result(..) | Ty::Struct(_) | Ty::Of(..)) {
             let a = args.pop().unwrap();
             args.push(self.as_text(a)?);
             *name = "@print_text".into();
@@ -4584,12 +4669,12 @@ impl<'a> Ck<'a> {
             ("ceil", [Float]) => ("ceil", Float),
             ("args", []) => ("args", List(Box::new(Text))),
             ("env", [Text]) => ("env", Text),
-            ("read_file", [Text]) => ("read_file", Result(Box::new(Text))),
-            ("write_file", [Text, Text]) => ("write_file", Result(Box::new(Int))),
-            ("append_file", [Text, Text]) => ("append_file", Result(Box::new(Int))),
+            ("read_file", [Text]) => ("read_file", Ty::res(Text)),
+            ("write_file", [Text, Text]) => ("write_file", Ty::res(Int)),
+            ("append_file", [Text, Text]) => ("append_file", Ty::res(Int)),
             ("file_exists", [Text]) => ("file_exists", Bool),
-            ("list_dir", [Text]) => ("list_dir", Result(Box::new(List(Box::new(Text))))),
-            ("remove_file", [Text]) => ("remove_file", Result(Box::new(Int))),
+            ("list_dir", [Text]) => ("list_dir", Ty::res(List(Box::new(Text)))),
+            ("remove_file", [Text]) => ("remove_file", Ty::res(Int)),
             ("now", []) => ("now", Int),
             ("clock", []) => ("clock", Float),
             ("eprint", [Text]) => ("eprint", Unit),
@@ -4644,7 +4729,7 @@ impl<'a> Ck<'a> {
             ("big_pow", [Big, Int]) => ("big_pow", Big),
             ("float_neg", [Float]) => ("float_neg", Float),
             ("big_neg", [Big]) => ("big_neg", Big),
-            ("is_ok", [Result(_)]) => ("is_ok", Bool),
+            ("is_ok", [Result(..)]) => ("is_ok", Bool),
             (n, [Float, Float]) if n.starts_with("float_") && is_builtin(n) => {
                 let stored = RT.iter().find(|r| r.0 == n).unwrap().0;
                 (stored, if matches!(&n[6..], "add" | "sub" | "mul" | "div" | "mod") { Float } else { Bool })
@@ -4694,29 +4779,29 @@ impl<'a> Ck<'a> {
             ("par_run", [Int, Fn(ps, r)]) if ps.len() == 1 && ps[0] == Int && matches!(**r, List(_)) => ("par_run", List(r.clone())),
             ("par_threads", []) => ("par_threads", Int),
             ("is_dir", [Text]) => ("is_dir", Bool),
-            ("file_size", [Text]) => ("file_size", Result(Box::new(Int))),
-            ("file_modified", [Text]) => ("file_modified", Result(Box::new(Int))),
-            ("make_dir", [Text]) => ("make_dir", Result(Box::new(Int))),
-            ("remove_dir", [Text]) => ("remove_dir", Result(Box::new(Int))),
-            ("rename_file", [Text, Text]) => ("rename_file", Result(Box::new(Int))),
-            ("open_file", [Text, Text]) => ("open_file", Result(Box::new(Int))),
-            ("h_read", [Int, Int]) => ("h_read", Result(Box::new(Text))),
-            ("h_read_line", [Int]) => ("h_read_line", Result(Box::new(Text))),
-            ("h_write", [Int, Text]) => ("h_write", Result(Box::new(Int))),
-            ("h_close", [Int]) => ("h_close", Result(Box::new(Int))),
+            ("file_size", [Text]) => ("file_size", Ty::res(Int)),
+            ("file_modified", [Text]) => ("file_modified", Ty::res(Int)),
+            ("make_dir", [Text]) => ("make_dir", Ty::res(Int)),
+            ("remove_dir", [Text]) => ("remove_dir", Ty::res(Int)),
+            ("rename_file", [Text, Text]) => ("rename_file", Ty::res(Int)),
+            ("open_file", [Text, Text]) => ("open_file", Ty::res(Int)),
+            ("h_read", [Int, Int]) => ("h_read", Ty::res(Text)),
+            ("h_read_line", [Int]) => ("h_read_line", Ty::res(Text)),
+            ("h_write", [Int, Text]) => ("h_write", Ty::res(Int)),
+            ("h_close", [Int]) => ("h_close", Ty::res(Int)),
             ("h_timeout", [Int, Float]) => ("h_timeout", Unit),
-            ("h_seek", [Int, Int]) => ("h_seek", Result(Box::new(Int))),
-            ("h_sync", [Int]) => ("h_sync", Result(Box::new(Int))),
-            ("truncate_file", [Text, Int]) => ("truncate_file", Result(Box::new(Int))),
+            ("h_seek", [Int, Int]) => ("h_seek", Ty::res(Int)),
+            ("h_sync", [Int]) => ("h_sync", Ty::res(Int)),
+            ("truncate_file", [Text, Int]) => ("truncate_file", Ty::res(Int)),
             ("flush", []) => ("flush", Unit),
-            ("tcp_connect", [Text, Int]) => ("tcp_connect", Result(Box::new(Int))),
-            ("tcp_listen", [Text, Int]) => ("tcp_listen", Result(Box::new(Int))),
-            ("tcp_accept", [Int]) => ("tcp_accept", Result(Box::new(Int))),
+            ("tcp_connect", [Text, Int]) => ("tcp_connect", Ty::res(Int)),
+            ("tcp_listen", [Text, Int]) => ("tcp_listen", Ty::res(Int)),
+            ("tcp_accept", [Int]) => ("tcp_accept", Ty::res(Int)),
             ("tcp_port", [Int]) => ("tcp_port", Int),
             ("tcp_peer", [Int]) => ("tcp_peer", Text),
             ("sleep", [Float]) => ("sleep", Unit),
-            ("run_process", [List(t), Text]) if **t == Text => ("run_process", Result(Box::new(List(Box::new(Text))))),
-            ("run_process_within", [List(t), Text, Float]) if **t == Text => ("run_process_within", Result(Box::new(List(Box::new(Text))))),
+            ("run_process", [List(t), Text]) if **t == Text => ("run_process", Ty::res(List(Box::new(Text)))),
+            ("run_process_within", [List(t), Text, Float]) if **t == Text => ("run_process_within", Ty::res(List(Box::new(Text)))),
             ("chan_new", [Int]) => ("chan_new", Int),
             ("chan_send", [Int, List(_)]) => ("chan_send", Bool),
             ("chan_recv", [Int, Float, List(t)]) => ("chan_recv", List(t.clone())),

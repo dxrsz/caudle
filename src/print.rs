@@ -242,8 +242,10 @@ impl<'a> Pr<'a> {
             Ty::Map(k, v) => format!("{}[{}, {}]", if self.py { "dict" } else { "map" }, self.ty(k), self.ty(v)),
             Ty::Struct(n) => (self.namer)(n),
             Ty::Of(n, args) => format!("{}[{}]", (self.namer)(n), args.iter().map(|t| self.ty(t)).collect::<Vec<_>>().join(", ")),
-            Ty::Result(t) if **t == Ty::Unit => "result".to_string(),
-            Ty::Result(t) => format!("result[{}]", self.ty(t)),
+            Ty::Result(t, e) if **t == Ty::Unit && **e == Ty::Text => "result".to_string(),
+            Ty::Result(t, e) if **e == Ty::Text => format!("result[{}]", self.ty(t)),
+            Ty::Result(t, e) if **t == Ty::Unit => format!("result[ok, {}]", self.ty(e)),
+            Ty::Result(t, e) => format!("result[{}, {}]", self.ty(t), self.ty(e)),
             Ty::Opt(t) => format!("option[{}]", self.ty(t)),
             Ty::Mut(t) => format!("mut {}", self.ty(t)),
             Ty::Var(n, _) => n.clone(),
@@ -516,7 +518,7 @@ impl<'a> Pr<'a> {
             EK::Match(s) => {
                 let SK::Match { subject, arms, els, .. } = &s.kind else { unreachable!() };
                 // (`x?` on an option is the `match` that it means.)
-                if arms.len() == 2 && arms[0].binds.first().is_some_and(|b| b.0 == "?") {
+                if arms.len() == 2 && (arms[0].binds.first().is_some_and(|b| b.0 == "?") || arms[1].binds.first().is_some_and(|b| b.0 == "?e")) {
                     return self.asked(subject);
                 }
                 // (What comes before an arm's value: `let`s and calls.)

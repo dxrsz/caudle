@@ -572,6 +572,42 @@ when the definition is stored.
   `is_ok(r)` tests without unpacking. An arm binds each field to one name; if
   the value is a tuple, take it apart inside the arm: `Ok(p) { let (a, b) = p }`.
 
+### Errors of a type
+
+An error is a text unless the result says otherwise: `result[T, E]` is a `T`
+or an error that is an `E`, where `E` is a struct or an enum of yours
+(`result[ok, E]` when there is nothing to give). `result[T]` is
+`result[T, text]`.
+
+```
+enum StoreError { NotFound(id: int), Invalid(field: text, why: text), Io(message: text) }
+
+fn find(ts: list[Ticket], id: int) -> result[Ticket, StoreError] {
+  for t in ts { if t.id == id { return ok(t) } }
+  return err(StoreError.NotFound(id))
+}
+
+fn status(r: result[Ticket, StoreError]) -> int {
+  match r {
+    ok(_) { return 200 }
+    err(e) {
+      match e {
+        NotFound(_) { return 404 }
+        Invalid(_, _) { return 422 }
+        Io(_) { return 500 }
+      }
+    }
+  }
+}
+```
+
+- `?` returns an error only from a function whose errors are of the same
+  type. To pass on another kind, say what it becomes:
+  `map_err(read_file(p), |m| StoreError.Io(m))?`, or, in a function whose
+  errors are text, `map_err(find(ts, id), |e| str(e))?`.
+- In a test, `?` on any error fails the test with the error written out.
+- `is_ok`, `ok_or`, `==`, `str` and `print` work on every result.
+
 ## Options
 
 `option[T]` holds either a value of type `T` or nothing. Use it where there
@@ -1274,6 +1310,7 @@ function cannot):
 | `sorted(xs)` | A sorted copy of a `list[int]`, `list[float]` or `list[text]`. |
 | `split_once(t, sep)` | The parts of `t` before and after the first `sep`, as a pair; `(t, "")` if there is none. |
 | `ok_or(r, default)` | A result's value, or `default` if it is an error. |
+| `map_err(r, f)` | The same result with its error changed by `f`. |
 | `round_to(x, places)` | A float rounded to `places` decimals. |
 | `int_entries(m)` | The same as `entries` (which takes a map with any keys), kept for maps with int keys. |
 | `sum_by_float(xs, f)` | Like `sum_by`, where `f` gives a float. |

@@ -77,7 +77,7 @@ pub fn closure(db: &Db, names: &[String]) -> R<(Vec<usize>, BTreeSet<usize>, BTr
         };
         let ret_ok = match &f.ret {
             Ty::Unit => true,
-            Ty::Result(t) => converts(t),
+            Ty::Result(t, e) => converts(t) && **e == Ty::Text,
             t => returns(t),
         };
         if let Some(p) = f.params.iter().find(|p| p.mutable) {
@@ -194,7 +194,7 @@ pub fn build(db: &mut Db, out: &Path, names: &[String]) -> R<String> {
             f.params.iter().map(|p| if held(&p.ty) { format!("p_{}.word()", p.name) } else { format!("caudle::IntoCaudle::into_caudle(p_{})", p.name) }).collect();
         let (ret, take) = match &f.ret {
             Ty::Unit => ("()".to_string(), "let _ = w;".to_string()),
-            Ty::Result(t) => (
+            Ty::Result(t, _) => (
                 format!("Result<{}, String>", owned(t)),
                 "let p = w as usize as *const i64;\n        let out = if *p == 0 { Ok(caudle::FromCaudle::from_caudle(*p.add(1))) } else { Err(caudle::FromCaudle::from_caudle(*p.add(1))) };".to_string(),
             ),
@@ -338,6 +338,16 @@ pub mod caudle_host {
         NEEDED.with(|n| n.borrow_mut().insert(block as usize)) as i32
     }
 
+    thread_local! {
+        static SCRUB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// For tests: overwrite each block as it is freed, so that anything
+    /// still used after its call ended shows at once.
+    pub fn set_scrub(on: bool) {
+        SCRUB.with(|s| s.set(on));
+    }
+
     /// Frees the blocks made since `mark`, apart from those a held value needs.
     unsafe fn empty(mark: usize) {
         extern "C" {
@@ -354,12 +364,19 @@ pub mod caudle_host {
                 return;
             }
             let made = a.split_off(mark);
+            let scrub = SCRUB.with(|s| s.get());
             NEEDED.with(|n| {
                 let n = n.borrow();
                 for (p, size) in made {
                     if n.contains(&(p.add(HEAD) as usize)) {
                         a.push((p, size));
                     } else {
+                        if scrub {
+                            // (Volatile: a plain write to memory about to be freed is dropped.)
+                            for i in 0..size {
+                                std::ptr::write_volatile(p.add(i), 0xdd);
+                            }
+                        }
                         dealloc(p, Layout::from_size_align_unchecked(size, 16));
                     }
                 }

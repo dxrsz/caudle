@@ -1378,6 +1378,10 @@ CAUDLE_RC_CHECK=1 check lend /dev/null "$W/want" "what a function was lent outli
 load jump
 { cat tests/jump.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check jump /dev/null "$W/want" "break and continue where a match or if arm's value was wanted"
+load errors
+{ cat tests/errors.out; echo "exit 0"; } > "$W/want"
+check errors /dev/null "$W/want" "errors that are values of a type: result[T, E], ?, map_err, match"
+
 load parity_more
 { cat tests/parity_more.out; echo "exit 0"; } > "$W/want"
 check parity_more tests/parity_more.in "$W/want" "built-ins no other program reached: bigs, bits, files, processes, sockets, input"
@@ -1440,6 +1444,12 @@ reg $? "a statement where a match arm should start: a brace is missing"
 r4 'struct G { n: int }\nfn bump(mut g: G) {\n  g.n += 1\n}\nfn total(mut g: G) -> int {\n  g.n += 1\n  return g.n\n}\nfn lost() {\n  var g = G { n: 1 }\n  var a = g\n  bump(a)\n  print(g.n)\n}\nfn main() {\n  var g = G { n: 1 }\n  var a = g\n  bump(a)\n  print(total(a) + g.n)\n}\n' > "$W/copy.txt"
 [ "$(grep -c 'is a copy of' "$W/copy.txt")" = 1 ] && grep -q 'in `lost`, line 11: `a` is a copy of `g`' "$W/copy.txt"
 reg $? "a changed copy is noted as unused, unless a call that changed it gave back a value"
+r4 'fn f() -> result[int, int] {\n  return ok(1)\n}\n' | grep -q "a result's error is a text, or a struct or an enum of yours"; reg $? "a result's error cannot be a number"
+r4 "enum Why { Missing, Busy }\nfn pick(n: int) -> result[int, Why] {\n  if n == 0 { return err(Why.Missing) }\n  return ok(n)\n}\nfn chk(n: int) -> result[ok, Why] {\n  pick(n)?\n  return ok()\n}\n"'fn g(n: int) -> result[int] {\n  return ok(pick(n)? + 1)\n}\n' | grep -q 'would return this error, a Why, from a function whose errors are text. Turn one into the other first: `map_err(r, |e| ...)?` (`|e| str(e)` for the error as text)'; reg $? "? does not turn one kind of error into another, and says how to"
+r4 "enum Why { Missing, Busy }\nfn pick(n: int) -> result[int, Why] {\n  if n == 0 { return err(Why.Missing) }\n  return ok(n)\n}\nfn chk(n: int) -> result[ok, Why] {\n  pick(n)?\n  return ok()\n}\n"'fn g(n: int) -> result[int, Why] {\n  return err("no")\n}\n' | grep -q "this result's error must be Why, found text"; reg $? "err takes the result's own kind of error"
+r4 "enum Why { Missing, Busy }\nfn pick(n: int) -> result[int, Why] {\n  if n == 0 { return err(Why.Missing) }\n  return ok(n)\n}\nfn chk(n: int) -> result[ok, Why] {\n  pick(n)?\n  return ok()\n}\n"'fn g(n: int) -> int {\n  let r = map_err(pick(n), |w| 3)\n  return 1\n}\n' | grep -q 'this would make a result whose error is int'; reg $? "a call cannot make a result whose error is a number"
+out=$(r4 "enum Why { Missing, Busy }\nfn pick(n: int) -> result[int, Why] {\n  if n == 0 { return err(Why.Missing) }\n  return ok(n)\n}\nfn chk(n: int) -> result[ok, Why] {\n  pick(n)?\n  return ok()\n}\n"'test t {\n  chk(1)?\n  expect pick(3)? + pick(4)? == 7\n  let v = pick(0)?\n  expect v == 1\n}\n'); echo "$out" | grep -q 'FAIL t: `?` met an error: Why.Missing' && "$T" --db "$W/r4.db" show t | grep -q '  let v: int = pick(0)?' && "$T" --db "$W/r4.db" show --all --stored | "$T" --db "$W/r4.db" put | grep -q 'same as stored'; reg $? "in a test, ? on an error of a type fails the test with the error written out"
+
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)
 rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD

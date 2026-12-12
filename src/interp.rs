@@ -238,10 +238,10 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
                 raw("drop", whole);
             }
         }
-        Ty::Result(t) => match (word(0), &**t) {
+        Ty::Result(t, failed) => match (word(0), &**t) {
             (0, Ty::Unit) => out.push_str("ok()"),
             (0, t) => list(out, "ok(", &mut std::iter::once((word(1), t)), ")")?,
-            _ => list(out, "err(", &mut std::iter::once((word(1), &Ty::Text)), ")")?,
+            _ => list(out, "err(", &mut std::iter::once((word(1), &**failed)), ")")?,
         },
         Ty::Opt(t) => match word(0) {
             0 => list(out, "some(", &mut std::iter::once((word(1), &**t)), ")")?,

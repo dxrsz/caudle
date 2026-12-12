@@ -1106,7 +1106,11 @@ fn map_value(map: Map, n: &str) -> Option<String> {
 
 fn rename_ty(t: &mut Ty, map: Map) {
     match t {
-        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => rename_ty(t, map),
+        Ty::Result(t, e) => {
+            rename_ty(t, map);
+            rename_ty(e, map);
+        }
+        Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => rename_ty(t, map),
         Ty::Var(..) => {}
         Ty::Fn(ps, r) => {
             ps.iter_mut().for_each(|t| rename_ty(t, map));

@@ -460,10 +460,18 @@ fn int_entries[V](m: map[int, V]) -> list[(int, V)] {
 }
 
 // The result's value, or `default` if it is an error.
-fn ok_or[T](r: result[T], default: T) -> T {
+fn ok_or[T, E](r: result[T, E], default: T) -> T {
   match r {
     ok(v) { return v }
     err(_) { return default }
+  }
+}
+
+// The same result with its error changed by `f`: `map_err(load(p), |m| StoreError.Io(m))?`.
+fn map_err[T, E, F](r: result[T, E], f: fn(E) -> F) -> result[T, F] {
+  match r {
+    ok(v) { return ok(v) }
+    err(e) { return err(f(e)) }
   }
 }
 

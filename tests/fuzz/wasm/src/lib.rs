@@ -23,6 +23,7 @@ pub extern "C" fn run() {
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| caudle_app::caudle_host::set_fault(faulted));
     caudle_app::caudle_host::set_print(said);
+    caudle_app::caudle_host::set_scrub(true);
     caudle_app::main();
 }
 

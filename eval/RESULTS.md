@@ -3050,3 +3050,68 @@ function that reads a constant twice, and builds and plays the game's page.
 A note claimed a copy "is not used after" its changes where the last change
 was a call that also gave back a value (`draw(a) == draw(b)`): such a change
 now counts as used.
+
+## A page holds values; the page as a way of running; errors of a type; Rust on the same task
+
+**Held values.** A function built for a page may take and return a struct,
+enum, map or option: Rust holds it as a `caudle_host::Kept` and hands it
+back. When a call's memory is emptied, the runtime names every block a held
+value needs and the rest is freed. The game's page holds its `Game`; the
+70-line codec that turned it into numbers and back is gone. 20,000 frames
+under Node leave memory where it was.
+
+**The page as a sixth way.** `tests/fuzz/parity.py --wasm` builds each random
+program for a page and calls it three times in one instance, with freed
+memory overwritten (the test pages turn that on). With last month's
+constant bug planted again, 8 of 30 programs fail; without the overwriting,
+and with two calls, none did. 300 programs: no difference.
+
+**The tester was weaker than it said.** Its "compiled" and both "half and
+half" ways had been running interpreted: nothing had compiled the
+functions before those runs. It now runs `warm` first and fails a run that
+is not what it claims. So the earlier counts of programs "the same every
+way" compared the interpreter with the built program only. (The suite's own
+programs in `tests/run.sh` were always warmed.)
+
+**What random programs see.** A bug planted in the interpreter's
+subtraction (wrong when the right side is odd and the left over 40) was
+caught by 3 of 60 programs. Printing every function's variables did not
+change that: 3 of 60. The limit was how few values reach each operator.
+Each program now also runs every operator over every pair from twelve
+numbers of all sizes, and the same for floats and texts: 120 of 120 caught
+it. The earlier needle (`a - 1` wrong for `a > 40`) is still missed by 90 of
+90 of the older programs and was not measured again.
+
+**Errors of a type.** `result[T, E]`, where `E` is a struct or enum;
+`result[T]` is still an error text, so nothing written before changes. `?`
+returns only the function's own kind of error and the message says how to
+turn one into another (`map_err`). The runtime is unchanged: an error is one
+counted word either way. Not done: an arm cannot take an error apart in
+place (`err(NotFound(id))`); it is `err(e)` and a `match` inside.
+
+**Rust on the ticketing task** (one run each, same brief, same model, same
+timing wrapper; the Rust side had serde, serde_json and tokio compiled
+beforehand and no HTTP crate, since the machine is offline, so it wrote its
+own HTTP parser where the Caudle side used `std::http`):
+
+| | Caudle (round 43) | Rust (round 44) |
+|---|---|---|
+| Wall time, whole session | about 9 min | 10.5 min |
+| Tool commands | 30 | 17 |
+| Tool time apart from running the server | 5.5 s | 12.6 s |
+| Commands refused or failed | 4 (`put`) | 0 |
+| Lines | 1,358 | 1,929 (about 650 of them tests) |
+| Tests | 18 | 30 |
+| End-to-end checks passing | 70 of 70 | 68 of 68 |
+| Bugs shipped and found later | 1 (`recv_within(c, 0.0)`) | 1 (no answer to `Expect: 100-continue`), plus 2 found by rereading |
+
+No difference in development time shows here. The Rust session compiled
+first time every time; the Caudle session had four refused writes. Seven
+seconds of compiler time is nothing against ten minutes of writing. What
+differs is the size of the program, and part of that is the missing HTTP
+crate. One run of each says little.
+
+Not changed, on purpose: a `mut` parameter still does not take a fresh
+value (the change would be lost, and the message says so); a `|...|` is
+still one expression. `task::spawn` of a function that gives nothing: see
+below.

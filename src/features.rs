@@ -91,7 +91,7 @@ fn class(t: &Ty) -> &'static str {
         Ty::Map(..) => "map",
         Ty::Tuple(_) => "tuple",
         Ty::Opt(_) => "option",
-        Ty::Result(_) => "result",
+        Ty::Result(..) => "result",
         Ty::Fn(..) => "fn",
         Ty::Var(..) => "var",
         Ty::Unit => "unit",

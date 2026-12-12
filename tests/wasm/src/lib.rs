@@ -49,6 +49,7 @@ pub extern "C" fn run() {
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| caudle_app::caudle_host::set_fault(note));
     caudle_app::caudle_host::set_print(note);
+    caudle_app::caudle_host::set_scrub(true);
     note(&format!("{:?}", caudle_app::shout(vec!["pear", "apple", "pear", "fig"])));
     note(&format!("{:?}", caudle_app::checked_ratio(7, 2)));
     note(&format!("{:?}", caudle_app::checked_ratio(7, 0)));

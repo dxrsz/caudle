@@ -42,3 +42,5 @@ jobs:
         run: sh tests/wasm.sh
       - name: The web app
         run: sh tests/web.sh
+      - name: Random programs, every way including a page
+        run: PAGE=1 sh tests/parity.sh 40

@@ -21,7 +21,7 @@ pub enum Ty {
     Big,
     Tuple(Vec<Ty>),
     /// `result[T]`: a T, or an error message.
-    Result(Box<Ty>),
+    Result(Box<Ty>, Box<Ty>),
     /// A value or nothing: `option[T]`.
     Opt(Box<Ty>),
     /// `fn(A, B) -> R`: a function, by name. Its value is the definition's id.
@@ -41,11 +41,19 @@ pub enum Ty {
     Error,
 }
 
+impl Ty {
+    /// `result[t]`: a `t`, or an error that is a text.
+    pub fn res(t: Ty) -> Ty {
+        Ty::Result(Box::new(t), Box::new(Ty::Text))
+    }
+}
+
 /// Whether a type mentions the type parameter of this number.
 pub fn ty_mentions(t: &Ty, i: usize) -> bool {
     match t {
         Ty::Var(_, v) => *v == i,
-        Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => ty_mentions(t, i),
+        Ty::Result(t, e) => ty_mentions(t, i) || ty_mentions(e, i),
+        Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => ty_mentions(t, i),
         Ty::Map(k, v) => ty_mentions(k, i) || ty_mentions(v, i),
         Ty::Tuple(ts) | Ty::Of(_, ts) => ts.iter().any(|t| ty_mentions(t, i)),
         Ty::Fn(ps, r) => ps.iter().any(|t| ty_mentions(t, i)) || ty_mentions(r, i),
@@ -70,7 +78,11 @@ pub fn struct_tparams(fields: &[Param]) -> Vec<String> {
                 }
                 out[*i] = Some(n.clone());
             }
-            Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => walk(t, out),
+            Ty::Result(t, e) => {
+                walk(t, out);
+                walk(e, out);
+            }
+            Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => walk(t, out),
             Ty::Map(k, v) => {
                 walk(k, out);
                 walk(v, out);
@@ -99,8 +111,10 @@ impl std::fmt::Display for Ty {
             Ty::Map(k, v) => write!(f, "map[{k}, {v}]"),
             Ty::Float => write!(f, "float"),
             Ty::Big => write!(f, "big"),
-            Ty::Result(t) if **t == Ty::Unit => write!(f, "result"),
-            Ty::Result(t) => write!(f, "result[{t}]"),
+            Ty::Result(t, e) if **t == Ty::Unit && **e == Ty::Text => write!(f, "result"),
+            Ty::Result(t, e) if **e == Ty::Text => write!(f, "result[{t}]"),
+            Ty::Result(t, e) if **t == Ty::Unit => write!(f, "result[ok, {e}]"),
+            Ty::Result(t, e) => write!(f, "result[{t}, {e}]"),
             Ty::Opt(t) => write!(f, "option[{t}]"),
             Ty::Mut(t) => write!(f, "mut {t}"),
             Ty::Var(n, _) => write!(f, "{n}"),
@@ -1008,9 +1022,16 @@ impl Parser {
                     "big" => Ty::Big,
                     "result" if self.is_sym("[") => {
                         self.p += 1;
-                        let t = self.ty()?;
+                        // (`result[ok, E]`: nothing to give, and an error that is an E.)
+                        let t = if matches!(self.peek(), Tok::Ident(s) if s == "ok") && matches!(self.toks.get(self.p + 1).map(|t| &t.0), Some(Tok::Sym(s)) if *s == ",") {
+                            self.p += 1;
+                            Ty::Unit
+                        } else {
+                            self.ty()?
+                        };
+                        let e = if self.eat(",") { self.ty()? } else { Ty::Text };
                         self.expect("]")?;
-                        Ty::Result(Box::new(t))
+                        Ty::Result(Box::new(t), Box::new(e))
                     }
                     "option" if self.is_sym("[") => {
                         self.p += 1;
@@ -1019,7 +1040,7 @@ impl Parser {
                         Ty::Opt(Box::new(t))
                     }
                     // (Success or an error, with no value.)
-                    "result" => Ty::Result(Box::new(Ty::Unit)),
+                    "result" => Ty::res(Ty::Unit),
                     "bool" => Ty::Bool,
                     "text" => Ty::Text,
                     "list" => {

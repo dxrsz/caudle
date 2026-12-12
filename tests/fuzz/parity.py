@@ -12,8 +12,8 @@ exit code and fault with the same words when it is
   built                         caudle build, then the program
 and leave no block unfreed in any of them. With --wasm (which needs the
 wasm32-unknown-unknown Rust target, a clang that targets wasm32, and node), a
-program without tasks is also built for a page and called twice there: both
-calls must print what the others did. A seed that fails is kept under
+program without tasks is also built for a page and called three times there: every
+call must print what the others did. A seed that fails is kept under
 DIR (default: a fuzz-failures directory beside the working directory's
 temporary files) with the program and what each way printed.
 """
@@ -28,11 +28,11 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 WAYS = [
     ("interp", ["run", "--interp", "--no-warm"]),
-    ("compiled", ["run", "--no-warm"]),
+    ("compiled", ["run", "--no-warm", "--stats"]),
     # (Every other function interpreted, the rest compiled, both ways round:
     # calls cross between the two at every step.)
-    ("mix0", ["run", "--mix", "0"]),
-    ("mix1", ["run", "--mix", "1"]),
+    ("mix0", ["run", "--mix", "0", "--stats"]),
+    ("mix1", ["run", "--mix", "1", "--stats"]),
     ("built", None),
 ]
 
@@ -58,7 +58,7 @@ PAGE_TARGETS = {}
 
 
 def page(caudle, db, work):
-    """Builds `main` for a page and calls it twice under node."""
+    """Builds `main` for a page and calls it three times under node."""
     app = os.path.join(work, "app")
     code, out, err = run([caudle, "--db", db, "build", "--wasm", app, "main"], work)
     if code != 0:
@@ -85,6 +85,10 @@ def one(caudle, seed, wasm=False):
     code, out, err = run([caudle, "--db", db, "put", src], work)
     if code != 0:
         return seed, work, "the program was refused:\n" + (out + err)[-1500:]
+    # (A run uses the compiled functions there are: `warm` makes them.)
+    code, out, err = run([caudle, "--db", db, "warm", "--quiet"], work)
+    if code != 0:
+        return seed, work, "warm failed:\n" + (out + err)[-1500:]
     results = {}
     for name, args in WAYS:
         if args is None:
@@ -98,14 +102,23 @@ def one(caudle, seed, wasm=False):
         with open(os.path.join(work, name + ".txt"), "w") as f:
             f.write(f"exit {got[0]}\n--- out\n{got[1]}--- err\n{got[2]}")
         results[name] = seen(*got)
+        # Each way must be what it says: all compiled, or some of each.
+        stats = [l for l in got[2].splitlines() if l.startswith("[caudle] ")]
+        # (A run that ends in a fault prints no count.)
+        if not stats and got[0] != 0:
+            continue
+        if name == "compiled" and not (stats and " 0 interpreted" in stats[-1]):
+            return seed, work, f"the compiled run interpreted something: {stats[-1:]}"
+        if name.startswith("mix") and not (stats and "[caudle] 0 compiled" not in stats[-1] and " 0 interpreted" not in stats[-1]):
+            return seed, work, f"the {name} run was not a mix: {stats[-1:]}"
     if wasm and not kind:
         got, why = page(caudle, db, work)
         if why:
             return seed, work, why
         with open(os.path.join(work, "page.txt"), "w") as f:
             f.write(f"exit {got[0]}\n--- out\n{got[1]}--- err\n{got[2]}")
-        if "the second call differs" in got[2]:
-            return seed, work, "in a page, the second call differs from the first"
+        if "a later call differs" in got[2]:
+            return seed, work, "in a page, a later call differs from the first"
         results["page"] = seen(*got)
         # (A page frees a call's memory all at once: nothing to count.)
         results["page"]["leaks"] = ["0 never freed"]

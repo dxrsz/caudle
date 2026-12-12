@@ -264,7 +264,7 @@ fn repr(db: &Db, unbox: bool, ty: &Ty) -> Repr {
         return Repr::W;
     }
     match ty {
-        Ty::Result(t) => match flat(db, t) {
+        Ty::Result(t, _) => match flat(db, t) {
             Some((unit, refs)) => Repr::ResEn { unit, refs },
             None => Repr::Res(is_ref(t, &handle(db))),
         },
@@ -520,7 +520,8 @@ fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty, given: Given) -> Opti
         // the last, some twice as large.)
         fn size(t: &Ty) -> usize {
             match t {
-                Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => 1 + size(t),
+                Ty::Result(t, e) => 1 + size(t) + size(e),
+                Ty::List(t) | Ty::Opt(t) | Ty::Mut(t) => 1 + size(t),
                 Ty::Map(k, v) => 1 + size(k) + size(v),
                 Ty::Tuple(ts) | Ty::Of(_, ts) => 1 + ts.iter().map(size).sum::<usize>(),
                 Ty::Fn(ps, r) => 1 + ps.iter().map(size).sum::<usize>() + size(r),
