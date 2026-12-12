@@ -1321,27 +1321,36 @@ want='first|012a 8 89 10|2abc6|4 012a err("cannot truncate the file: No such fil
 [ "$("$T" --db "$W/seek.db" run --interp --no-warm -- "$W/sk" 2>&1 | tr '\n' '|')" = "$want" ] && [ "$("$T" --db "$W/seek.db" run -- "$W/sk" 2>&1 | tr '\n' '|')" = "$want" ]
 reg $? "seek, sync, truncate and flush"
 # Tasks, channels and sockets: a built program, and `caudle run`, which builds one.
+# A program with tasks gives the same output interpreted, compiled a
+# function at a time (its tasks taking turns), and built (on threads).
+ways() {
+  for way in "--interp --no-warm" "--no-warm" "" "--built"; do
+    [ "$(cd "$W" && CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run $way --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat "$1"; echo "0 never freed")" ] || { echo "  (differs with: run $way)"; return 1; }
+  done
+}
 rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_tasks.cdl > /dev/null 2>&1
 "$T" --db "$W/task.db" build -o "$W/taskp" > /dev/null 2>&1
 "$W/taskp" > "$W/task1.out" 2>&1; "$W/taskp" > "$W/task2.out" 2>&1; "$T" --db "$W/task.db" run > "$W/task3.out" 2>&1
-cmp -s "$W/task1.out" tests/io_tasks.out && cmp -s "$W/task2.out" tests/io_tasks.out && cmp -s "$W/task3.out" tests/io_tasks.out
-reg $? "tasks, channels and TCP connections in a built program, and through caudle run"
+"$T" --db "$W/task.db" run --interp --no-warm > "$W/task4.out" 2>&1; "$T" --db "$W/task.db" run --built > "$W/task5.out" 2>&1
+cmp -s "$W/task1.out" tests/io_tasks.out && cmp -s "$W/task2.out" tests/io_tasks.out && cmp -s "$W/task3.out" tests/io_tasks.out && cmp -s "$W/task4.out" tests/io_tasks.out && cmp -s "$W/task5.out" tests/io_tasks.out
+reg $? "tasks, channels and TCP connections: built, run, interpreted, run --built"
 rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_close.cdl > /dev/null 2>&1
-[ "$(CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat tests/io_close.out; echo "0 never freed")" ]
+ways "$PWD/tests/io_close.out"
 reg $? "a connection closed under a waiting read or accept, and used after it, gives errors"
 rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_share.cdl > /dev/null 2>&1
-[ "$(cd "$W" && CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat tests/io_share.out; echo "0 never freed")" ]
+ways "$PWD/tests/io_share.out"
 reg $? "two tasks read one file and one connection; a closed listener ends every accept"
 rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_select.cdl > /dev/null 2>&1
-[ "$(CAUDLE_RC_STATS=1 "$T" --db "$W/task.db" run --limit 60 2>&1 | sed 's/^\[rc\] [0-9]* blocks made, //')" = "$(cat tests/io_select.out; echo "0 never freed")" ]
+ways "$PWD/tests/io_select.out"
 reg $? "chan::select waits on several channels"
 rm -rf "$W/http.db"; "$T" --db "$W/http.db" put tests/http_demo.cdl > /dev/null 2>&1
 "$T" --db "$W/http.db" run --limit 120 2>&1 | cmp -s - tests/http_demo.out
 reg $? "an HTTP server and its clients in one program: routes, large bodies, keep-alive, limits, curl"
-"$T" --db "$W/task.db" run --interp --no-warm 2>&1 | grep -q "tasks run only in a built program"
-reg $? "a task started where there are no threads is a fault that says what to do"
+r4 'fn main() {\n  let c: chan::Chan[int] = chan::new()\n  let d: chan::Chan[int] = chan::new()\n  let t = task::spawn(|| chan::recv(c))\n  print(chan::recv(d))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" run --interp --no-warm --limit 20 2>&1 | grep -q "would wait for ever" && "$T" --db "$W/r4.db" run --limit 20 2>&1 | grep -q "would wait for ever"
+reg $? "tasks that all wait for each other, where they take turns: a fault, not a hang"
 r4 'fn main() {\n  let c: chan::Chan[text] = chan::new()\n  chan::send(c, "a")\n  chan::send(c, "b")\n  chan::close(c)\n  print(chan::recv(c), chan::drain(c), chan::recv(c), chan::send(c, "x"))\n  let d: chan::Chan[int] = chan::new()\n  print(chan::recv_within(d, 0.0))\n  print(chan::recv(d))\n}\n' > /dev/null
-[ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' '|')" = 'some("a") ["b"] none false|none|fault: chan::recv would wait for ever: the channel is empty and nothing else is running to send on it (tasks run only in a built program)|' ]
+[ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1 | grep -v '^  at ' | tr '\n' '|')" = 'some("a") ["b"] none false|none|fault: chan::recv would wait for ever: the channel is empty and nothing else is running to send on it|' ]
 reg $? "channels without tasks: a queue, and a fault where a wait could never end"
 r4 'const k: int = 5\nfn main() {\n  print(k)\n}\n' > /dev/null
 cp "$W/r4.db/index" "$W/index.was"; rm "$W/r4.db/index"; "$T" --db "$W/r4.db" ls > /dev/null; cmp -s "$W/index.was" "$W/r4.db/index"
@@ -1375,11 +1384,13 @@ r4 'const primes: list[int] = [2, 3, 5, 7, 11, 13]\nfn nth(i: int) -> int {\n  r
 "$T" --db "$W/r4.db" warm 2>&1 | grep -q "compiled [0-9]* function" && [ "$("$T" --db "$W/r4.db" run 2>&1)" = '[7, 7] ok(proc::Output { code: 124, out: "", err: "" }) {"a":null}' ]
 reg $? "warm compiles a function that reads a constant list; run_within; a dropped result; json::object"
 r4 'fn main() {\n  let t = task::spawn(|| 41 + 1)\n  print(task::join(t))\n}\n' > /dev/null
-"$T" --db "$W/r4.db" run > /dev/null 2>&1; cp "$W/r4.db/cache/task-prog.key" "$W/key.was"; touch -t 200001010000 "$W/r4.db/cache/task-prog"
-[ "$("$T" --db "$W/r4.db" run 2>&1)" = 42 ] && [ "$(find "$W/r4.db/cache/task-prog" -newer "$W/key.was" | wc -l)" -eq 0 ]
-reg $? "caudle run does not build a task program again when nothing changed"
+[ "$("$T" --db "$W/r4.db" run 2>&1)" = 42 ] && [ ! -e "$W/r4.db/cache/task-prog" ]
+reg $? "caudle run runs a task program without building it"
+"$T" --db "$W/r4.db" run --built > /dev/null 2>&1; cp "$W/r4.db/cache/task-prog.key" "$W/key.was"; touch -t 200001010000 "$W/r4.db/cache/task-prog"
+[ "$("$T" --db "$W/r4.db" run --built 2>&1)" = 42 ] && [ "$(find "$W/r4.db/cache/task-prog" -newer "$W/key.was" | wc -l)" -eq 0 ]
+reg $? "caudle run --built does not build a task program again when nothing changed"
 r4 'fn main() {\n  let t = task::spawn(|| 41 + 2)\n  print(task::join(t))\n}\n' > /dev/null
-[ "$("$T" --db "$W/r4.db" run 2>&1)" = 43 ]
+[ "$("$T" --db "$W/r4.db" run --built 2>&1)" = 43 ] && [ "$("$T" --db "$W/r4.db" run 2>&1)" = 43 ]
 reg $? "and builds it again when something did"
 r4 'fn f(r: result) -> int {\n  match r {\n    ok(x) { return 1 }\n    err(e) { return len(e) }\n  }\n}\n' 2>&1 | grep -q "the arm names nothing: .ok { ... }."
 reg $? "an arm that names what a plain result does not hold is told how to write it"

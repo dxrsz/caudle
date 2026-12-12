@@ -318,6 +318,190 @@ TR_OWN _Thread_local tr_thread *tr_me;
 #else
 #define TR_T (&tr_main_thread)
 #endif
+/* ---- tasks by turns ----
+ *
+ * Where a program is not built whole (interpreted, or compiled a function
+ * at a time), nothing is ready for two threads at once: not the
+ * interpreter, not the counts on blocks. Tasks there are still threads,
+ * each with its own stack, but one runs at a time: it gives its turn up
+ * only where it would wait (for a channel, a task, a connection, the
+ * clock). The same program gives the same results as built, except where
+ * they depend on which task gets somewhere first. */
+#if !defined(TR_THREADS) && !defined(__wasm__)
+#define TR_TURNS
+#include <pthread.h>
+#include <errno.h>
+#include <time.h>
+/* The host (an interpreter) keeps what it knows of the running function
+ * here while another task has the turn: what 0 saves, 1 puts back, 2
+ * starts a thread whose stack ends at `floor`. */
+API void (*tr_turn_host)(int64_t what, int64_t *buf, int64_t floor);
+typedef struct {
+  tr_ctx **ctxs;
+  size_t nctxs;
+  tr_saved *ctx_stack;
+  size_t nsaved, cap_saved;
+  int64_t map_last;
+  int in_task;
+  struct tr_job *job;
+  int64_t at;
+  uint64_t stuck_at; /* the news it was last counted as waiting for */
+  int64_t host[16];
+} tr_turn;
+static pthread_mutex_t tr_turn_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t tr_turn_free = PTHREAD_COND_INITIALIZER;  /* the turn was given up */
+static pthread_cond_t tr_turn_taken = PTHREAD_COND_INITIALIZER; /* someone took it */
+static pthread_cond_t tr_turn_news = PTHREAD_COND_INITIALIZER;  /* something was sent, closed or ended */
+static int tr_turns_on;         /* a task was started */
+static int tr_turn_held;        /* a thread is running */
+static int tr_turn_threads = 1; /* threads there are, the first included */
+static int tr_turn_stuck;       /* of them, waiting with no limit for news */
+static int tr_turn_wanting;     /* waiting for the turn */
+static uint64_t tr_turn_no;
+static uint64_t tr_turn_news_no = 1;
+static tr_turn tr_turn_first;
+static _Thread_local tr_turn *tr_turn_me;
+
+/* Gives the turn up (the lock is held). */
+static void tr_turn_put(void) {
+  tr_turn *t = tr_turn_me;
+  t->ctxs = tr_main_thread.ctxs;
+  t->nctxs = tr_main_thread.nctxs;
+  t->ctx_stack = tr_main_thread.ctx_stack;
+  t->nsaved = tr_main_thread.nsaved;
+  t->cap_saved = tr_main_thread.cap_saved;
+  t->map_last = tr_main_thread.map_last;
+  t->in_task = tr_main_thread.in_task;
+  t->job = tr_main_thread.job;
+#if !defined(TR_STATIC) || defined(TR_PROFILE)
+  t->at = tr_at;
+#endif
+  if (tr_turn_host) tr_turn_host(0, t->host, 0);
+  tr_turn_held = 0;
+  pthread_cond_signal(&tr_turn_free);
+}
+
+/* Takes the turn when it is free (the lock is held). */
+static void tr_turn_get(void) {
+  tr_turn *t = tr_turn_me;
+  tr_turn_wanting++;
+  while (tr_turn_held) pthread_cond_wait(&tr_turn_free, &tr_turn_lock);
+  tr_turn_wanting--;
+  tr_turn_held = 1;
+  tr_turn_no++;
+  pthread_cond_broadcast(&tr_turn_taken);
+  tr_main_thread.ctxs = t->ctxs;
+  tr_main_thread.nctxs = t->nctxs;
+  tr_main_thread.ctx_stack = t->ctx_stack;
+  tr_main_thread.nsaved = t->nsaved;
+  tr_main_thread.cap_saved = t->cap_saved;
+  tr_main_thread.map_last = t->map_last;
+  tr_main_thread.in_task = t->in_task;
+  tr_main_thread.job = t->job;
+#if !defined(TR_STATIC) || defined(TR_PROFILE)
+  tr_at = t->at;
+#endif
+  if (tr_turn_host) tr_turn_host(1, t->host, 0);
+}
+
+/* Around a call into the system that may wait: others run meanwhile. */
+static void tr_away(void) {
+  if (!tr_turns_on) return;
+  fflush(stdout);
+  pthread_mutex_lock(&tr_turn_lock);
+  tr_turn_put();
+  pthread_mutex_unlock(&tr_turn_lock);
+}
+static void tr_back(void) {
+  if (!tr_turns_on) return;
+  pthread_mutex_lock(&tr_turn_lock);
+  tr_turn_get();
+  pthread_mutex_unlock(&tr_turn_lock);
+}
+
+/* Something others may be waiting for has happened (the lock is held):
+ * every one waiting looks again, so none counts as stuck until it has. */
+static void tr_turn_told(void) {
+  tr_turn_news_no++;
+  tr_turn_stuck = 0;
+  pthread_cond_broadcast(&tr_turn_news);
+}
+static void tr_turn_tell(void) {
+  if (!tr_turns_on) return;
+  pthread_mutex_lock(&tr_turn_lock);
+  tr_turn_told();
+  pthread_mutex_unlock(&tr_turn_lock);
+}
+
+/* Lets the others that are ready run first. */
+static void tr_turn_yield(void) {
+  if (!tr_turns_on) return;
+  pthread_mutex_lock(&tr_turn_lock);
+  if (tr_turn_wanting) {
+    uint64_t was = tr_turn_no;
+    tr_turn_put();
+    while (tr_turn_no == was) pthread_cond_wait(&tr_turn_taken, &tr_turn_lock);
+    tr_turn_get();
+  }
+  pthread_mutex_unlock(&tr_turn_lock);
+}
+
+/* When `secs` from now is, for tr_turn_wait. */
+static struct timespec tr_turn_until(double secs) {
+  struct timespec until;
+  clock_gettime(CLOCK_REALTIME, &until);
+  if (!(secs > 0)) secs = 0;
+  if (secs > 1e9) secs = 1e9;
+  until.tv_sec += (time_t)secs;
+  until.tv_nsec += (long)((secs - (double)(time_t)secs) * 1e9);
+  if (until.tv_nsec >= 1000000000L) {
+    until.tv_sec++;
+    until.tv_nsec -= 1000000000L;
+  }
+  return until;
+}
+
+/* Waits for news, until a time if one is given: false once it has passed.
+ * (The caller looks again at what it was waiting for.) Where every thread
+ * waits with no limit, none can ever be told anything: a fault, `never`. */
+static int tr_turn_wait(const struct timespec *until, const char *never) {
+  if (!tr_turns_on) {
+    if (!until) tr_die(never);
+    /* (Nothing else runs, so nothing can come: the time is waited out.) */
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    double left = (double)(until->tv_sec - now.tv_sec) + (double)(until->tv_nsec - now.tv_nsec) / 1e9;
+    if (left > 0) {
+      fflush(stdout);
+      struct timespec ts = { (time_t)left, (long)((left - (double)(time_t)left) * 1e9) };
+      while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+    }
+    return 0;
+  }
+  fflush(stdout);
+  pthread_mutex_lock(&tr_turn_lock);
+  if (!until && tr_turn_me->stuck_at != tr_turn_news_no) {
+    tr_turn_me->stuck_at = tr_turn_news_no;
+    tr_turn_stuck++;
+  }
+  if (!until && tr_turn_stuck == tr_turn_threads) {
+    pthread_mutex_unlock(&tr_turn_lock);
+    tr_die(never);
+  }
+  tr_turn_put();
+  int in_time = 1;
+  if (until) in_time = pthread_cond_timedwait(&tr_turn_news, &tr_turn_lock, until) == 0;
+  else pthread_cond_wait(&tr_turn_news, &tr_turn_lock);
+  tr_turn_get();
+  pthread_mutex_unlock(&tr_turn_lock);
+  return in_time;
+}
+#else
+#define tr_away() ((void)0)
+#define tr_back() ((void)0)
+#define tr_turn_tell() ((void)0)
+#define tr_turn_yield() ((void)0)
+#endif
 #define tr_made (TR_T->made)
 #define tr_freed (TR_T->freed)
 #define tr_forevers (TR_T->forevers)
@@ -4481,12 +4665,24 @@ typedef struct {
    * that one task may close what another is reading. */
   uint32_t gen;
   int users, open;
-#ifdef TR_THREADS
   /* Held by the one call that is reading: what was read ahead is the
    * handle's, and two tasks may read one file or connection. */
+#ifdef TR_THREADS
   pthread_mutex_t reading;
+#else
+  int reading;
 #endif
 } tr_handle;
+#if defined(TR_THREADS)
+#define TR_READING(h) pthread_mutex_lock(&(h)->reading)
+#define TR_READ(h) pthread_mutex_unlock(&(h)->reading)
+#elif defined(TR_TURNS)
+#define TR_READING(h) do { while ((h)->reading) tr_turn_wait(0, "two tasks read one file or connection, and the one reading it will never finish"); (h)->reading = 1; } while (0)
+#define TR_READ(h) do { (h)->reading = 0; tr_turn_tell(); } while (0)
+#else
+#define TR_READING(h) ((void)0)
+#define TR_READ(h) ((void)0)
+#endif
 /* (A table that never moves, so that finding a handle takes no lock:
  * a line read by one task does not wait for a line read by another.) */
 #define TR_MAX_HANDLES 65536
@@ -4646,7 +4842,11 @@ static ssize_t tr_handle_fill(tr_handle *h) {
   if (h->at == h->len) h->at = h->len = 0;
   if (h->len == TR_HBUF) return 0;
   ssize_t got;
+  tr_away();
   do got = read(h->fd, h->buf + h->len, TR_HBUF - h->len); while (got < 0 && errno == EINTR);
+  int read_code = errno;
+  tr_back();
+  errno = read_code;
   if (got > 0) h->len += (size_t)got;
   return got;
 }
@@ -4660,9 +4860,9 @@ static int64_t tr_h_read_on(tr_handle *h, int64_t n);
 API int64_t tr_h_read(int64_t hn, int64_t n) {
   tr_handle *h = tr_handle_use(hn);
   if (!h) return tr_io_err("read: the file or connection is closed", 0);
-  TR_LOCK(&h->reading);
+  TR_READING(h);
   int64_t r = tr_h_read_on(h, n);
-  TR_UNLOCK(&h->reading);
+  TR_READ(h);
   tr_handle_done(h);
   return r;
 }
@@ -4683,9 +4883,9 @@ static int64_t tr_h_read_line_on(tr_handle *h);
 API int64_t tr_h_read_line(int64_t hn) {
   tr_handle *h = tr_handle_use(hn);
   if (!h) return tr_io_err("read_line: the file or connection is closed", 0);
-  TR_LOCK(&h->reading);
+  TR_READING(h);
   int64_t r = tr_h_read_line_on(h);
-  TR_UNLOCK(&h->reading);
+  TR_READ(h);
   tr_handle_done(h);
   return r;
 }
@@ -4734,7 +4934,11 @@ static int64_t tr_h_write_on(tr_handle *h, int64_t tw) {
   tr_text *t = (tr_text *)tw;
   size_t done = 0;
   while (done < (size_t)t->len) {
+    tr_away();
     ssize_t n = write(h->fd, t->d + done, (size_t)t->len - done);
+    int write_code = errno;
+    tr_back();
+    errno = write_code;
     if (n < 0 && errno == EINTR) continue;
     if (n < 0) return tr_io_err(errno == EPIPE ? "the other end has closed" : errno == EAGAIN ? "timed out" : "cannot write", errno == EPIPE || errno == EAGAIN ? 0 : errno);
     done += (size_t)n;
@@ -4761,9 +4965,9 @@ static int64_t tr_h_seek_on(tr_handle *h, int64_t pos);
 API int64_t tr_h_seek(int64_t hn, int64_t pos) {
   tr_handle *h = tr_handle_use(hn);
   if (!h) return tr_io_err("seek: the file or connection is closed", 0);
-  TR_LOCK(&h->reading);
+  TR_READING(h);
   int64_t r = tr_h_seek_on(h, pos);
-  TR_UNLOCK(&h->reading);
+  TR_READ(h);
   tr_handle_done(h);
   return r;
 }
@@ -4787,7 +4991,10 @@ static int64_t tr_h_sync_on(tr_handle *h) {
 #ifdef F_FULLFSYNC
   if (fcntl(h->fd, F_FULLFSYNC) == 0) return tr_ok(1, 0);
 #endif
-  return fsync(h->fd) == 0 ? tr_ok(1, 0) : tr_io_err("cannot sync", errno);
+  tr_away();
+  int synced = fsync(h->fd), sync_code = errno;
+  tr_back();
+  return synced == 0 ? tr_ok(1, 0) : tr_io_err("cannot sync", sync_code);
 }
 
 API int64_t tr_truncate_file(int64_t pw, int64_t n) {
@@ -4860,7 +5067,11 @@ static int64_t tr_tcp_open(int64_t hostw, int64_t port, int listening) {
       if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 128) == 0) break;
     } else {
       int c;
+      tr_away();
       do c = connect(fd, a->ai_addr, a->ai_addrlen); while (c != 0 && errno == EINTR);
+      int connect_code = errno;
+      tr_back();
+      errno = connect_code;
       if (c == 0) {
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         break;
@@ -4899,7 +5110,9 @@ static int64_t tr_tcp_accept_on(tr_handle *h) {
 again:
   for (;;) {
     struct pollfd p = { h->fd, POLLIN, 0 };
+    tr_away();
     int ready = poll(&p, 1, 100);
+    tr_back();
     if (!__atomic_load_n(&h->open, __ATOMIC_ACQUIRE)) return tr_io_err("accept: the listener is closed", 0);
     if (ready != 0) break;
   }
@@ -4971,7 +5184,9 @@ API int64_t tr_sleep(int64_t sw) {
   struct timespec ts;
   ts.tv_sec = (time_t)secs;
   ts.tv_nsec = (long)((secs - (double)ts.tv_sec) * 1e9);
+  tr_away();
   while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+  tr_back();
   return 0;
 }
 
@@ -5081,7 +5296,11 @@ static int64_t tr_run_proc(int64_t argsw, int64_t inputw, double within) {
       double left = until - tr_mono();
       wait_ms = left <= 0 ? 0 : left > 2e6 ? 2000000000 : (int)(left * 1000) + 1;
     }
+    tr_away();
     int ready = poll(p, (nfds_t)n, wait_ms);
+    int poll_code = errno;
+    tr_back();
+    errno = poll_code;
     if (ready < 0) {
       if (errno == EINTR) continue;
       break;
@@ -5122,7 +5341,9 @@ static int64_t tr_run_proc(int64_t argsw, int64_t inputw, double within) {
     if (fds[i] >= 0) close(fds[i]);
   if (inw >= 0) close(inw);
   int status = 0;
+  tr_away();
   while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  tr_back();
   char num[24];
   /* (Ended by a signal: 128 and its number, as a shell says it.) */
   int n = snprintf(num, sizeof num, "%d", late ? 124 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
@@ -5262,6 +5483,8 @@ API int64_t tr_chan_wait_any(int64_t idsw, int64_t secsw) {
     }
   }
   __atomic_add_fetch(&tr_any_waiting, 1, __ATOMIC_ACQ_REL);
+#elif defined(TR_TURNS)
+  struct timespec until = tr_turn_until(secs);
 #endif
   int64_t found = -1;
   for (;;) {
@@ -5297,8 +5520,10 @@ API int64_t tr_chan_wait_any(int64_t idsw, int64_t secsw) {
     }
     pthread_mutex_unlock(&tr_any_lock);
     if (late) break;
+#elif defined(TR_TURNS)
+    if (!tr_turn_wait(secs >= 0 ? &until : 0, "chan::select would wait for ever: the channels are empty and nothing else is running to send on them")) break;
 #else
-    if (secs < 0) tr_die("chan::select would wait for ever: the channels are empty and nothing else is running to send on them (tasks run only in a built program)");
+    if (secs < 0) tr_die("chan::select would wait for ever: the channels are empty and nothing else is running to send on them (there are no tasks here)");
     break;
 #endif
   }
@@ -5326,8 +5551,10 @@ API int64_t tr_chan_send(int64_t id, int64_t items) {
     pthread_cond_wait(&c->room, &c->lock);
     c->senders--;
   }
+#elif defined(TR_TURNS)
+  while (c->bound && c->len >= c->bound && !c->closed) tr_turn_wait(0, "chan::send would wait for ever: the channel is full and nothing else is running to take from it");
 #else
-  if (c->bound && c->len >= c->bound && !c->closed) tr_die("chan::send would wait for ever: the channel is full and nothing else is running to take from it (tasks run only in a built program)");
+  if (c->bound && c->len >= c->bound && !c->closed) tr_die("chan::send would wait for ever: the channel is full and nothing else is running to take from it (there are no tasks here)");
 #endif
   int sent = !c->closed;
   if (sent) {
@@ -5348,6 +5575,8 @@ API int64_t tr_chan_send(int64_t id, int64_t items) {
   if (c->takers) pthread_cond_signal(&c->arrived);
   pthread_mutex_unlock(&c->lock);
   tr_any_wake();
+#else
+  tr_turn_tell();
 #endif
   return sent;
 }
@@ -5388,8 +5617,14 @@ API int64_t tr_chan_recv(int64_t id, int64_t secsw, int64_t none) {
     pthread_mutex_unlock(&c->lock);
     tr_die("chan::recv would wait for ever: the channel is empty and no task was ever started to send on it");
   }
+#elif defined(TR_TURNS)
+  if (!c->len && !c->closed) {
+    struct timespec until = tr_turn_until(secs);
+    while (!c->len && !c->closed)
+      if (!tr_turn_wait(secs >= 0 ? &until : 0, "chan::recv would wait for ever: the channel is empty and nothing else is running to send on it")) break;
+  }
 #else
-  if (!c->len && !c->closed && secs < 0) tr_die("chan::recv would wait for ever: the channel is empty and nothing else is running to send on it (tasks run only in a built program)");
+  if (!c->len && !c->closed && secs < 0) tr_die("chan::recv would wait for ever: the channel is empty and nothing else is running to send on it (there are no tasks here)");
 #endif
   int64_t got = 0;
   if (c->len) {
@@ -5400,6 +5635,10 @@ API int64_t tr_chan_recv(int64_t id, int64_t secsw, int64_t none) {
 #ifdef TR_THREADS
   if (c->senders) pthread_cond_signal(&c->room);
   pthread_mutex_unlock(&c->lock);
+#else
+  if (got && c->bound) tr_turn_tell();
+  /* (One that only looks, in a loop, lets the others run.) */
+  if (!got && secs >= 0) tr_turn_yield();
 #endif
   return got ? got : tr_retain(none);
 }
@@ -5416,6 +5655,7 @@ API int64_t tr_chan_close(int64_t id) {
   tr_any_wake();
 #else
   c->closed = 1;
+  tr_turn_tell();
 #endif
   return 0;
 }
@@ -5442,6 +5682,7 @@ API int64_t tr_chan_len(int64_t id) {
   pthread_mutex_unlock(&c->lock);
   return n;
 #else
+  if (!c->len) tr_turn_yield();
   return (int64_t)c->len;
 #endif
 }
@@ -5508,6 +5749,60 @@ static void *tr_task_run(void *arg) {
 }
 #endif
 
+#ifdef TR_TURNS
+/* A task where threads take turns (see "tasks by turns"). */
+#define TR_TURN_STACK ((size_t)256 << 20)
+typedef struct {
+  int64_t fn, result;
+  struct { int64_t id, v, ref; } *ctx;
+  size_t nctx;
+  int done, kept;
+  tr_turn turn;
+} tr_ttask;
+static tr_ttask **tr_ttasks;
+static size_t tr_nttasks, tr_cap_ttasks;
+
+static void *tr_ttask_run(void *arg) {
+  tr_ttask *t = arg;
+  tr_turn_me = &t->turn;
+  stack_t ss;
+  ss.ss_sp = malloc(1 << 16);
+  ss.ss_size = 1 << 16;
+  ss.ss_flags = 0;
+  if (ss.ss_sp) sigaltstack(&ss, 0);
+  /* (Interpreted calls stop 8 MB short of the end of this stack.) */
+  char here;
+  if (tr_turn_host) tr_turn_host(2, t->turn.host, (int64_t)(intptr_t)&here - (int64_t)(TR_TURN_STACK - ((size_t)8 << 20)));
+  pthread_mutex_lock(&tr_turn_lock);
+  tr_turn_get();
+  pthread_mutex_unlock(&tr_turn_lock);
+  for (size_t i = 0; i < t->nctx; i++) {
+    tr_ctx_push(t->ctx[i].id, t->ctx[i].v, t->ctx[i].ref);
+    tr_ctxs[t->ctx[i].id]->frozen = 1;
+  }
+  int64_t result = tr_apply0(t->fn);
+  for (size_t i = 0; i < t->nctx; i++) tr_ctx_pop();
+  tr_drop(t->fn);
+  if (!t->kept) tr_drop(result);
+  for (size_t i = 0; i < tr_main_thread.nctxs; i++) free(tr_main_thread.ctxs[i]);
+  free(tr_main_thread.ctxs);
+  free(tr_main_thread.ctx_stack);
+  free(t->ctx);
+  fflush(stdout);
+  pthread_mutex_lock(&tr_turn_lock);
+  t->result = result;
+  t->done = 1;
+  int kept = t->kept;
+  tr_turn_threads--;
+  tr_turn_held = 0;
+  pthread_cond_signal(&tr_turn_free);
+  tr_turn_told();
+  pthread_mutex_unlock(&tr_turn_lock);
+  if (!kept) free(t);
+  return 0;
+}
+#endif
+
 /* Starts `fn` on a thread of its own. `keep` says its result will be asked
  * for with task_join; otherwise it must give an empty list. */
 API int64_t tr_task_spawn(int64_t fn, int64_t keep) {
@@ -5564,10 +5859,53 @@ API int64_t tr_task_spawn(int64_t fn, int64_t keep) {
   pthread_attr_destroy(&at);
   if (r != 0) tr_die("could not start a task: the system would not give it a thread");
   return id;
+#elif defined(TR_TURNS)
+  tr_ttask *t = calloc(1, sizeof *t);
+  if (!t) tr_die("out of memory");
+  t->fn = tr_retain(fn);
+  t->kept = keep != 0;
+  /* It sees the contexts as they are now. */
+  t->ctx = malloc((tr_nctxs + 1) * sizeof *t->ctx);
+  if (!t->ctx) tr_die("out of memory");
+  for (size_t i = 0; i < tr_nctxs; i++)
+    if (tr_ctxs[i] && tr_ctxs[i]->set) {
+      if (tr_ctxs[i]->ref) tr_retain(tr_ctxs[i]->v);
+      t->ctx[t->nctx].id = (int64_t)i;
+      t->ctx[t->nctx].v = tr_ctxs[i]->v;
+      t->ctx[t->nctx++].ref = tr_ctxs[i]->ref;
+    }
+  pthread_mutex_lock(&tr_turn_lock);
+  if (!tr_turns_on) {
+    tr_turn_me = &tr_turn_first;
+    tr_turn_held = 1;
+    tr_turns_on = 1;
+  }
+  tr_turn_threads++;
+  int64_t id = 0;
+  if (t->kept) {
+    if (tr_nttasks == tr_cap_ttasks) {
+      tr_cap_ttasks = tr_cap_ttasks ? tr_cap_ttasks * 2 : 16;
+      tr_ttasks = realloc(tr_ttasks, tr_cap_ttasks * sizeof *tr_ttasks);
+      if (!tr_ttasks) tr_die("out of memory");
+    }
+    tr_ttasks[tr_nttasks++] = t;
+    id = (int64_t)tr_nttasks;
+  }
+  pthread_mutex_unlock(&tr_turn_lock);
+  fflush(stdout);
+  pthread_attr_t at;
+  pthread_attr_init(&at);
+  pthread_attr_setstacksize(&at, TR_TURN_STACK);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  pthread_t th;
+  int r = pthread_create(&th, &at, tr_ttask_run, t);
+  pthread_attr_destroy(&at);
+  if (r != 0) tr_die("could not start a task: the system would not give it a thread");
+  return id;
 #else
   (void)fn;
   (void)keep;
-  tr_die("tasks run only in a built program: `caudle build -o FILE`, then run FILE (`caudle run` does this itself when `main` can reach `task::spawn`; a test cannot start tasks)");
+  tr_die("there are no tasks in a browser: this program needs `caudle run` or `caudle build`");
   return 0;
 #endif
 }
@@ -5588,9 +5926,18 @@ API int64_t tr_task_join(int64_t id, int64_t none) {
   int64_t result = t->result;
   free(t);
   return result;
+#elif defined(TR_TURNS)
+  tr_ttask *t = id >= 1 && (size_t)id <= tr_nttasks ? tr_ttasks[id - 1] : 0;
+  if (!t) tr_die("task::join: not a task, or one already joined");
+  /* (The table may move while this waits; the task does not.) */
+  tr_ttasks[id - 1] = 0;
+  while (!t->done) tr_turn_wait(0, "task::join would wait for ever: the task is waiting for something nothing else will do");
+  int64_t result = t->result;
+  free(t);
+  return result;
 #else
   (void)id;
-  tr_die("task::join: there are no tasks outside a built program");
+  tr_die("task::join: there are no tasks in a browser");
   return 0;
 #endif
 }
@@ -5603,6 +5950,11 @@ API int64_t tr_task_done(int64_t id) {
   int done = !t || t->done;
   pthread_mutex_unlock(&tr_task_lock);
   return done;
+#elif defined(TR_TURNS)
+  tr_ttask *t = id >= 1 && (size_t)id <= tr_nttasks ? tr_ttasks[id - 1] : 0;
+  /* (One that only looks, in a loop, lets the task run.) */
+  if (t && !t->done) tr_turn_yield();
+  return !t || t->done;
 #else
   (void)id;
   return 1;

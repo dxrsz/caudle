@@ -89,7 +89,7 @@ pub struct Machine<'a> {
     /// The lowest address the stack may reach before a call is refused with a
     /// fault, or 0 for no check. Without it, recursion that is too deep ends
     /// the process with no explanation.
-    pub stack_floor: usize,
+    pub stack_floor: std::cell::Cell<usize>,
     /// How many interpreted calls may be in progress at once, or 0 for no
     /// limit. A browser's own stack is small and cannot be measured from
     /// inside, so there the limit is a count.
@@ -396,7 +396,7 @@ impl<'a> Machine<'a> {
             return unsafe { call_ptr(native, args) };
         }
         let here = 0u8;
-        if (&here as *const u8 as usize) < self.stack_floor {
+        if (&here as *const u8 as usize) < self.stack_floor.get() {
             let msg = "recursion is too deep: the stack is full";
             let text = self.rt(RT_TEXT_NEW, &[msg.as_ptr() as i64, msg.len() as i64]);
             self.rt(self.fault, &[text]);
@@ -1672,4 +1672,41 @@ fn both_sides(left: &str, right: &str) -> String {
         msg.push_str(&format!("\n  (they first differ at character {})", apart + 1));
     }
     msg
+}
+
+/// Tasks take turns (see the runtime): what the machine knows of the
+/// function it is in is the running task's, so it is kept aside while
+/// another has the turn. `what`: 0 keeps it, 1 puts it back, 2 is a task's
+/// first turn, on a stack that ends at `floor`.
+pub unsafe extern "C" fn turn_host(what: i64, buf: *mut i64, floor: i64) {
+    let m = &*MACHINE;
+    let buf = std::slice::from_raw_parts_mut(buf, 16);
+    match what {
+        0 => {
+            buf[0] = m.cur.get() as i64;
+            buf[1] = m.frame.get() as i64;
+            buf[2] = m.cur_id.get() as i64;
+            buf[3] = m.cur_tag.get();
+            buf[4] = m.depth.get() as i64;
+            buf[5] = m.bail.get() as i64;
+            buf[6] = m.bail_value.get();
+            buf[7] = m.bail_jump.get() as i64;
+            buf[8] = m.stack_floor.get() as i64;
+        }
+        1 => {
+            m.cur.set(buf[0] as u32);
+            m.frame.set(buf[1] as *const i64);
+            m.cur_id.set(buf[2] as usize);
+            m.cur_tag.set(buf[3]);
+            m.depth.set(buf[4] as usize);
+            m.bail.set(buf[5] != 0);
+            m.bail_value.set(buf[6]);
+            m.bail_jump.set(buf[7] as u8);
+            m.stack_floor.set(buf[8] as usize);
+        }
+        _ => {
+            buf.fill(0);
+            buf[8] = floor;
+        }
+    }
 }

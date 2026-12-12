@@ -62,7 +62,7 @@ read
   reindex             rebuild the index from defs/ (after changing defs/ with git)
 
 run
-  run [--interp] [--no-warm] [--stats] [--lines] [--limit SECONDS]
+  run [--interp] [--built] [--no-warm] [--stats] [--lines] [--limit SECONDS]
                       run `main`: compiled code where it is current, the
                       interpreter for anything edited since; then compile the
                       rest in the background (unless --no-warm).
@@ -396,11 +396,12 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let stack_floor = if cfg!(target_os = "macos") { (&marker as *const u8 as usize).saturating_sub(480 << 20) } else { 0 };
     let fault = check::rt_id("fault");
     let machine =
-        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, retain: check::rt_id("retain"), handles: handles(db), shapes: interp::shapes(db), muts: mut_params(db), cur: Default::default(), frame: std::cell::Cell::new(std::ptr::null()), slot_refs: Default::default(), fn_values: Default::default(), cur_id: Default::default(), cur_tag: Default::default(), lifted: Default::default(), closure: check::rt_id("closure"), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0), bail: std::cell::Cell::new(false), tables: Default::default(), early: Default::default(), bail_value: std::cell::Cell::new(0), bail_jump: std::cell::Cell::new(0) };
+        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, retain: check::rt_id("retain"), handles: handles(db), shapes: interp::shapes(db), muts: mut_params(db), cur: Default::default(), frame: std::cell::Cell::new(std::ptr::null()), slot_refs: Default::default(), fn_values: Default::default(), cur_id: Default::default(), cur_tag: Default::default(), lifted: Default::default(), closure: check::rt_id("closure"), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor: std::cell::Cell::new(stack_floor), max_depth: 0, depth: std::cell::Cell::new(0), bail: std::cell::Cell::new(false), tables: Default::default(), early: Default::default(), bail_value: std::cell::Cell::new(0), bail_jump: std::cell::Cell::new(0) };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
         *(native::sym(rt_lib, "tr_where")? as *mut usize) = where_hook as *const () as usize;
+        *(native::sym(rt_lib, "tr_turn_host")? as *mut usize) = interp::turn_host as *const () as usize;
         PLACE = &place;
         interp::MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
     }
@@ -524,7 +525,7 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
         slot_refs: Default::default(), fn_values: Default::default(), cur_id: Default::default(), cur_tag: Default::default(), lifted: Default::default(), closure: check::rt_id("closure"),
         ctx: check::rt_id("ctx_push"),
         literal: |_| {},
-        stack_floor,
+        stack_floor: std::cell::Cell::new(stack_floor),
         max_depth: 0,
         depth: std::cell::Cell::new(0),
         bail: std::cell::Cell::new(false),
@@ -540,6 +541,7 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
         *(native::sym(rt_lib, "tr_where")? as *mut usize) = where_hook as *const () as usize;
+        *(native::sym(rt_lib, "tr_turn_host")? as *mut usize) = interp::turn_host as *const () as usize;
         PLACE = &place;
         interp::MACHINE = std::mem::transmute::<*const interp::Machine<'_>, *const interp::Machine<'static>>(&machine);
         for t in which {
@@ -1469,8 +1471,8 @@ fn real_main() -> R<()> {
     if cmd == "run" {
         let flags: Vec<&String> = rest.iter().take_while(|a| *a != "--").collect();
         let after_limit = |i: usize| i > 0 && flags[i - 1] == "--limit" && flags[i].parse::<u32>().is_ok_and(|n| n > 0);
-        if let Some((_, bad)) = flags.iter().enumerate().find(|(i, a)| !["--interp", "--no-warm", "--stats", "--lines", "--mix", "--limit", "0", "1"].contains(&a.as_str()) && !after_limit(*i)) {
-            return Err(format!("`run` does not take `{bad}`; it takes --interp, --no-warm, --stats, --lines, --limit SECONDS and --mix 0|1, then `--` and the program's own arguments"));
+        if let Some((_, bad)) = flags.iter().enumerate().find(|(i, a)| !["--interp", "--built", "--no-warm", "--stats", "--lines", "--mix", "--limit", "0", "1"].contains(&a.as_str()) && !after_limit(*i)) {
+            return Err(format!("`run` does not take `{bad}`; it takes --interp, --built, --no-warm, --stats, --lines, --limit SECONDS and --mix 0|1, then `--` and the program's own arguments"));
         }
         if let Some(i) = flags.iter().position(|a| *a == "--limit") {
             match flags.get(i + 1).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n > 0) {
@@ -2083,9 +2085,10 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             if has("--lines") && !has("--interp") && mix.is_none() {
                 return run_lines(db, given);
             }
-            // A program that starts tasks needs threads, which only a built
-            // program has: it is built (as `caudle build` would) and run.
-            if !has("--interp") && mix.is_none() && !has("--lines") {
+            // `--built`: a program that starts tasks is built (as `caudle
+            // build` would) and run, so its tasks run at once on several
+            // cores. Otherwise they take turns, like everything `run` runs.
+            if has("--built") && !has("--interp") && mix.is_none() && !has("--lines") {
                 if let Ok(main) = main_id(db) {
                     let reach = tests::closure(db, main);
                     if ["std::task::spawn", "std::task::start"].iter().any(|n| db.names.get(*n).is_some_and(|id| reach.contains(id))) {

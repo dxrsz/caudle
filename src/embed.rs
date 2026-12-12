@@ -130,7 +130,7 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         // The stack here starts just above address zero and grows down. A
         // call this close to the bottom is refused with a fault, which names
         // the function; running off the end would name nothing.
-        stack_floor: 48 * 1024,
+        stack_floor: std::cell::Cell::new(48 * 1024),
         // Measured under Node: about 1,000 interpreted calls fit in the
         // JavaScript engine's stack (it varies with how the build came
         // out). Stop well short, with an explanation: saying where the fault

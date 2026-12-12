@@ -651,10 +651,10 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
   (`push(book.pages, p)`) does not.
 - `rust type` values are never freed, nor is any Caudle value handed to Rust as
   `caudle::Any`.
-- Threads (`par_map`, `task::`) exist in a program made by `caudle build`
-  that links no Rust; `caudle run` builds one when `main` can start a task.
-  Tests, profiled builds, Rust-linked programs and the browser have none:
-  there `par_map` runs in order and starting a task is a fault. A fault in
+- Threads (`par_map`, `task::`) run at once in a program made by `caudle
+  build` that links no Rust (and under `caudle run --built`). Under `caudle
+  run` and in tests, tasks take turns: one runs until it waits.
+  In the browser `par_map` runs in order and starting a task is a fault. A fault in
   any task ends the program; there is no async and no way to stop a task.
 - No TLS: `http::` reaches `https://` through the system `curl`. No file
   seek, truncate or fsync, so `kv::` keeps its values in memory and survives
