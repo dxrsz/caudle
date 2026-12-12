@@ -6,7 +6,7 @@ Err("cannot divide 7 by zero")
 [(0, "a"), (1, "b"), (4, "c")]
 said hi
 5.0
-900
+600
 130000
 memory pages under 300: true
 a fault stops the call: true

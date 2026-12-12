@@ -131,9 +131,11 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         // call this close to the bottom is refused with a fault, which names
         // the function; running off the end would name nothing.
         stack_floor: 48 * 1024,
-        // Measured under Node: about 1,500 interpreted calls fit in the
-        // JavaScript engine's stack. Stop well short, with an explanation.
-        max_depth: 1000,
+        // Measured under Node: about 1,000 interpreted calls fit in the
+        // JavaScript engine's stack (it varies with how the build came
+        // out). Stop well short, with an explanation: saying where the fault
+        // was needs stack too.
+        max_depth: 700,
         depth: Cell::new(0),
         bail: Cell::new(false),
         tables: Default::default(), early: Default::default(),

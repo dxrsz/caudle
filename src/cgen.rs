@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-73";
+pub const VERSION: &str = "cgen-74";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1657,14 +1657,16 @@ impl<'a> Gen<'a> {
                 if !self.statics.contains(&format!("static int64_t {name};\n")) {
                     self.statics.push_str(&format!("static int64_t {name};\n"));
                 }
-                self.line(&format!("if (!{name}) {{"));
+                // (Two parallel tasks may both find it unmade: one's is kept.)
+                let t = self.temp(&format!("__atomic_load_n(&{name}, __ATOMIC_ACQUIRE)"));
+                self.line(&format!("if (!{t}) {{"));
                 self.ind += 1;
                 let v = self.val(default);
                 self.moved(&v.c);
-                self.line(&format!("{name} = tr_forever({});", v.c));
+                self.line(&format!("{t} = tr_const_set(&{name}, tr_forever({}));", v.c));
                 self.ind -= 1;
                 self.line("}");
-                plain(name)
+                plain(t)
             }
             EK::Context(_, id, default) if *id & crate::check::CONST != 0 => self.val(default),
             EK::Context(_, id, default) => {

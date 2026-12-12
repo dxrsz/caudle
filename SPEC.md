@@ -362,6 +362,7 @@ A fault under `caudle run` also names the function and line. Output printed befo
 | `sum_by(xs, f)`, `sum_by_float(xs, f)`, `min_by(xs, f)`, `max_by(xs, f)` | Sum of `f(x)`; the item with least / greatest `f(x)`. |
 | `unique(xs)`, `flatten(xss)`, `zip(a, b)`, `enumerate(xs)`, `partition(xs, f)` | `enumerate` gives `(i, x)`; `partition` gives `(yes, no)`. |
 | `group_by(xs, key)`, `count_by(xs, key)` | A map from `key(x)` to the items / to how many. |
+| `par_map(xs, f)` | `map(xs, f)` on all cores in a `caudle build` program; elsewhere in order, same result and output. In `f`: changing a context set outside it faults, reading stdin faults; prints come out in item order; a fault or `exit` ends the program as if run in order. `par_threads()`: cores used; `CAUDLE_THREADS=N` sets it. |
 | `lower_bound(xs, x)` | In a sorted `list[int]`, where `x` would go. |
 | `mean(xs)`, `median(xs)`, `percentile(xs, p)` | `list[float]`; `p` 0 to 100. |
 

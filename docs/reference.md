@@ -1239,6 +1239,7 @@ written in place (`|x| ...`).
 | `range_step(from, to, step)` | The same in steps of `step`, which may be negative: `range_step(0, 10, 3)` is `[0, 3, 6, 9]`, `range_step(5, 0, -2)` is `[5, 3, 1]`. Fault if `step` is 0. `for i in range_step(a, b, 2)` with the step written as a number counts, and makes no list. |
 | `swap(xs, i, j)` | Exchanges two items of a list, where it is. |
 | `group_by(xs, key)`, `count_by(xs, key)` | A map from `key(x)` (anything that can be a map key: `|w| len(w)`, `|p| (p.x, p.y)`) to the items, or to how many. |
+| `par_map(xs, f)` | `map(xs, f)` with the work spread over the machine's cores in a program made by `caudle build`; under `caudle run`, in tests and in the browser the tasks run in order, with the same result and the same output. A task sees contexts as they were at the call and faults if it changes one it did not set itself with `with`; it faults if it reads standard input. What tasks print comes out in the items' order, and a fault or `exit` in one ends the program as if they had run in order. `par_threads()` is how many run at once; `CAUDLE_THREADS=N` sets it. |
 | `partition(xs, f)` | `(those f holds for, the rest)`. |
 | `entries(m)` | A map as a list of `(key, value)`, in the order the keys were added. |
 | `lower_bound(xs, x)` | In a sorted `list[int]`, where `x` would go. |

@@ -519,3 +519,11 @@ fn pop_front[T](mut xs: list[T]) -> T {
   if len(xs) == 0 { fault("pop_front: the list is empty") }
   return remove_at(xs, 0)
 }
+
+// f(x) for each item, in order, the work spread over the machine's cores in a built program (`caudle build`); elsewhere one after another, with the same result. A task cannot change a context it did not set, nor read standard input; what tasks print comes out in the items' order.
+fn par_map[T, U](xs: list[T], f: fn(T) -> U) -> list[U] {
+  let n = len(xs)
+  let k = min(n, 64)
+  let parts = par_run(k, |c: int| map(slice(xs, c * n / k, (c + 1) * n / k), f))
+  return flatten(parts)
+}

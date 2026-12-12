@@ -1,0 +1,82 @@
+struct Row { id: int, name: text, tags: list[text] }
+enum Shape { Dot, Box(w: int, h: int), Named(name: text) }
+
+context zone: text = "UTC"
+context mut hits: int = 0
+
+fn fib(n: int) -> int {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+fn work(r: Row) -> Row {
+  var t = r.tags
+  push(t, str(fib(15 + r.id % 5)))
+  return Row { id: r.id * 2, name: r.name + "!" + zone, tags: t }
+}
+
+fn noisy(i: int) -> int {
+  print("item", i)
+  return i * i
+}
+
+fn counted(i: int) -> int {
+  with hits = 0 {
+    for j in 0..i { hits += 1 }
+    return hits
+  }
+}
+
+fn area(s: Shape) -> int {
+  match s {
+    Dot { return 1 }
+    Box(w, h) { return w * h }
+    Named(n) { return len(n) }
+  }
+}
+
+fn main() {
+  var rows: list[Row] = []
+  for i in 0..100 { push(rows, Row { id: i, name: "r" + str(i), tags: ["a"] }) }
+  let out = par_map(rows, work)
+  print(len(out), out[7], rows[7])
+  print(out == map(rows, work))
+
+  // what tasks print comes out in order
+  let sq = par_map(range(0, 20), noisy)
+  print(sum(sq))
+
+  // a shared map and list are read by every task; a task's changes are its own
+  var index: map[text, list[int]] = {}
+  for i in 0..300 { index["k" + str(i % 40)] = get(index, "k" + str(i % 40), []) + [i] }
+  let big = range(0, 1000)
+  let sums = par_map(range(0, 40), |i| sum(index["k" + str(i)]) + len(big))
+  print(sums[0], sums[39], sum(sums))
+  let grown = par_map(range(0, 30), |i| if i % 2 == 0 { len(index) } else { len(keys(index)) + i })
+  print(sum(grown))
+
+  // changed after having been shared
+  index["new"] = [1]
+  var big2 = big
+  push(big2, 7)
+  print(len(index), len(big), len(big2), index["k3"][0])
+
+  // contexts: seen as at the call; set inside a task
+  with zone = "CET" {
+    let named = par_map(rows, work)
+    print(named[1].name)
+  }
+  print(par_map(range(0, 10), counted))
+
+  // nested, empty, one item, enums, texts, tuples
+  let nested = par_map(range(0, 6), |i| sum(par_map(range(0, i), |j| j * i)))
+  print(nested)
+  let none_yet: list[int] = []
+  print(par_map(none_yet, |x| x + 1), par_map([5], |x| x + 1))
+  print(par_map([Shape.Dot, Shape.Box(2, 3), Shape.Named("abc")], area))
+  let words = par_map(range(0, 70), |i| (i, "w" + str(i), [i, i + 1]))
+  print(words[69], len(words))
+  let bigs = par_map(range(0, 5), |i| big_pow(big(7), 30 + i))
+  print(bigs[4])
+  print("threads at least one:", par_threads() >= 1)
+}

@@ -185,6 +185,13 @@ value. Nothing changes behind a name.
 - **Copies are free until changed.** Another name for a list is the same
   block with its count raised; it is copied only when changed while shared,
   and changed in place otherwise.
+- **Threads without locks, and without paying for them.** `par_map(xs, f)`
+  runs `f` over a list on every core. Because no task can change a value
+  another holds, there is nothing to lock and nothing to mark `Send` or
+  `Sync`. Only the blocks handed to the tasks are counted atomically (they
+  are flagged when shared, as Koka does); everything else keeps the plain
+  count, so single-threaded code runs as it did. The program prints and
+  faults exactly as if the tasks had run in order.
 - There is no null (`option[T]`), no exceptions (`result[T]` and `?`), and
   no shadowing.
 
@@ -611,7 +618,7 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
 
 - Recursion depth differs between ways of running. Each reports running out
   of stack as a fault, but a program that just fits in one may not in another,
-  and interpreted code in a browser stops at 1,000 calls.
+  and interpreted code in a browser stops at 700 calls.
 - A struct has at most 64 fields, since each block's record of its
   references is one word.
 - Changing a value that something else still shares copies it, one level.
@@ -620,8 +627,10 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
   (`push(book.pages, p)`) does not.
 - `rust type` values are never freed, nor is any Caudle value handed to Rust as
   `caudle::Any`.
-- There is no concurrency. Functions take type parameters
-  (`fn last[T](xs: list[T]) -> T`), and so do structs and enums.
+- Parallelism is `par_map` only: tasks that start together and are joined,
+  with no channels, no shared mutable state and no async. It uses threads
+  in a program made by `caudle build` that links no Rust; `caudle run`,
+  tests, profiled builds and the browser run the tasks in order.
 - Tests are interpreted and each runs in its own process: quick to start,
   slower than compiled code for heavy computation. A test that reaches the
   outside world through Rust can be skipped when it should not be.

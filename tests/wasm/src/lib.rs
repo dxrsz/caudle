@@ -56,8 +56,8 @@ pub extern "C" fn run() {
     note(&format!("{:?}", caudle_app::describe(6.25, true)));
     note(&format!("{:?}", caudle_app::pairs(3)));
     caudle_app::say("hi");
-    // Recursion thousands deep must work in a page too.
-    note(&format!("{}", caudle_app::depth(900)));
+    // Deep recursion must work in a page too (interpreted, up to 700 calls).
+    note(&format!("{}", caudle_app::depth(600)));
     // Memory is handed back after every call: many calls must not grow it.
     let mut total = 0;
     for i in 0..if caudle_app::HOT { 20000 } else { 200000 } {

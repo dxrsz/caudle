@@ -93,7 +93,9 @@ typedef struct { int64_t len; char d[]; } tr_text;
 typedef struct { int64_t len, cap; int64_t *d; int64_t off; } tr_list;
 
 static int tr_dying_of_fault;
+static void tr_job_stop(const char *msg, int code);
 static void tr_die(const char *msg) {
+  tr_job_stop(msg, 2);
   tr_dying_of_fault = 1;
   fflush(stdout);
   fprintf(stderr, "fault: %s\n", msg);
@@ -219,7 +221,67 @@ typedef struct {
 #define TR_KEYS 1
 #define TR_VALUES 2
 
-static size_t tr_made, tr_freed, tr_forevers;
+/* ---- threads ----
+ *
+ * `par_run` runs jobs on worker threads (in a built program; anywhere else
+ * one after another, with the same results). What a thread keeps for
+ * itself is in a tr_thread: its freed blocks, its counts, its contexts,
+ * where its output goes. The first thread uses tr_main_thread, reached
+ * without asking which thread this is while no worker is running.
+ *
+ * A block is counted without atomics unless it is *shared*: marked, with
+ * everything it refers to, when it is handed to another thread (the top bit
+ * of its count, which TR_FOREVER has too). A shared block is never changed
+ * where it is: its count is not 1, so whoever would change it copies it
+ * first, and the copy is that thread's own. */
+#define TR_CLASSES 64
+typedef struct { int64_t set, v, ref, lent, frozen; } tr_ctx;
+typedef struct { int64_t id, set, v, ref, frozen; } tr_saved;
+struct tr_job;
+typedef struct tr_thread {
+  void *spare[TR_CLASSES];
+  size_t made, freed, forevers, copies, copied;
+  int64_t *dying;
+  size_t ndying, cap_dying;
+  int burying;
+  tr_ctx **ctxs;
+  size_t nctxs;
+  tr_saved *ctx_stack;
+  size_t nsaved, cap_saved;
+  int64_t map_last;
+  int in_task;          /* inside a job of par_run, on any thread */
+  struct tr_job *job;   /* a worker's current job: where its output and its fault go */
+  char pad[64];
+} tr_thread;
+static tr_thread tr_main_thread;
+#if defined(TR_STATIC) && !defined(TR_EXTERN) && !defined(TR_PROFILE) && !defined(__wasm__)
+#define TR_THREADS
+#include <pthread.h>
+#include <setjmp.h>
+static int tr_par_active;
+static _Thread_local tr_thread *tr_me;
+#define TR_T (__builtin_expect(!tr_par_active, 1) ? &tr_main_thread : tr_me)
+#else
+#define TR_T (&tr_main_thread)
+#endif
+#define tr_made (TR_T->made)
+#define tr_freed (TR_T->freed)
+#define tr_forevers (TR_T->forevers)
+#define tr_copies (TR_T->copies)
+#define tr_copied (TR_T->copied)
+#define tr_spare (TR_T->spare)
+#define tr_dying (TR_T->dying)
+#define tr_ndying (TR_T->ndying)
+#define tr_cap_dying (TR_T->cap_dying)
+#define tr_burying (TR_T->burying)
+#define tr_ctxs (TR_T->ctxs)
+#define tr_nctxs (TR_T->nctxs)
+#define tr_ctx_stack (TR_T->ctx_stack)
+#define tr_nsaved (TR_T->nsaved)
+#define tr_cap_saved (TR_T->cap_saved)
+#define tr_map_last (TR_T->map_last)
+#define TR_SHARED UINT32_C(0x80000000)
+#define TR_RC(h) __atomic_load_n(&(h)->rc, __ATOMIC_RELAXED)
 static int tr_mem_ready, tr_check_asked;
 /* The check of each use against a freed block: asked for by CAUDLE_RC_CHECK
  * where the program runs; in a built program, only one that was built with
@@ -239,7 +301,6 @@ static void tr_mem_report(void) {
 
 /* CAUDLE_COPY_STATS=1: how much was copied because a value about to be
  * changed was also held somewhere else. */
-static size_t tr_copies, tr_copied;
 #define NOINLINE __attribute__((noinline))
 static int tr_map_whole; /* CAUDLE_MAP_WHOLE=1: a changed map is always copied whole */
 static void tr_copy_report(void) {
@@ -305,8 +366,6 @@ static void tr_misused(void) { tr_die("internal error: a value was used after it
 /* Small blocks that have been freed are kept, by size, and handed out again:
  * most allocations are small and short-lived. (Not in a page, where the
  * memory under these lists is emptied after each call.) */
-#define TR_CLASSES 64
-static void *tr_spare[TR_CLASSES];
 static size_t tr_class(size_t n) { return (TR_HEAD + n + 15) / 16; }
 
 static void *tr_new(size_t n, int kind, int zero) {
@@ -405,9 +464,12 @@ static void tr_dead(int64_t w);
 HOT int64_t tr_retain(int64_t w) {
   if (w && !TR_SMALL(w)) {
     tr_head *h = TR_H(w);
-    if (h->rc != TR_FOREVER) {
+    uint32_t rc = TR_RC(h);
+    if (__builtin_expect((int32_t)rc >= 0, 1)) {
       if (tr_check && h->kind == TR_DEAD) tr_misused();
-      h->rc++;
+      h->rc = rc + 1;
+    } else if (rc != TR_FOREVER) {
+      __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
     }
   }
   return w;
@@ -416,9 +478,18 @@ HOT int64_t tr_retain(int64_t w) {
 HOT int64_t tr_drop(int64_t w) {
   if (w && !TR_SMALL(w)) {
     tr_head *h = TR_H(w);
-    if (h->rc != TR_FOREVER) {
+    uint32_t rc = TR_RC(h);
+    if (__builtin_expect((int32_t)rc < 0, 0)) {
+      /* Shared between threads: counted atomically. */
+      if (rc != TR_FOREVER && __atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == TR_SHARED) {
+        h->rc = 0;
+        tr_dead(w);
+      }
+      return 0;
+    }
+    {
       if (tr_check && h->kind == TR_DEAD) tr_misused();
-      if (--h->rc == 0) {
+      if ((h->rc = rc - 1) == 0) {
 #ifndef __wasm__
         /* (A small record that refers to nothing goes straight back on its list.) */
         if (h->kind == TR_REC && h->mask == 0 && h->words <= 16 && !tr_check) {
@@ -617,9 +688,6 @@ typedef struct tr_map {
 /* Frees one block whose count has reached zero, dropping what it refers to.
  * Those may reach zero in turn. Past a depth of 64 they wait on a list
  * instead, so that freeing a long chain does not recurse a long way. */
-static int64_t *tr_dying;
-static size_t tr_ndying, tr_cap_dying;
-static int tr_burying;
 
 static void tr_bury(int64_t w) {
   tr_head *h = TR_H(w);
@@ -702,14 +770,8 @@ API int64_t tr_refs(int64_t w, int64_t refs) {
  * tr_ctx_pop on every way out. Outside any `with` a context has no value and
  * reads as its default, which the reader supplies.
  */
-typedef struct { int64_t set, v, ref, lent; } tr_ctx;
-typedef struct { int64_t id, set, v, ref; } tr_saved;
 /* One cell per context, made when first set and never moved: a context that
  * code may change is reached by the address of its value. */
-static tr_ctx **tr_ctxs;
-static size_t tr_nctxs;
-static tr_saved *tr_ctx_stack;
-static size_t tr_nsaved, tr_cap_saved;
 
 /* A context that a call is changing through a `mut` parameter is lent to
  * that call, and until it returns cannot be reached by its name: the
@@ -739,6 +801,7 @@ API int64_t tr_ctx_unlend(int64_t id) {
 API int64_t tr_ctx_slot(int64_t id) {
   if ((size_t)id >= tr_nctxs || !tr_ctxs[id] || !tr_ctxs[id]->set)
     tr_die("a context was changed where it has no value: only inside a `with` that sets it can it be changed");
+  if (tr_ctxs[id]->frozen) tr_die("a context was changed inside a parallel task that did not set it: a task sees contexts as they were when it began, and what it changed would be lost; set it with a `with` inside the task, or return the new value");
   if (tr_ctxs[id]->lent) tr_ctx_is_lent();
   return (int64_t)&tr_ctxs[id]->v;
 }
@@ -774,6 +837,8 @@ API int64_t tr_ctx_push(int64_t id, int64_t v, int64_t ref) {
   s->set = c->set;
   s->v = c->v;
   s->ref = c->ref;
+  s->frozen = c->frozen;
+  c->frozen = 0;
   c->set = 1;
   c->v = v;
   c->ref = ref;
@@ -787,6 +852,7 @@ API int64_t tr_ctx_pop(void) {
   c->set = s->set;
   c->v = s->v;
   c->ref = s->ref;
+  c->frozen = s->frozen;
   return 0;
 }
 
@@ -967,7 +1033,7 @@ API int64_t tr_text_append(int64_t aw, int64_t bw) {
   tr_text *a = (tr_text *)aw, *b = (tr_text *)bw;
   tr_head *h = TR_H(a);
   size_t need = sizeof(tr_text) + (size_t)(a->len + b->len);
-  if (h->rc == 1 && a != b && h->kind == TR_RAW && tr_class(need) >= TR_CLASSES) {
+  if (TR_RC(h) == 1 && a != b && h->kind == TR_RAW && tr_class(need) >= TR_CLASSES) {
     if (h->mask < need) {
       size_t room = need + need / 2;
       h = realloc(h, TR_HEAD + room);
@@ -1072,21 +1138,35 @@ API int64_t tr_parse_int(int64_t tw) {
   return neg ? (int64_t)(0 - v) : (int64_t)v;
 }
 
+/* Output. A worker's goes into its job, and is written when the jobs before
+ * it have been: what a program prints does not depend on how it was run. */
+static void tr_job_out(int err, const char *p, size_t n);
+static inline void tr_out(const char *p, size_t n) {
+#ifdef TR_THREADS
+  if (TR_T->job) {
+    tr_job_out(0, p, n);
+    return;
+  }
+#endif
+  fwrite(p, 1, n, stdout);
+}
+
 API int64_t tr_print_int(int64_t n) {
-  printf("%lld\n", (long long)n);
+  char b[24];
+  tr_out(b, (size_t)snprintf(b, sizeof b, "%lld\n", (long long)n));
   return 0;
 }
 
 API int64_t tr_print_text(int64_t tw) {
   TR_USE(tw);
   tr_text *t = (tr_text *)tw;
-  fwrite(t->d, 1, (size_t)t->len, stdout);
-  putchar('\n');
+  tr_out(t->d, (size_t)t->len);
+  tr_out("\n", 1);
   return 0;
 }
 
 API int64_t tr_print_bool(int64_t b) {
-  puts(b ? "true" : "false");
+  if (b) tr_out("true\n", 5); else tr_out("false\n", 6);
   return 0;
 }
 
@@ -1110,7 +1190,12 @@ static int tr_getc_back(void) {
 
 /* Standard input a line at a time: whether there is another, and the next
  * one, without its line end (as `input` gives them). */
+static void tr_task_input(void) {
+  if (TR_T->in_task) tr_die("standard input cannot be read inside a parallel task: read it first and give the task what it needs");
+}
+
 API int64_t tr_has_line(void) {
+  tr_task_input();
   int c = TR_GETC();
   if (c == EOF) return 0;
 #ifdef __wasm__
@@ -1125,6 +1210,7 @@ API int64_t tr_read_line(void) {
   static char *buf;
   static size_t cap;
   size_t len = 0;
+  tr_task_input();
   int c = TR_GETC();
   if (c == EOF) tr_die("read_line: there is no more input (ask `has_line()` first)");
   if (!buf) buf = malloc(cap = 256);
@@ -1140,12 +1226,13 @@ API int64_t tr_read_line(void) {
 API int64_t tr_write(int64_t tw) {
   TR_USE(tw);
   tr_text *t = (tr_text *)tw;
-  fwrite(t->d, 1, (size_t)t->len, stdout);
+  tr_out(t->d, (size_t)t->len);
   return 0;
 }
 
 /* All lines of standard input, without line ends. */
 API int64_t tr_input(void) {
+  tr_task_input();
   int64_t out = tr_ref_list(16);
   size_t cap = 256, len = 0;
   char *buf = tr_mem_bytes(cap);
@@ -1779,7 +1866,6 @@ static int64_t tr_map_find(const tr_map *m, int64_t k, uint64_t h) {
  * if the entry there has a value and this very key (the same int, or the
  * same text block), which makes it the entry for the key whatever has
  * happened since. */
-static int64_t tr_map_last;
 
 /* The address of the value for a key, in the map or the one under it, or 0. */
 static inline int64_t *tr_map_val(const tr_map *m, int64_t k) {
@@ -1945,7 +2031,7 @@ API int64_t tr_map_remove(int64_t mw, int64_t k);
 static NOINLINE void tr_map_settle(int64_t mw) {
   tr_map *m = (tr_map *)mw, *b = m->base;
   int refs = TR_H(mw)->refs;
-  if (TR_H(b)->rc == 1) {
+  if (TR_RC(TR_H(b)) == 1) {
     /* The base is this map's alone: its entries go into it, in order. */
     for (int64_t i = 0; i < m->used; i++) {
       tr_ent *e = &m->e[i];
@@ -2160,7 +2246,16 @@ HOT int64_t tr_own(int64_t at) {
     *slot = (int64_t)p;
     return (int64_t)p;
   }
-  if (TR_H(w)->rc == 1) return w;
+  uint32_t rc = TR_RC(TR_H(w));
+  if (rc == 1) return w;
+#ifdef TR_THREADS
+  /* (Once the threads it was shared with are done, the last reference to a
+   * shared block has it to itself again.) */
+  if (rc == (TR_SHARED | 1) && !tr_par_active) {
+    TR_H(w)->rc = 1;
+    return w;
+  }
+#endif
   int64_t c = tr_clone(w);
   size_t items = TR_H(w)->kind == TR_LIST ? (size_t)((tr_list *)w)->len : TR_H(w)->kind == TR_REC ? TR_H(w)->words : TR_H(w)->kind == TR_MAP ? (((tr_map *)c)->base && !((tr_map *)w)->base ? 0 : (size_t)((tr_map *)w)->used * 2) : 2;
   tr_copies++;
@@ -2365,6 +2460,7 @@ API int64_t tr_shift_right(int64_t a, int64_t n) { return n < 0 || n > 63 ? (a <
 
 /* Everything left on standard input, byte for byte. */
 API int64_t tr_read_all(void) {
+  tr_task_input();
   size_t cap = 1 << 16, len = 0;
   char *buf = tr_mem_bytes(cap);
 #ifdef __wasm__
@@ -2674,6 +2770,13 @@ API int64_t tr_printed(void) {
 
 API int64_t tr_eprint(int64_t tw) {
   tr_text *t = (tr_text *)tw;
+#ifdef TR_THREADS
+  if (TR_T->job) {
+    tr_job_out(1, t->d, (size_t)t->len);
+    tr_job_out(1, "\n", 1);
+    return 0;
+  }
+#endif
   fflush(stdout);
   fwrite(t->d, 1, (size_t)t->len, stderr);
   fputc('\n', stderr);
@@ -2681,6 +2784,7 @@ API int64_t tr_eprint(int64_t tw) {
 }
 
 API int64_t tr_exit(int64_t code) {
+  tr_job_stop(0, (int)code);
   /* (Like a fault, `exit` frees nothing on its way out.) */
   if (getenv("CAUDLE_RC_STATS")) fprintf(stderr, "[rc] not counted: the program ended by `exit`, which frees nothing on its way out\n");
   tr_dying_of_fault = 1;
@@ -3888,3 +3992,319 @@ API int64_t tr_closure(int64_t kind, int64_t target, int64_t extra, int64_t mask
   return (int64_t)b;
 }
 
+
+/* Keeps a constant made at its first use: the first one made, if two threads
+ * made it at once (the other's stays, unused). */
+API int64_t tr_const_set(int64_t *at, int64_t v) {
+  int64_t none = 0;
+  return __atomic_compare_exchange_n(at, &none, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? v : none;
+}
+
+/* ---- parallel jobs ----
+ *
+ * par_run(k, job) calls job(0) .. job(k - 1), each of which gives a list,
+ * and gives the list of those. In a built program the jobs run on worker
+ * threads; anywhere else, and inside a job, one after another. Either way
+ * the program behaves the same:
+ *   - what the jobs print comes out in the jobs' order;
+ *   - a fault or `exit` in a job ends the program once the jobs before it
+ *     have finished and their output is written, as if they ran in order;
+ *   - a job sees every context as it was at the call and cannot change one
+ *     it did not set; it cannot read standard input.
+ * (What jobs do to files happens in no particular order.) */
+
+/* Marks a block, and all it refers to, as shared between threads. Done by
+ * the one thread that has it, before any other is given it. */
+static void tr_share(int64_t first) {
+  int64_t small[64], *todo = small;
+  size_t n = 0, cap = 64;
+#define TR_TODO(x) do { \
+    int64_t x_ = (x); \
+    if (x_ && !TR_SMALL(x_) && (int32_t)TR_H(x_)->rc >= 0) { \
+      TR_H(x_)->rc |= TR_SHARED; \
+      if (n == cap) { \
+        int64_t *g = malloc(cap * 2 * sizeof *g); \
+        if (!g) tr_die("out of memory"); \
+        memcpy(g, todo, n * sizeof *g); \
+        if (todo != small) free(todo); \
+        todo = g; \
+        cap *= 2; \
+      } \
+      todo[n++] = x_; \
+    } \
+  } while (0)
+  TR_TODO(first);
+  while (n) {
+    int64_t w = todo[--n];
+    tr_head *h = TR_H(w);
+    if (h->kind == TR_REC) {
+      int64_t *p = (int64_t *)w;
+      uint64_t m = h->mask;
+      for (int i = 0; m; i++, m >>= 1)
+        if (m & 1) TR_TODO(p[i]);
+    } else if (h->kind == TR_LIST) {
+      tr_list *l = (tr_list *)w;
+      if (h->refs)
+        for (int64_t i = 0; i < l->len; i++) TR_TODO(l->d[i]);
+      if (h->words && TR_WM(w))
+        for (int64_t i = 0; i < l->len; i++) {
+          uint64_t m = TR_WM(w);
+          for (int j = 0; m; j++, m >>= 1)
+            if (m & 1) TR_TODO(l->d[i * h->words + j]);
+        }
+    } else if (h->kind == TR_MAP) {
+      tr_map *m = (tr_map *)w;
+      if (h->refs)
+        for (int64_t i = 0; i < m->used; i++)
+          if (TR_EL(m->e[i])) {
+            if (h->refs & TR_KEYS) TR_TODO(m->e[i].key);
+            if ((h->refs & TR_VALUES) && (TR_EL(m->e[i]) & 1)) TR_TODO(m->e[i].val);
+          }
+      if (m->base) TR_TODO((int64_t)m->base);
+    }
+  }
+#undef TR_TODO
+  if (todo != small) free(todo);
+}
+
+/* Every context that has a value is frozen for the length of a job; `was`
+ * keeps what each was, to put back. */
+static char *tr_ctx_freeze(void) {
+  char *was = malloc(tr_nctxs + 1);
+  if (!was) tr_die("out of memory");
+  for (size_t i = 0; i < tr_nctxs; i++)
+    if (tr_ctxs[i]) {
+      was[i] = (char)tr_ctxs[i]->frozen;
+      tr_ctxs[i]->frozen = 1;
+    }
+  return was;
+}
+static void tr_ctx_thaw(char *was) {
+  for (size_t i = 0; i < tr_nctxs; i++)
+    if (tr_ctxs[i]) tr_ctxs[i]->frozen = was[i];
+  free(was);
+}
+
+#ifdef TR_THREADS
+typedef struct tr_job {
+  int64_t result;
+  char *out;          /* records: one byte (0 out, 1 err), eight of length, the bytes */
+  size_t len, cap;
+  char *fault;        /* the message of a fault that stopped it */
+  int stopped, code;  /* ended by a fault (code 2) or by `exit` */
+  int done;
+  jmp_buf stop;
+} tr_job;
+
+static void tr_job_out(int err, const char *p, size_t n) {
+  tr_job *j = TR_T->job;
+  if (j->len + n + 9 > j->cap) {
+    size_t cap = (j->cap + n + 9) * 2 + 256;
+    j->out = realloc(j->out, cap);
+    if (!j->out) {
+      j->cap = j->len = 0;
+      tr_die("out of memory");
+    }
+    j->cap = cap;
+  }
+  j->out[j->len] = (char)err;
+  uint64_t len = n;
+  memcpy(j->out + j->len + 1, &len, 8);
+  memcpy(j->out + j->len + 9, p, n);
+  j->len += n + 9;
+}
+
+/* A fault or `exit` on a worker stops its job, not yet the program. */
+static void tr_job_stop(const char *msg, int code) {
+  tr_job *j = tr_par_active ? tr_me->job : 0;
+  if (!j) return;
+  j->fault = msg ? strdup(msg) : 0;
+  j->code = code;
+  j->stopped = 1;
+  longjmp(j->stop, 1);
+}
+
+typedef struct { int64_t id, v, ref; } tr_ctx_now;
+static struct {
+  pthread_mutex_t lock;
+  pthread_cond_t work, news;
+  int threads, started;
+  uint64_t round;      /* which call of par_run the workers are on */
+  int64_t fn, k;
+  int64_t next;        /* the next job to take */
+  tr_job *jobs;
+  tr_ctx_now *ctx;
+  size_t nctx;
+  int busy;            /* workers still in this round */
+  tr_thread **all;
+} tr_pool = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+static void *tr_worker(void *arg) {
+  tr_thread *me = arg;
+  tr_me = me;
+  /* (Its own stack for the signal that says the stack is full.) */
+  stack_t ss;
+  ss.ss_sp = malloc(1 << 16);
+  ss.ss_size = 1 << 16;
+  ss.ss_flags = 0;
+  if (ss.ss_sp) sigaltstack(&ss, 0);
+  uint64_t seen = 0;
+  pthread_mutex_lock(&tr_pool.lock);
+  for (;;) {
+    while (tr_pool.round == seen) pthread_cond_wait(&tr_pool.work, &tr_pool.lock);
+    seen = tr_pool.round;
+    pthread_mutex_unlock(&tr_pool.lock);
+    for (;;) {
+      int64_t c = __atomic_fetch_add(&tr_pool.next, 1, __ATOMIC_RELAXED);
+      if (c >= tr_pool.k) break;
+      tr_job *j = &tr_pool.jobs[c];
+      me->job = j;
+      me->in_task = 1;
+      if (setjmp(j->stop) == 0) {
+        for (size_t i = 0; i < tr_pool.nctx; i++) {
+          tr_ctx_now *x = &tr_pool.ctx[i];
+          tr_ctx_push(x->id, x->ref ? tr_retain(x->v) : x->v, x->ref);
+          me->ctxs[x->id]->frozen = 1;
+        }
+        j->result = tr_apply1(tr_pool.fn, c);
+        for (size_t i = 0; i < tr_pool.nctx; i++) tr_ctx_pop();
+      }
+      me->job = 0;
+      me->in_task = 0;
+      int stopped = j->stopped;
+      pthread_mutex_lock(&tr_pool.lock);
+      j->done = 1;
+      pthread_cond_broadcast(&tr_pool.news);
+      /* (One that was stopped takes no more: the program is about to end,
+       * and what this thread was in the middle of is as it was left.) */
+      while (stopped) pthread_cond_wait(&tr_pool.work, &tr_pool.lock);
+      pthread_mutex_unlock(&tr_pool.lock);
+    }
+    pthread_mutex_lock(&tr_pool.lock);
+    tr_pool.busy--;
+    pthread_cond_broadcast(&tr_pool.news);
+  }
+  return 0;
+}
+
+/* How many workers: CAUDLE_THREADS, or as many as the machine has cores. */
+static int tr_thread_count(void) {
+  if (tr_pool.threads) return tr_pool.threads;
+  const char *asked = getenv("CAUDLE_THREADS");
+  long n = asked && *asked ? atol(asked) : sysconf(_SC_NPROCESSORS_ONLN);
+  if (n < 1) n = 1;
+  if (n > 64) n = 64;
+  return tr_pool.threads = (int)n;
+}
+
+static void tr_pool_start(void) {
+  int n = tr_pool.threads;
+  tr_me = &tr_main_thread;
+  tr_pool.all = calloc((size_t)n, sizeof *tr_pool.all);
+  if (!tr_pool.all) tr_die("out of memory");
+  pthread_attr_t at;
+  pthread_attr_init(&at);
+  pthread_attr_setstacksize(&at, (size_t)256 << 20);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  for (int i = 0; i < n; i++) {
+    pthread_t t;
+    tr_pool.all[i] = calloc(1, sizeof(tr_thread));
+    if (!tr_pool.all[i] || pthread_create(&t, &at, tr_worker, tr_pool.all[i]) != 0) tr_die("could not start a worker thread");
+  }
+  pthread_attr_destroy(&at);
+  tr_pool.started = 1;
+}
+#else
+static void tr_job_out(int err, const char *p, size_t n) { (void)err; (void)p; (void)n; }
+static void tr_job_stop(const char *msg, int code) { (void)msg; (void)code; }
+#endif
+
+API int64_t tr_par_run(int64_t k, int64_t fn) {
+  if (k < 0) tr_die("par_run: the number of jobs is negative");
+  int64_t out = tr_ref_list(k);
+#ifdef TR_THREADS
+  if (k > 1 && !TR_T->in_task && tr_thread_count() > 1) {
+    if (!tr_pool.started) tr_pool_start();
+    /* What the workers will see: the job and the contexts' values. */
+    tr_share(fn);
+    tr_ctx_now *ctx = malloc((tr_nctxs + 1) * sizeof *ctx);
+    tr_job *jobs = calloc((size_t)k, sizeof *jobs);
+    if (!ctx || !jobs) tr_die("out of memory");
+    size_t nctx = 0;
+    for (size_t i = 0; i < tr_nctxs; i++)
+      if (tr_ctxs[i] && tr_ctxs[i]->set) {
+        if (tr_ctxs[i]->ref) tr_share(tr_ctxs[i]->v);
+        ctx[nctx].id = (int64_t)i;
+        ctx[nctx].v = tr_ctxs[i]->v;
+        ctx[nctx++].ref = tr_ctxs[i]->ref;
+      }
+    fflush(stdout);
+    pthread_mutex_lock(&tr_pool.lock);
+    tr_pool.fn = fn;
+    tr_pool.k = k;
+    tr_pool.next = 0;
+    tr_pool.jobs = jobs;
+    tr_pool.ctx = ctx;
+    tr_pool.nctx = nctx;
+    tr_pool.busy = tr_pool.threads;
+    tr_pool.round++;
+    __atomic_store_n(&tr_par_active, 1, __ATOMIC_SEQ_CST);
+    pthread_cond_broadcast(&tr_pool.work);
+    for (int64_t c = 0; c < k; c++) {
+      tr_job *j = &jobs[c];
+      while (!j->done) pthread_cond_wait(&tr_pool.news, &tr_pool.lock);
+      pthread_mutex_unlock(&tr_pool.lock);
+      for (size_t at = 0; at < j->len;) {
+        uint64_t n;
+        memcpy(&n, j->out + at + 1, 8);
+        if (j->out[at]) {
+          fflush(stdout);
+          fwrite(j->out + at + 9, 1, (size_t)n, stderr);
+        } else {
+          fwrite(j->out + at + 9, 1, (size_t)n, stdout);
+        }
+        at += 9 + (size_t)n;
+      }
+      free(j->out);
+      if (j->stopped) {
+        /* (The first thread's own fault or exit, now: tr_me is this thread.) */
+        if (j->fault) tr_die(j->fault);
+        tr_exit(j->code);
+      }
+      tr_push_own(out, j->result);
+      pthread_mutex_lock(&tr_pool.lock);
+    }
+    while (tr_pool.busy) pthread_cond_wait(&tr_pool.news, &tr_pool.lock);
+    __atomic_store_n(&tr_par_active, 0, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&tr_pool.lock);
+    /* The workers' counts become the program's. */
+    for (int i = 0; i < tr_pool.threads; i++) {
+      tr_thread *t = tr_pool.all[i];
+      tr_main_thread.made += t->made;
+      tr_main_thread.freed += t->freed;
+      tr_main_thread.forevers += t->forevers;
+      tr_main_thread.copies += t->copies;
+      tr_main_thread.copied += t->copied;
+      t->made = t->freed = t->forevers = t->copies = t->copied = 0;
+    }
+    free(jobs);
+    free(ctx);
+    return out;
+  }
+#endif
+  char *was = tr_ctx_freeze();
+  TR_T->in_task++;
+  for (int64_t c = 0; c < k; c++) tr_push_own(out, tr_apply1(fn, c));
+  TR_T->in_task--;
+  tr_ctx_thaw(was);
+  return out;
+}
+
+/* How many jobs can run at once here. */
+API int64_t tr_par_threads(void) {
+#ifdef TR_THREADS
+  return tr_thread_count();
+#else
+  return 1;
+#endif
+}

@@ -263,6 +263,9 @@ CAUDLE_RC_CHECK=1 check tupleord /dev/null "$W/want" "tuples in order, a heap of
 load printmany
 { cat tests/printmany.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check printmany /dev/null "$W/want" "print of several values, and of whole values"
+load par
+{ cat tests/par.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check par /dev/null "$W/want" "par_map: shared lists and maps, contexts, nesting, output in order"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -1257,4 +1260,22 @@ r4 'fn main() { print(1) }\ntest in_place {\n  let f = || printed()\n  print("z"
 reg $? "printed() inside a function written in place in a test"
 r4 'fn main() {\n  print((1, 2.0) < (1, 3.0))\n}\n' 2>&1 | grep -q "on tuples needs every part to be an int, a bool, text or such a tuple"
 reg $? "a tuple with a float in it has no order"
+# Parallel tasks: a built program on several threads says what the interpreter says.
+par_same() {
+  "$T" --db "$W/r4.db" build -o "$W/parp" > /dev/null 2>&1 || return 1
+  "$T" --db "$W/r4.db" run --interp --no-warm < /dev/null 2>&1 | grep -v '^  at ' > "$W/par1"
+  CAUDLE_THREADS=4 "$W/parp" < /dev/null > "$W/par2" 2>&1
+  CAUDLE_THREADS=1 "$W/parp" < /dev/null > "$W/par3" 2>&1
+  cmp -s "$W/par1" "$W/par2" && cmp -s "$W/par2" "$W/par3" && grep -q "$1" "$W/par2"
+}
+r4 'fn f(i: int) -> int {\n  print(i)\n  if i % 7 == 0 { eprint("seven " + str(i)) }\n  if i == 13 { fault("thirteen") }\n  if i == 40 { fault("forty") }\n  return i\n}\nfn main() {\n  print(sum(par_map(range(0, 100), f)))\n}\n' > /dev/null
+par_same "fault: thirteen" && [ "$(grep -c . "$W/par2")" = 17 ]; reg $? "a fault in a parallel task ends the program as if the tasks ran in order"
+r4 'fn f(i: int) -> int {\n  print(i)\n  if i == 9 { exit(3) }\n  return i\n}\nfn main() {\n  print(sum(par_map(range(0, 100), f)))\n}\n' > /dev/null
+par_same "^9$" && ! grep -q "^10$" "$W/par2"; reg $? "exit in a parallel task"
+r4 'fn f(i: int) -> int {\n  return len(input()) + i\n}\nfn main() {\n  print(sum(par_map(range(0, 100), f)))\n}\n' > /dev/null
+par_same "standard input cannot be read inside a parallel task"; reg $? "a parallel task cannot read input"
+r4 'context mut n: int = 0\nfn f(i: int) -> int {\n  n += i\n  return n\n}\nfn main() {\n  with n = 0 {\n    print(sum(par_map(range(0, 100), f)))\n  }\n}\n' > /dev/null
+par_same "a context was changed inside a parallel task"; reg $? "a parallel task cannot change a context it did not set"
+r4 'fn main() {\n  var m: map[int, list[int]] = {}\n  for i in 0..500 { m[i] = [i] }\n  let a = par_map(range(0, 500), |i| m[i][0] + len(m))\n  m[7] = [1, 2]\n  push(m[8], 9)\n  print(sum(a), len(m[7]), len(m[8]), par_run(3, |c: int| [c]))\n}\n' > /dev/null
+par_same "374750 2 2 \[\[0\], \[1\], \[2\]\]" && CAUDLE_RC_STATS=1 "$W/parp" 2>&1 | grep -q " 0 never freed"; reg $? "a map shared with tasks is changed afterwards, and everything is freed"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

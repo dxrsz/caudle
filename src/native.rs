@@ -85,6 +85,9 @@ pub fn executable(src: &Path, out: &Path, extra: &[String]) -> R<()> {
     // overflow once built. (The most arm64 macOS allows.)
     if cfg!(target_os = "macos") {
         cmd.arg("-Wl,-stack_size,0x20000000");
+    } else {
+        // (Worker threads for `par_map`.)
+        cmd.arg("-pthread");
     }
     run(&mut cmd)
 }
