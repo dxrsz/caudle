@@ -4945,9 +4945,13 @@ typedef struct {
   int64_t *q;
   size_t head, len, cap, bound;
   int closed;
+  /* How many tasks wait for something to arrive, and for room. */
+  int takers, senders;
 } tr_chan;
-static tr_chan **tr_chans;
-static size_t tr_nchans, tr_cap_chans;
+/* (In pieces that never move, so that finding a channel takes no lock.) */
+#define TR_CHAN_PIECE 1024
+static tr_chan **tr_chans[4096];
+static size_t tr_nchans;
 #ifdef TR_THREADS
 static pthread_mutex_t tr_task_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t tr_task_ended = PTHREAD_COND_INITIALIZER;
@@ -4959,9 +4963,11 @@ static pthread_cond_t tr_task_ended = PTHREAD_COND_INITIALIZER;
 #endif
 
 static tr_chan *tr_chan_of(int64_t n, const char *what) {
-  TR_TLOCK();
-  tr_chan *c = n >= 1 && (size_t)n <= tr_nchans ? tr_chans[n - 1] : 0;
-  TR_TUNLOCK();
+  tr_chan *c = 0;
+  if (n >= 1 && (size_t)n <= __atomic_load_n(&tr_nchans, __ATOMIC_ACQUIRE)) {
+    tr_chan **piece = __atomic_load_n(&tr_chans[(n - 1) / TR_CHAN_PIECE], __ATOMIC_ACQUIRE);
+    c = piece[(n - 1) % TR_CHAN_PIECE];
+  }
   if (!c) {
     char buf[64];
     snprintf(buf, sizeof buf, "%s: not a channel", what);
@@ -4982,13 +4988,16 @@ API int64_t tr_chan_new(int64_t bound) {
   pthread_cond_init(&c->room, 0);
 #endif
   TR_TLOCK();
-  if (tr_nchans == tr_cap_chans) {
-    tr_cap_chans = tr_cap_chans ? tr_cap_chans * 2 : 16;
-    tr_chans = realloc(tr_chans, tr_cap_chans * sizeof *tr_chans);
-    if (!tr_chans) tr_die("out of memory");
+  size_t at = tr_nchans;
+  if (at / TR_CHAN_PIECE >= 4096) tr_die("too many channels were made (4 million)");
+  if (!tr_chans[at / TR_CHAN_PIECE]) {
+    tr_chan **piece = calloc(TR_CHAN_PIECE, sizeof *piece);
+    if (!piece) tr_die("out of memory");
+    __atomic_store_n(&tr_chans[at / TR_CHAN_PIECE], piece, __ATOMIC_RELEASE);
   }
-  tr_chans[tr_nchans++] = c;
-  int64_t id = (int64_t)tr_nchans;
+  tr_chans[at / TR_CHAN_PIECE][at % TR_CHAN_PIECE] = c;
+  __atomic_store_n(&tr_nchans, at + 1, __ATOMIC_RELEASE);
+  int64_t id = (int64_t)at + 1;
   TR_TUNLOCK();
   return id;
 }
@@ -4999,7 +5008,18 @@ API int64_t tr_chan_send(int64_t id, int64_t items) {
 #ifdef TR_THREADS
   tr_share(items);
   pthread_mutex_lock(&c->lock);
-  while (c->bound && c->len >= c->bound && !c->closed) pthread_cond_wait(&c->room, &c->lock);
+  /* (A short wait first without sleeping: on another core the room is
+   * usually made within the time it takes to go to sleep and be woken.) */
+  for (int spin = 0; spin < 64 && c->bound && c->len >= c->bound && !c->closed; spin++) {
+    pthread_mutex_unlock(&c->lock);
+    for (volatile int k = 0; k < 40; k++) {}
+    pthread_mutex_lock(&c->lock);
+  }
+  while (c->bound && c->len >= c->bound && !c->closed) {
+    c->senders++;
+    pthread_cond_wait(&c->room, &c->lock);
+    c->senders--;
+  }
 #else
   if (c->bound && c->len >= c->bound && !c->closed) tr_die("chan::send would wait for ever: the channel is full and nothing else is running to take from it (tasks run only in a built program)");
 #endif
@@ -5018,7 +5038,8 @@ API int64_t tr_chan_send(int64_t id, int64_t items) {
     c->q[(c->head + c->len++) % c->cap] = tr_retain(items);
   }
 #ifdef TR_THREADS
-  pthread_cond_signal(&c->arrived);
+  /* (Woken only if one is waiting: waking costs a call into the system.) */
+  if (c->takers) pthread_cond_signal(&c->arrived);
   pthread_mutex_unlock(&c->lock);
 #endif
   return sent;
@@ -5040,10 +5061,19 @@ API int64_t tr_chan_recv(int64_t id, int64_t secsw, int64_t none) {
       until.tv_sec++;
       until.tv_nsec -= 1000000000L;
     }
+    c->takers++;
     while (!c->len && !c->closed)
       if (pthread_cond_timedwait(&c->arrived, &c->lock, &until) != 0) break;
+    c->takers--;
   } else if (tr_tasks_ever) {
+    for (int spin = 0; spin < 64 && !c->len && !c->closed; spin++) {
+      pthread_mutex_unlock(&c->lock);
+      for (volatile int k = 0; k < 40; k++) {}
+      pthread_mutex_lock(&c->lock);
+    }
+    c->takers++;
     while (!c->len && !c->closed) pthread_cond_wait(&c->arrived, &c->lock);
+    c->takers--;
   }
   if (!c->len && !c->closed && secs < 0) {
     pthread_mutex_unlock(&c->lock);
@@ -5059,7 +5089,7 @@ API int64_t tr_chan_recv(int64_t id, int64_t secsw, int64_t none) {
     c->len--;
   }
 #ifdef TR_THREADS
-  pthread_cond_signal(&c->room);
+  if (c->senders) pthread_cond_signal(&c->room);
   pthread_mutex_unlock(&c->lock);
 #endif
   return got ? got : tr_retain(none);
