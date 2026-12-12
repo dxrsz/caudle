@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-74";
+pub const VERSION: &str = "cgen-75";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1465,6 +1465,24 @@ impl<'a> Gen<'a> {
                     self.line(&format!("tr_refs({t}, {holds});"));
                 }
                 let made = self.fresh(t.clone(), Repr::W, true);
+                // A long list of plain numbers is a table the C compiler
+                // is given as one: a statement for each item makes a
+                // function that takes it seconds to compile.
+                let number = |x: &Expr| match x.kind {
+                    EK::Int(n) | EK::Hex(n, _) => Some(n),
+                    _ => None,
+                };
+                if items.len() >= 16 && items.iter().all(|x| number(x).is_some()) {
+                    let words: Vec<String> =
+                        items.iter().map(|x| number(x).unwrap()).map(|n| if n == i64::MIN { "(-INT64_C(9223372036854775807) - 1)".to_string() } else { format!("INT64_C({n})") }).collect();
+                    self.line("{");
+                    self.ind += 1;
+                    self.line(&format!("static const int64_t table[{}] = {{ {} }};", items.len(), words.join(", ")));
+                    self.line(&format!("for (int64_t at = 0; at < {}; at++) tr_push_own({t}, table[at]);", items.len()));
+                    self.ind -= 1;
+                    self.line("}");
+                    return made;
+                }
                 for x in items {
                     let v = self.held_word(x);
                     self.moved(&v);
