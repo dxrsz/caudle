@@ -2707,3 +2707,25 @@ says what the rule is. Left: `let f = trim` without a type is refused
 with a message that says a built-in is not a value; an unused `let` of
 a function says "changed but never read"; `mv f while` says the name
 is taken.
+
+### Third run: the short spec (25 KB, was 81 KB) and `print` of several values
+
+Six Caudle agents (Opus, three per task), same prompts as the second run. All
+passed every hidden test.
+
+| Task | Run | Time (mean of 3) | Tokens | Tool calls | Lines | Big input |
+|---|---|---|---|---|---|---|
+| Ledger | Caudle, long spec | 95 s | 102k | 7.0 | ~260 | 0.09 s |
+| Ledger | Caudle, short spec | 73 s (70, 71, 78) | 80k | 5.7 | ~245 | 0.10 s |
+| Ledger | Rust (first run) | 55 s | 72k | 3.3 | ~186 | 0.07 s |
+| Ledger | Python (first run) | 52 s | 71k | 4.3 | ~192 | 0.34 s |
+| Scheduler | Caudle, long spec | 95 s | 100k | 6.3 | ~248 | 0.06 s |
+| Scheduler | Caudle, short spec | 75 s (66, 75, 83) | 74k | 5.7 | ~205 | 0.08 s |
+| Scheduler | Rust | 57 s | 61k | 3.3 | ~158 | 0.04 s |
+| Scheduler | Python | 55 s | 61k | 4.7 | ~179 | 0.30 s |
+
+The gap to Rust is now about 18 s and 8k to 13k tokens a task (1.3 times the
+time, 1.1 to 1.2 times the tokens). No agent reported missing anything from
+the short spec. Few used `print(a, b)`: most still joined text with `+`.
+The ledger's Rust and Python figures are from the first run, whose prompt
+did not yet forbid a reference implementation.
