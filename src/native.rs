@@ -91,7 +91,98 @@ pub fn shared(src: &Path, out: &Path) -> R<()> {
     std::fs::rename(&tmp, out).map_err(|e| format!("{}: {e}", out.display()))
 }
 
+/// A large program that links nothing else can be compiled in the parts
+/// its C is marked with, all at once, and a part whose code is as it was at
+/// the last build is not compiled again.
+pub static QUICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn in_parts(src: &Path, out: &Path, extra: &[String]) -> R<bool> {
+    // (`build --quick` and `run` ask for it: calls between parts are not
+    // put in line, which costs a program some speed. CAUDLE_PARTS=1 and 0
+    // say so for every build.)
+    let asked = match std::env::var("CAUDLE_PARTS").as_deref() {
+        Ok("0") => false,
+        Ok(_) => true,
+        Err(_) => QUICK.load(std::sync::atomic::Ordering::Relaxed),
+    };
+    if !asked || !extra.iter().all(|x| x.starts_with("-D")) {
+        return Ok(false);
+    }
+    let text = std::fs::read_to_string(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let parts: usize = text.lines().last().and_then(|l| l.strip_prefix("// parts ")).and_then(|n| n.parse().ok()).unwrap_or(1);
+    // (A build that counts lines for the profiler is compiled whole.)
+    if parts < 2 || text.lines().take(3).any(|l| l == "#define TR_PROFILE") {
+        return Ok(false);
+    }
+    // What each part compiles: everything but the other parts' functions.
+    let mut own = vec![String::new(); parts];
+    let (mut of, mut depth) = (None, 0usize);
+    for line in text.lines() {
+        if of.is_none() {
+            of = line.strip_prefix("#if !defined(TR_PARTS) || TR_PIECE == ").and_then(|k| k.parse::<usize>().ok());
+            depth = 0;
+        } else if line.starts_with("#if") {
+            depth += 1;
+        }
+        for (k, t) in own.iter_mut().enumerate() {
+            if of.is_none() || of == Some(k) {
+                t.push_str(line);
+                t.push('\n');
+            }
+        }
+        if of.is_some() && line.starts_with("#endif") {
+            if depth == 0 {
+                of = None;
+            } else {
+                depth -= 1;
+            }
+        }
+    }
+    let dir = src.parent().unwrap_or(Path::new("."));
+    let flags = format!("{} {}", cc(), extra.join(" "));
+    let mut running = Vec::new();
+    let mut objects = Vec::new();
+    for (k, t) in own.iter().enumerate() {
+        let obj = dir.join(format!("part-{k}.o"));
+        let key_at = dir.join(format!("part-{k}.key"));
+        let key = format!("{} {flags}", crate::db::hash(t));
+        objects.push(obj.clone());
+        if obj.exists() && std::fs::read_to_string(&key_at).is_ok_and(|was| was == key) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&key_at);
+        let mut cmd = Command::new(cc());
+        cmd.args(["-O2", "-w", "-fno-builtin-pow", "-c", "-DTR_PARTS"]).arg(format!("-DTR_PIECE={k}")).args(deep()).args(extra).arg("-o").arg(&obj).arg(src);
+        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        running.push((cmd.spawn().map_err(|e| format!("cannot run the C compiler: {e}"))?, key_at, key));
+    }
+    let mut failed = None;
+    for (child, key_at, key) in running {
+        let done = child.wait_with_output().map_err(|e| format!("cannot run the C compiler: {e}"))?;
+        if done.status.success() {
+            let _ = std::fs::write(&key_at, key);
+        } else if failed.is_none() {
+            failed = Some(String::from_utf8_lossy(&done.stderr).to_string());
+        }
+    }
+    if let Some(said) = failed {
+        return Err(format!("C compiler failed{}:\n{said}", culprit(&said)));
+    }
+    let mut cmd = Command::new(cc());
+    cmd.arg("-o").arg(out).args(&objects).arg("-lm");
+    if cfg!(target_os = "macos") {
+        cmd.arg("-Wl,-stack_size,0x20000000");
+    } else {
+        cmd.arg("-pthread");
+    }
+    run(&mut cmd)?;
+    Ok(true)
+}
+
 pub fn executable(src: &Path, out: &Path, extra: &[String]) -> R<()> {
+    if in_parts(src, out, extra)? {
+        return Ok(());
+    }
     let mut cmd = Command::new(cc());
     // `pow(x, 0.5)` must be the same `pow` the interpreter calls, not a
     // square root the compiler prefers; and generated code nests deeply.

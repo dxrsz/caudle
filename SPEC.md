@@ -50,7 +50,7 @@ caudle --db p.db build -o prog    # native binary
 | `test [NAME...]` | Run tests whose result could have changed (every write does this). `--all`, `--list`, `--uncovered`. |
 | `run [-- ARG...]` | Run `main`. `--limit SECS` faults after that long. `--lines` profiles (`caudle help perf`). |
 | `warm` | Compile everything now. `run` interprets definitions changed since the last compile, then compiles them afterwards (`--no-warm`: never); before timing a run, `warm` or `build`. |
-| `build -o FILE` | Native program. |
+| `build -o FILE` | Native program. `--quick`: built about 3x sooner (unchanged parts are reused), code up to 10% slower: use while iterating. |
 
 `put`:
 - Same name replaces; new name adds. Identical text is a no-op, so re-putting a whole file is safe.

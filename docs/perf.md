@@ -20,6 +20,12 @@ lines that made the most blocks of memory, each as `show` prints it:
      62.5%      300000  layout::place, line 12: push(out, Box { at: x, size: w })
 ```
 
+Work done inside `par_map` is charged to the line that calls `par_map`:
+to see inside it, run with `CAUDLE_THREADS=1`. A program that starts
+tasks is not measured this way: use a system profiler on the built
+program (macOS `sample`, Linux `perf`), where each function shows as
+`caudle_<name>_<id>`.
+
 It builds the program as `caudle build` does (which takes a second or so
 first) and measures that, so the shares are close to those of the
 program you would ship (noting which line it is on makes the measured

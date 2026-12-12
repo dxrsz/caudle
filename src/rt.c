@@ -15,6 +15,19 @@
 #define _GNU_SOURCE /* for pthread_getattr_np */
 #endif
 #include <stdint.h>
+/* A large program is compiled in parts, this file once in each: what the
+ * runtime keeps between calls is defined in part 0 and is the same thing
+ * in every part. (Its functions are each part's own copies.) */
+#if defined(TR_PARTS) && TR_PIECE != 0
+#define TR_OWN extern __attribute__((visibility("hidden")))
+#define TR_IS(...)
+#elif defined(TR_PARTS)
+#define TR_OWN __attribute__((visibility("hidden")))
+#define TR_IS(...) = __VA_ARGS__
+#else
+#define TR_OWN static
+#define TR_IS(...) = __VA_ARGS__
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,7 +66,7 @@ API void (*tr_ending)(void);
 #ifdef TR_PROFILE
 /* A built program made by `caudle run --lines`: it keeps the position as
  * development code does, and writes its counts out as it ends. */
-static volatile int64_t tr_at;
+TR_OWN volatile int64_t tr_at;
 #endif
 #if !defined(TR_STATIC) || defined(TR_PROFILE)
 /* `caudle run --lines`: for each line, how many blocks were made on it and
@@ -62,7 +75,7 @@ static volatile int64_t tr_at;
 API int64_t tr_lines;
 #define TR_LINE_SLOTS (1 << 15)
 typedef struct { int64_t at; uint64_t n; } tr_line;
-static tr_line tr_line_blocks[TR_LINE_SLOTS], tr_line_ticks[TR_LINE_SLOTS], tr_line_copied[TR_LINE_SLOTS];
+TR_OWN tr_line tr_line_blocks[TR_LINE_SLOTS], tr_line_ticks[TR_LINE_SLOTS], tr_line_copied[TR_LINE_SLOTS];
 static void tr_line_add(tr_line *tab, int64_t at, uint64_t n) {
   if (!at) return;
   uint64_t i = ((uint64_t)at * UINT64_C(0x9E3779B97F4A7C15)) >> 49;
@@ -92,7 +105,7 @@ typedef struct { int64_t len; char d[]; } tr_text;
  * down: how far `d` now is into its block.) */
 typedef struct { int64_t len, cap; int64_t *d; int64_t off; } tr_list;
 
-static int tr_dying_of_fault;
+TR_OWN int tr_dying_of_fault;
 static void tr_job_stop(const char *msg, int code);
 static void tr_die(const char *msg) {
   tr_job_stop(msg, 2);
@@ -118,8 +131,8 @@ static void tr_die(const char *msg) {
 /* A thread of its own looks, every millisecond, at where the program is.
  * (A timer's signal would do, but it arrives only when the program next
  * enters the kernel, which charges the lines that touch new memory.) */
-static pthread_t tr_line_thread;
-static volatile int tr_line_stop;
+TR_OWN pthread_t tr_line_thread;
+TR_OWN volatile int tr_line_stop;
 static void *tr_line_watch(void *arg) {
   (void)arg;
   while (!tr_line_stop) {
@@ -149,7 +162,7 @@ API void tr_lines_dump(void (*f)(int64_t at, int64_t blocks, int64_t ticks, int6
   }
 }
 #ifdef TR_PROFILE
-static FILE *tr_profile_file;
+TR_OWN FILE *tr_profile_file;
 static void tr_profile_line(int64_t at, int64_t blocks, int64_t ticks, int64_t copied) {
   fprintf(tr_profile_file, "%lld %lld %lld %lld\n", (long long)at, (long long)blocks, (long long)ticks, (long long)copied);
 }
@@ -168,7 +181,11 @@ static void tr_crashed(int sig) {
   if (write(2, msg, sizeof msg - 1)) {}
   _exit(2);
 }
-__attribute__((constructor)) static void tr_watch_stack(void) {
+/* (Once, in a program compiled in parts.) */
+#if !defined(TR_PARTS) || TR_PIECE == 0
+__attribute__((constructor))
+#endif
+static void tr_watch_stack(void) {
   static char alt[1 << 16];
   stack_t ss;
   ss.ss_sp = alt;
@@ -253,14 +270,14 @@ typedef struct tr_thread {
   struct tr_job *job;   /* a worker's current job: where its output and its fault go */
   char pad[64];
 } tr_thread;
-static tr_thread tr_main_thread;
+TR_OWN tr_thread tr_main_thread;
 #if defined(TR_STATIC) && !defined(TR_EXTERN) && !defined(TR_PROFILE) && !defined(__wasm__)
 #define TR_THREADS
 #include <pthread.h>
 #include <setjmp.h>
-static int tr_par_active;
-static int tr_tasks_ever; /* a task was started: threads may be running from then on */
-static _Thread_local tr_thread *tr_me;
+TR_OWN int tr_par_active;
+TR_OWN int tr_tasks_ever; /* a task was started: threads may be running from then on */
+TR_OWN _Thread_local tr_thread *tr_me;
 #define TR_T (__builtin_expect(!tr_par_active, 1) ? &tr_main_thread : tr_me)
 #else
 #define TR_T (&tr_main_thread)
@@ -283,7 +300,7 @@ static _Thread_local tr_thread *tr_me;
 #define tr_map_last (TR_T->map_last)
 #define TR_SHARED UINT32_C(0x80000000)
 #define TR_RC(h) __atomic_load_n(&(h)->rc, __ATOMIC_RELAXED)
-static int tr_mem_ready, tr_check_asked;
+TR_OWN int tr_mem_ready, tr_check_asked;
 /* The check of each use against a freed block: asked for by CAUDLE_RC_CHECK
  * where the program runs; in a built program, only one that was built with
  * it set, so that one built without pays nothing for the asking. */
@@ -294,9 +311,9 @@ static int tr_mem_ready, tr_check_asked;
 #endif
 
 /* What finished tasks made and freed, and the tasks still running. */
-static size_t tr_tasks_made, tr_tasks_freed, tr_tasks_forevers;
-static tr_thread **tr_live;
-static size_t tr_nlive, tr_cap_live;
+TR_OWN size_t tr_tasks_made, tr_tasks_freed, tr_tasks_forevers;
+TR_OWN tr_thread **tr_live;
+TR_OWN size_t tr_nlive, tr_cap_live;
 static void tr_chans_empty(void);
 static void tr_mem_report(void) {
   /* A program stopped by a fault frees nothing on its way out. */
@@ -318,7 +335,7 @@ static void tr_mem_report(void) {
 /* CAUDLE_COPY_STATS=1: how much was copied because a value about to be
  * changed was also held somewhere else. */
 #define NOINLINE __attribute__((noinline))
-static int tr_map_whole; /* CAUDLE_MAP_WHOLE=1: a changed map is always copied whole */
+TR_OWN int tr_map_whole; /* CAUDLE_MAP_WHOLE=1: a changed map is always copied whole */
 static void tr_copy_report(void) {
   fflush(stdout);
   fprintf(stderr, "[copies] %zu values were copied before a change because something else held them too: %zu items in all (%.1f MB)\n",
@@ -338,7 +355,7 @@ static void tr_copy_note(void) {
 /* CAUDLE_TIME_LIMIT=N ends the program as a fault once it has run N
  * seconds (`caudle run --limit N` sets it): for a program that may not
  * end, run where nothing else would stop it. */
-static char tr_limit_msg[96];
+TR_OWN char tr_limit_msg[96];
 static void tr_timed_out(int sig) {
   (void)sig;
   /* What was printed is kept, unless this arrived in the middle of a print. */
@@ -608,7 +625,7 @@ HOT int64_t tr_alloc_raw(int64_t words, int64_t mask) {
 typedef struct { int64_t e, v; } tr_res;
 typedef struct { int64_t e, v, w; } tr_en;
 typedef struct { int64_t e; tr_en v; } tr_res2;
-static const struct { tr_head h; int64_t w[2]; } tr_unit[64] = { { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 0, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 1, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 2, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 3, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 4, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 5, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 6, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 7, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 8, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 9, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 10, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 11, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 12, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 13, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 14, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 15, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 16, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 17, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 18, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 19, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 20, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 21, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 22, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 23, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 24, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 25, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 26, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 27, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 28, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 29, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 30, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 31, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 32, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 33, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 34, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 35, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 36, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 37, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 38, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 39, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 40, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 41, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 42, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 43, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 44, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 45, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 46, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 47, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 48, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 49, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 50, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 51, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 52, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 53, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 54, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 55, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 56, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 57, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 58, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 59, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 60, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 61, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 62, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 63, 0 } } };
+TR_OWN const struct { tr_head h; int64_t w[2]; } tr_unit[64] TR_IS({ { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 0, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 1, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 2, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 3, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 4, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 5, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 6, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 7, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 8, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 9, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 10, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 11, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 12, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 13, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 14, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 15, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 16, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 17, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 18, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 19, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 20, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 21, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 22, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 23, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 24, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 25, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 26, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 27, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 28, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 29, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 30, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 31, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 32, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 33, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 34, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 35, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 36, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 37, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 38, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 39, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 40, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 41, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 42, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 43, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 44, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 45, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 46, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 47, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 48, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 49, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 50, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 51, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 52, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 53, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 54, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 55, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 56, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 57, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 58, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 59, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 60, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 61, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 62, 0 } }, { { TR_FOREVER, TR_REC, 0, 2, 0 }, { 63, 0 } } });
 
 static inline tr_res tr_res_keep(tr_res r, int ok) {
   if (r.e || ok) tr_retain(r.v);
@@ -1205,7 +1222,7 @@ API int64_t tr_print_bool(int64_t b) {
  * for every byte. (A page has only `getchar`.) */
 #ifdef __wasm__
 /* (With one byte that can be looked at and put back, for `has_line`.) */
-static int tr_back = -2;
+TR_OWN int tr_back TR_IS(-2);
 static int tr_getc_back(void) {
   if (tr_back != -2) {
     int c = tr_back;
@@ -1237,9 +1254,11 @@ API int64_t tr_has_line(void) {
   return 1;
 }
 
+TR_OWN char *tr_line_buf;
+TR_OWN size_t tr_line_cap;
 API int64_t tr_read_line(void) {
-  static char *buf;
-  static size_t cap;
+#define buf tr_line_buf
+#define cap tr_line_cap
   size_t len = 0;
   tr_task_input();
   int c = TR_GETC();
@@ -1251,6 +1270,8 @@ API int64_t tr_read_line(void) {
   }
   if (len && c == '\n' && buf[len - 1] == '\r') len--;
   return tr_text_new((int64_t)buf, (int64_t)len);
+#undef buf
+#undef cap
 }
 
 /* A text on standard output, with nothing added. */
@@ -2634,8 +2655,8 @@ static int64_t tr_bad(const char *what, int64_t pathw) {
   return (int64_t)p;
 }
 
-static int tr_argc;
-static char **tr_argv;
+TR_OWN int tr_argc;
+TR_OWN char **tr_argv;
 API void tr_set_args(int argc, char **argv) {
   tr_argc = argc;
   tr_argv = argv;
@@ -2803,8 +2824,9 @@ API int64_t tr_clock(void) {
 
 /* In a test, whose standard output is a file made for it: what has been
  * printed since the test began, or since this was last asked. */
+TR_OWN off_t tr_printed_at;
 API int64_t tr_printed(void) {
-  static off_t at;
+#define at tr_printed_at
   struct stat st;
   fflush(stdout);
   if (fstat(1, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < at) tr_die("printed() is only for tests");
@@ -2816,6 +2838,7 @@ API int64_t tr_printed(void) {
   int64_t t = tr_text_new((int64_t)buf, (int64_t)got);
   tr_free_block(buf);
   return t;
+#undef at
 }
 
 API int64_t tr_eprint(int64_t tw) {
@@ -4175,7 +4198,7 @@ static void tr_job_stop(const char *msg, int code) {
 }
 
 typedef struct { int64_t id, v, ref; } tr_ctx_now;
-static struct {
+TR_OWN struct {
   pthread_mutex_t lock;
   pthread_cond_t work, news;
   int threads, started;
@@ -4187,7 +4210,7 @@ static struct {
   size_t nctx;
   int busy;            /* workers still in this round */
   tr_thread **all;
-} tr_pool = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+} tr_pool TR_IS({ PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
 
 static void *tr_worker(void *arg) {
   tr_thread *me = arg;
@@ -4403,8 +4426,8 @@ API int64_t tr_run_process_within(int64_t a, int64_t i, int64_t s) { (void)a; (v
 #if defined(TR_THREADS)
 #define TR_LOCK(m) pthread_mutex_lock(m)
 #define TR_UNLOCK(m) pthread_mutex_unlock(m)
-static pthread_mutex_t tr_handle_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t tr_spawn_lock = PTHREAD_MUTEX_INITIALIZER;
+TR_OWN pthread_mutex_t tr_handle_lock TR_IS(PTHREAD_MUTEX_INITIALIZER);
+TR_OWN pthread_mutex_t tr_spawn_lock TR_IS(PTHREAD_MUTEX_INITIALIZER);
 #else
 #define TR_LOCK(m) ((void)0)
 #define TR_UNLOCK(m) ((void)0)
@@ -4426,8 +4449,8 @@ typedef struct {
 /* (A table that never moves, so that finding a handle takes no lock:
  * a line read by one task does not wait for a line read by another.) */
 #define TR_MAX_HANDLES 65536
-static tr_handle *tr_handles[TR_MAX_HANDLES];
-static size_t tr_nhandles;
+TR_OWN tr_handle *tr_handles[TR_MAX_HANDLES];
+TR_OWN size_t tr_nhandles;
 
 /* An error result made of a message and what the system said. */
 static int64_t tr_io_err(const char *what, int code) {
@@ -5079,11 +5102,11 @@ typedef struct {
 } tr_chan;
 /* (In pieces that never move, so that finding a channel takes no lock.) */
 #define TR_CHAN_PIECE 1024
-static tr_chan **tr_chans[4096];
-static size_t tr_nchans;
+TR_OWN tr_chan **tr_chans[4096];
+TR_OWN size_t tr_nchans;
 #ifdef TR_THREADS
-static pthread_mutex_t tr_task_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t tr_task_ended = PTHREAD_COND_INITIALIZER;
+TR_OWN pthread_mutex_t tr_task_lock TR_IS(PTHREAD_MUTEX_INITIALIZER);
+TR_OWN pthread_cond_t tr_task_ended TR_IS(PTHREAD_COND_INITIALIZER);
 #define TR_TLOCK() pthread_mutex_lock(&tr_task_lock)
 #define TR_TUNLOCK() pthread_mutex_unlock(&tr_task_lock)
 #else
@@ -5145,10 +5168,10 @@ API int64_t tr_chan_new(int64_t bound) {
 /* Tasks waiting on several channels at once wait here: every send and
  * close moves `tr_any_turn` on while any does. */
 #ifdef TR_THREADS
-static pthread_mutex_t tr_any_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t tr_any_changed = PTHREAD_COND_INITIALIZER;
-static uint64_t tr_any_turn;
-static int tr_any_waiting;
+TR_OWN pthread_mutex_t tr_any_lock TR_IS(PTHREAD_MUTEX_INITIALIZER);
+TR_OWN pthread_cond_t tr_any_changed TR_IS(PTHREAD_COND_INITIALIZER);
+TR_OWN uint64_t tr_any_turn;
+TR_OWN int tr_any_waiting;
 static void tr_any_wake(void) {
   if (!__atomic_load_n(&tr_any_waiting, __ATOMIC_ACQUIRE)) return;
   pthread_mutex_lock(&tr_any_lock);
@@ -5368,8 +5391,8 @@ typedef struct {
   int done, kept; /* kept: something will ask for its result */
   tr_thread state;
 } tr_task;
-static tr_task **tr_tasks;
-static size_t tr_ntasks, tr_cap_tasks;
+TR_OWN tr_task **tr_tasks;
+TR_OWN size_t tr_ntasks, tr_cap_tasks;
 
 static void *tr_task_run(void *arg) {
   tr_task *t = arg;

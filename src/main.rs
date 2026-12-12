@@ -2100,6 +2100,8 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                         let key = prog.with_extension("key");
                         if !(prog.exists() && std::fs::read_to_string(&key).is_ok_and(|k| k == made_of)) {
                             let _ = std::fs::remove_file(&key);
+                            // (Built for this run: quickly.)
+                            native::QUICK.store(true, std::sync::atomic::Ordering::Relaxed);
                             build_at(db, &prog, main)?;
                             let _ = std::fs::write(&key, &made_of);
                         }
@@ -2121,10 +2123,13 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             println!("{}", wasm::build(db, Path::new(dir), &rest[2..])?);
         }
         "build" => {
-            let [flag, out] = rest else { return Err("usage: caudle build -o FILE".into()) };
-            if flag != "-o" {
-                return Err("usage: caudle build -o FILE".into());
+            let quick = rest.iter().any(|a| a == "--quick");
+            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--quick").collect();
+            let [flag, out] = rest.as_slice() else { return Err("usage: caudle build -o FILE [--quick]".into()) };
+            if *flag != "-o" {
+                return Err("usage: caudle build -o FILE [--quick]".into());
             }
+            native::QUICK.store(quick, std::sync::atomic::Ordering::Relaxed);
             build(db, Path::new(out))?;
         }
         other => return Err(format!("unknown command `{other}`; run `caudle help`")),

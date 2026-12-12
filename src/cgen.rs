@@ -21,9 +21,9 @@
 use crate::check::*;
 use crate::db::Db;
 use crate::syntax::*;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-78";
+pub const VERSION: &str = "cgen-82";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -508,7 +508,7 @@ fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty, given: Given) -> Opti
         }
         for (_, g) in &given {
             if let Fixed::Here(name, n, caps) = g {
-                let head = format!("static int64_t {name}({});\n", params(n + caps, "v"));
+                let head = format!("TR_FN int64_t {name}({});\n", params(n + caps, "v"));
                 if !insts.heads.contains(&head) {
                     insts.heads.push_str(&head);
                 }
@@ -1681,8 +1681,10 @@ impl<'a> Gen<'a> {
                 // (One for the program: C lets a static be declared again
                 // by each function that names it.)
                 let name = format!("tc{}", *id & !crate::check::CONST);
-                if !self.statics.contains(&format!("static int64_t {name};\n")) {
-                    self.statics.push_str(&format!("static int64_t {name};\n"));
+                // (One for the whole program, in whichever part it is used.)
+                let own = if self.release { "TR_OWN" } else { "static" };
+                if !self.statics.contains(&format!("{own} int64_t {name};\n")) {
+                    self.statics.push_str(&format!("{own} int64_t {name};\n"));
                 }
                 // (Two parallel tasks may both find it unmade: one's is kept.)
                 let t = self.temp(&format!("__atomic_load_n(&{name}, __ATOMIC_ACQUIRE)"));
@@ -3236,7 +3238,9 @@ impl<'a> Gen<'a> {
             None if self.unbox => head(self.db, true, self.id),
             None => format!("int64_t tn_f{}({})", self.id, params(n, "v")),
         };
-        self.line(&format!("{}{head} {{", if self.release || self.lam.is_some() { "static " } else { "" }));
+        // (`TR_FN`: its own to the one file a program is, or shared between
+        // the parts a large one is compiled in.)
+        self.line(&format!("{}{head} {{", if self.release { "TR_FN " } else if self.lam.is_some() { "static " } else { "" }));
         for i in n..f.nlocals {
             self.line(&format!("  {} v{i} = {};", self.slots[i].c(), self.slots[i].zero()));
         }
@@ -3439,6 +3443,7 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
         c.push_str(&format!("extern int64_t tn_f{id}({});\n", params(arity(db, *id), "v")));
     }
     c.push_str(&call_helpers(true));
+    c.push_str("#ifdef TR_PARTS\n#define TR_FN __attribute__((visibility(\"hidden\")))\n#else\n#define TR_FN static\n#endif\n");
     let ids: Vec<usize> = db.fn_ids().into_iter().filter(|id| only.map_or(true, |o| o.contains(id))).collect();
     // What a page calls is called with words, so a browser build keeps them.
     let unbox = !visible;
@@ -3446,7 +3451,7 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
         // (Under its own name in the program's symbols, for a profiler.)
         let label: String = db.defs[id].item.name.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
         let named = if visible { String::new() } else { format!(" __asm__(\"caudle_{label}_{id}\")") };
-        c.push_str(&format!("static {}{named};\n", head(db, unbox, *id)));
+        c.push_str(&format!("\x01f{id}\x02 {}{named};\n", head(db, unbox, *id)));
     }
     // A function that takes or gives a value held out of the heap, as it is
     // called through a function value or by the runtime: with words. It is
@@ -3482,14 +3487,24 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
             c.push_str(&w);
         }
     }
-    let mut bodies = String::new();
+    // The code of each function, with the scope it is filed under: a large
+    // program is compiled in parts, a scope's functions together.
+    let mut bodies: Vec<(String, String, String)> = Vec::new();
+    let filed = |name: &str| -> String {
+        let mut at = name.split("::");
+        match (at.next(), at.next(), at.next()) {
+            (Some("std"), Some(m), Some(_)) => format!("std::{m}"),
+            (Some(a), Some(_), _) => a.to_string(),
+            _ => String::new(),
+        }
+    };
     INSTS.with(|i| *i.borrow_mut() = unbox.then(Insts::default));
     for id in &ids {
         let ItemKind::Fn(f) = &db.defs[id].item.kind else { unreachable!() };
         let mut g = Gen { db, release: true, unbox, id: *id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: ((*id as i64) << 24) - db.defs[id].item.line as i64, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: String::new(), own: None, fixed: Vec::new() };
         g.function(f);
         c.push_str(&g.statics);
-        bodies.push_str(&format!("// {}\n{}{}", db.defs[id].item.name, g.lambdas, g.out));
+        bodies.push((filed(&db.defs[id].item.name), format!("f{id}"), format!("// {}\n{}{}", db.defs[id].item.name, g.lambdas, g.out)));
     }
     // Each function with type parameters, for each choice of types found.
     let mut heads = String::new();
@@ -3502,23 +3517,83 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
         }) else {
             break;
         };
+        // (One written for a function written in place is filed with the
+        // function that wrote it, which is where that one's code is.)
+        let writer = fixed.iter().find_map(|(_, g)| match g {
+            Fixed::Here(name, ..) => name.strip_prefix("tn_l")?.split(|ch: char| !ch.is_ascii_digit()).next()?.parse::<usize>().ok(),
+            Fixed::Named(..) => None,
+        });
         let (ps, r) = shape_of(db, unbox, &def);
         let head = format!("{} tn_f{id}i{k}({})", r.c(), typed_params(&ps, &flat_of(db, unbox, &def)));
         // (Under its function's name in the program's symbols, with which
         // choice of types it is, for a profiler.)
         let label: String = db.defs[&id].item.name.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
         let named = if visible { String::new() } else { format!(" __asm__(\"caudle_{label}_{id}_for{k}\")") };
-        heads.push_str(&format!("static {head}{named};\n"));
+        heads.push_str(&format!("\x01f{id}i{k}\x02 {head}{named};\n"));
         let mut g = Gen { db, release: true, unbox, id, out: String::new(), statics: String::new(), callees: BTreeSet::new(), tmp: 0, lit: 0, withs: 0, nested: 0, loops: Vec::new(), ind: 0, tag: ((id as i64) << 24) - db.defs[&id].item.line as i64, at: 0, slots: Vec::new(), shaky: Vec::new(), refs: Vec::new(), owns: Vec::new(), mutp: Vec::new(), fn_muts: Vec::new(), ret: Repr::W, live: Vec::new(), hidden: 0, scopes: Vec::new(), loop_scopes: Vec::new(), hoisted: Vec::new(), fast: Vec::new(), lam: None, lambdas: String::new(), suffix: format!("i{k}"), own: Some(head), fixed };
         g.function(&def);
         c.push_str(&g.statics);
-        bodies.push_str(&format!("// {} for types\n{}{}", db.defs[&id].item.name, g.lambdas, g.out));
+        let under = writer.and_then(|w| db.defs.get(&w)).map_or(&db.defs[&id].item.name, |d| &d.item.name);
+        bodies.push((filed(under), format!("f{id}i{k}"), format!("// {} for types\n{}{}", db.defs[&id].item.name, g.lambdas, g.out)));
     }
     if let Some(insts) = INSTS.with(|i| i.borrow_mut().take()) {
         heads.push_str(&insts.heads);
     }
     c.push_str(&heads);
-    c.push_str(&bodies);
+    // A small function with no lambdas of its own is every part's own
+    // copy, so that calls of it are still put in line across parts.
+    let small_most = std::env::var("CAUDLE_SMALL_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(SMALL_BYTES);
+    let small: std::collections::HashSet<&str> = bodies.iter().filter(|b| b.2.len() <= small_most && b.2.matches("\nTR_FN ").count() == 1).map(|b| b.1.as_str()).collect();
+    let mut marked = String::with_capacity(c.len());
+    let mut rest = c.as_str();
+    while let Some(at) = rest.find('\x01') {
+        let end = at + rest[at..].find('\x02').unwrap();
+        marked.push_str(&rest[..at]);
+        marked.push_str(if small.contains(&rest[at + 1..end]) { "static" } else { "TR_FN" });
+        rest = &rest[end + 1..];
+    }
+    marked.push_str(rest);
+    let mut c = marked;
+    // Scopes into parts of about the same size, the largest first; a
+    // scope too large for one part, as runs of its functions.
+    let total: usize = bodies.iter().filter(|b| !small.contains(b.1.as_str())).map(|b| b.2.len()).sum();
+    // (CAUDLE_PART_BYTES: a small figure puts small programs in parts too, to test with.)
+    let per = std::env::var("CAUDLE_PART_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(PART_BYTES).max(1);
+    let want = (total / per).clamp(1, MAX_PARTS);
+    let fair = total / want + 1;
+    let mut so_far: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut group_of: Vec<(&str, usize)> = Vec::new();
+    let mut sizes: BTreeMap<(&str, usize), usize> = BTreeMap::new();
+    for (scope, key, text) in &bodies {
+        let run = so_far.entry(scope.as_str()).or_default();
+        let group = (scope.as_str(), *run / fair);
+        group_of.push(group);
+        if !small.contains(key.as_str()) {
+            *run += text.len();
+            *sizes.entry(group).or_default() += text.len();
+        }
+    }
+    let mut order: Vec<((&str, usize), usize)> = sizes.into_iter().collect();
+    order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let parts = want.min(order.len().max(1));
+    let mut load = vec![0usize; parts];
+    let mut part_of: BTreeMap<(&str, usize), usize> = BTreeMap::new();
+    for (group, size) in &order {
+        let k = (0..parts).min_by_key(|k| load[*k]).unwrap();
+        load[k] += size;
+        part_of.insert(*group, k);
+    }
+    for (_, key, text) in &bodies {
+        if small.contains(key.as_str()) {
+            c.push_str(&text.replacen("\nTR_FN ", "\nstatic ", 1));
+        }
+    }
+    for ((_, key, text), group) in bodies.iter().zip(&group_of) {
+        if !small.contains(key.as_str()) {
+            c.push_str(&format!("#if !defined(TR_PARTS) || TR_PIECE == {}\n{text}#endif\n", part_of[group]));
+        }
+    }
+    c.push_str("#if !defined(TR_PARTS) || TR_PIECE == 0\n");
     // Every function by id, for calls through a function value.
     let size = db.defs.keys().next_back().map_or(0, |m| m + 1);
     let callable: BTreeSet<usize> = ids.iter().chain(rust).copied().collect();
@@ -3528,5 +3603,12 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
     if let Some(main) = main {
         c.push_str(&format!("int main(int argc, char **argv) {{\n  tr_set_args(argc, argv);\n  tn_f{main}();\n  return 0;\n}}\n"));
     }
+    c.push_str(&format!("#endif\n// parts {parts}\n"));
     c
 }
+
+/// A program is compiled in parts of about this much generated C, and at
+/// most this many: each part is one run of the C compiler, all at once.
+const PART_BYTES: usize = 70_000;
+const MAX_PARTS: usize = 12;
+const SMALL_BYTES: usize = 1500;
