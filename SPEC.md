@@ -313,8 +313,8 @@ test money::percent_rounds_down {
 | `args()`, `env(name)` | Arguments after `--` under `caudle run`; an environment variable or `""`. |
 | `read_file(p)` → `result[text]`; `write_file(p, t)`, `append_file(p, t)` → `result[int]` | |
 | `file_exists(p)`, `list_dir(p)` → `result[list[text]]`, `remove_file(p)` → `result[int]` | |
-| `is_dir(p)`; `file_size(p)`, `file_modified(p)` (Unix seconds), `make_dir(p)` (with parents), `remove_dir(p)` (empty only), `rename_file(from, to)` → `result[int]` | |
-| `now()`, `clock()` | Unix seconds (int); monotonic seconds (float). `sleep(0.5)` waits (float seconds). |
+| `is_dir(p)`; `file_size(p)`, `file_modified(p)` (Unix seconds), `make_dir(p)` (with parents), `remove_dir(p)` (empty only), `rename_file(from, to)`, `truncate_file(p, length)` → `result[int]` | |
+| `now()`, `clock()` | Unix seconds (int); monotonic seconds (float). `sleep(0.5)` waits (float seconds). `flush()` writes out what was printed so far (output to a pipe or file is otherwise written when the program ends or the buffer fills). |
 | `fault(t)`, `exit(code)` | Stop with `fault: t` on stderr, exit code 2; exit with `code`. Either may stand where a value is wanted. |
 
 A fault under `caudle run` also names the function and line. Output printed before a fault is kept.
@@ -398,7 +398,7 @@ All of the above are plain names. Larger modules are called with their scope. `c
 | `sorted::` | Ordered map with int keys: `var m: sorted::Map[V] = sorted::new()`; `set(m, k, v)`, `remove`, `get(m, k, default)`, `find(m, k) -> option[V]`, `has`, `size`, `keys`, `values`, `entries`, `range(m, from, to)`, `first`, `last`, `at_or_after(m, k)`, `at_or_before(m, k)` (→ `option[(int, V)]`). Compare with `sorted::same(a, b)`, not `==`. |
 | `sorted_text::` | The same with text keys (byte order). |
 | `ordered::` | The same with any key: `ordered::Map[K, V]`, functions `where compare: fn(K, K) -> int` (found for the key type, or given last: `ordered::set(m, k, v, by_name)`). Keys are the same when `compare` gives 0. As fast as `sorted::`. |
-| `fs::` | Files a piece at a time: `open(p)`, `create(p)`, `append(p)` → `result[File]`; `read(f, n)` → `result[text]` ("" at end), `read_line(f)` → `result[option[text]]`, `write(f, t)`, `close(f)`; `each_line(p, |l| keep_going)`; `walk(dir)` → all files below; `copy(a, b)`, `remove_tree(dir)`; `join(dir, name)`, `base_name`, `dir_name`, `extension`. |
+| `fs::` | Files a piece at a time: `open(p)`, `create(p)`, `append(p)` → `result[File]`; `read(f, n)` → `result[text]` ("" at end), `read_line(f)` → `result[option[text]]`, `write(f, t)`, `seek(f, at)`, `seek_end(f)` → length, `sync(f)` (on disk), `close(f)`; `each_line(p, |l| keep_going)`; `walk(dir)` → all files below; `copy(a, b)`, `remove_tree(dir)`; `join(dir, name)`, `base_name`, `dir_name`, `extension`. |
 | `proc::` | `run(args)`, `run_with(args, stdin)`, `shell(line)` → `result[Output]` (`code`, `out`, `err`); `output(args)` → `result[text]` (error unless exit 0). No shell unless `shell`. |
 | `net::` | TCP: `connect(host, port)` → `result[Conn]`; `listen(host, port)` → `result[Listener]` (host `""` all addresses, port 0 any: `port(l)`), `accept(l)`; `read(c, n)` ("" when closed), `read_exact(c, n)`, `read_line(c)` → `result[option[text]]`, `read_all(c)`, `write(c, t)`, `close(c)`, `close_listener(l)`, `set_timeout(c, secs)`, `peer(c)`. |
 | `task::` | Threads: `let t = task::spawn(|| work(x))` → `Task[T]`, `join(t)` → `T` (once), `join_all(ts)`, `is_done(t)`; `task::start(|| serve(c))` for one nobody joins. A task has its own copy of everything it changes and sees contexts as at its start; share through channels. A fault in any task ends the program; `main` returning ends it too. Only in a built program (`caudle run` builds one when `main` reaches these); a `test` cannot start tasks. |

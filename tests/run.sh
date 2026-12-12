@@ -1316,6 +1316,10 @@ mkdir -p "$W/io1" "$W/io2" "$W/io3"
 "$T" --db "$W/io.db" build -o "$W/iop" > /dev/null 2>&1 && "$W/iop" "$W/io3" 2>&1 | sed "s|$W/io3|ROOT|g" > "$W/io3.out"
 cmp -s "$W/io1.out" tests/io_files.out && cmp -s "$W/io2.out" tests/io_files.out && cmp -s "$W/io3.out" tests/io_files.out
 reg $? "files read and written a piece at a time, directories, renaming, processes"
+rm -rf "$W/seek.db"; "$T" --db "$W/seek.db" put tests/io_seek.cdl > /dev/null 2>&1; mkdir -p "$W/sk"
+want='first|012a 8 89 10|2abc6|4 012a err("cannot truncate the file: No such file or directory")|ok()|'
+[ "$("$T" --db "$W/seek.db" run --interp --no-warm -- "$W/sk" 2>&1 | tr '\n' '|')" = "$want" ] && [ "$("$T" --db "$W/seek.db" run -- "$W/sk" 2>&1 | tr '\n' '|')" = "$want" ]
+reg $? "seek, sync, truncate and flush"
 # Tasks, channels and sockets: a built program, and `caudle run`, which builds one.
 rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_tasks.cdl > /dev/null 2>&1
 "$T" --db "$W/task.db" build -o "$W/taskp" > /dev/null 2>&1

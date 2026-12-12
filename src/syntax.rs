@@ -1150,6 +1150,9 @@ impl Parser {
             self.p += 1;
             let name = self.def_name("an enum name")?;
             // `enum Name[T] { ... }`: types chosen where it is used.
+            if leaf(&name).starts_with('_') {
+                return Err(format!("line {line}: a type's name starts with a capital letter, so `{}` cannot be one: a enum has no private form (say in its comment that it is internal)", leaf(&name)));
+            }
             let tparams = self.type_params(line, "an enum", "enum", &name)?;
             self.tparams = tparams.clone();
             let variants = (|| {
@@ -1237,6 +1240,9 @@ impl Parser {
             self.p += 1;
             let name = self.def_name("a struct name")?;
             // `struct Name[T, U] { ... }`: types chosen where it is used.
+            if leaf(&name).starts_with('_') {
+                return Err(format!("line {line}: a type's name starts with a capital letter, so `{}` cannot be one: a struct has no private form (say in its comment that it is internal)", leaf(&name)));
+            }
             let tparams = self.type_params(line, "a struct", "struct", &name)?;
             self.tparams = tparams.clone();
             let fields = (|| {

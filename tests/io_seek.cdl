@@ -1,0 +1,23 @@
+fn go(dir: text) -> result {
+  let p = fs::join(dir, "seek.bin")
+  let f = fs::create(p)?
+  fs::write(f, "0123456789")?
+  fs::sync(f)?
+  fs::seek(f, 3)?
+  fs::write(f, "abc")?
+  fs::close(f)?
+  let g = fs::open(p)?
+  print(fs::read(g, 4)?, fs::seek(g, 8)?, fs::read(g, 10)?, fs::seek_end(g)?)
+  fs::seek(g, 2)?
+  print(fs::read(g, 5)?)
+  fs::close(g)?
+  print(truncate_file(p, 4)?, read_file(p)?, truncate_file(p + ".none", 1))
+  remove_file(p)?
+  return ok()
+}
+
+fn main() {
+  print("first")
+  flush()
+  print(go(args()[0]))
+}

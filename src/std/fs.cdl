@@ -145,3 +145,21 @@ fn remove_tree(dir: text) -> result {
   remove_dir(dir)?
   return ok()
 }
+
+
+// Moves to byte `at` of the file, counted from its start; the next read or write is there. Gives the place.
+fn seek(f: File, at: int) -> result[int] {
+  if at < 0 { return err("fs::seek: the place is negative") }
+  return h_seek(f.handle, at)
+}
+
+// Moves to the end of the file and gives its length.
+fn seek_end(f: File) -> result[int] {
+  return h_seek(f.handle, -1)
+}
+
+// Returns once everything written to the file has reached the disk.
+fn sync(f: File) -> result {
+  h_sync(f.handle)?
+  return ok()
+}

@@ -4357,6 +4357,10 @@ API int64_t tr_h_read(int64_t h, int64_t n) { (void)h; (void)n; return tr_no_io(
 API int64_t tr_h_read_line(int64_t h) { (void)h; return tr_no_io(); }
 API int64_t tr_h_write(int64_t h, int64_t t) { (void)h; (void)t; return tr_no_io(); }
 API int64_t tr_h_close(int64_t h) { (void)h; return tr_no_io(); }
+API int64_t tr_h_seek(int64_t h, int64_t p) { (void)h; (void)p; return tr_no_io(); }
+API int64_t tr_h_sync(int64_t h) { (void)h; return tr_no_io(); }
+API int64_t tr_truncate_file(int64_t p, int64_t n) { (void)p; (void)n; return tr_no_io(); }
+API int64_t tr_flush(void) { return 0; }
 API int64_t tr_h_timeout(int64_t h, int64_t s) { (void)h; (void)s; return tr_no_io(); }
 API int64_t tr_tcp_connect(int64_t h, int64_t p) { (void)h; (void)p; return tr_no_io(); }
 API int64_t tr_tcp_listen(int64_t h, int64_t p) { (void)h; (void)p; return tr_no_io(); }
@@ -4612,6 +4616,40 @@ API int64_t tr_h_close(int64_t hn) {
   free(h->buf);
   free(h);
   return r == 0 ? tr_ok(1, 0) : tr_io_err("cannot close", code);
+}
+
+/* Moves to a place in a file, counted from its start (a negative one:
+ * its end); gives the place. What was read ahead is dropped. */
+API int64_t tr_h_seek(int64_t hn, int64_t pos) {
+  tr_handle *h = tr_handle_open(hn, "seek");
+  off_t at = pos < 0 ? lseek(h->fd, 0, SEEK_END) : lseek(h->fd, (off_t)pos, SEEK_SET);
+  if (at < 0) return tr_io_err("cannot move in the file", errno);
+  h->at = h->len = 0;
+  return tr_ok((int64_t)at, 0);
+}
+
+/* Returns once what was written has reached the disk. */
+API int64_t tr_h_sync(int64_t hn) {
+  tr_handle *h = tr_handle_open(hn, "sync");
+#ifdef F_FULLFSYNC
+  if (fcntl(h->fd, F_FULLFSYNC) == 0) return tr_ok(1, 0);
+#endif
+  return fsync(h->fd) == 0 ? tr_ok(1, 0) : tr_io_err("cannot sync", errno);
+}
+
+API int64_t tr_truncate_file(int64_t pw, int64_t n) {
+  if (n < 0) return tr_io_err("truncate_file: the length is negative", 0);
+  char *path = tr_cstr(pw);
+  int r = truncate(path, (off_t)n);
+  int code = errno;
+  tr_free_block(path);
+  return r == 0 ? tr_ok(n, 0) : tr_io_err("cannot truncate the file", code);
+}
+
+/* What was printed so far is written out now (a server's log, a prompt). */
+API int64_t tr_flush(void) {
+  fflush(stdout);
+  return 0;
 }
 
 /* How long a read or write on a connection may wait; 0 for ever. */
