@@ -1,0 +1,312 @@
+// Tests for std::kv. Every call is written `kv::NAME`, which reaches the module both while it is developed as scope `kv` and once installed as `std::kv`.
+scope kv_tests
+
+// A fresh store path under kv_test_files/ (relative to where caudle runs), with no file left from an earlier run.
+fn _test_path(name: text) -> text {
+  if !is_dir("kv_test_files") { let _ = make_dir("kv_test_files") }
+  let p = "kv_test_files/" + name + ".kv"
+  if file_exists(p) { let _ = remove_file(p) }
+  if file_exists(p + ".compact") { let _ = remove_file(p + ".compact") }
+  return p
+}
+
+fn _test_done(p: text) {
+  let _ = remove_file(p)
+}
+
+// Every byte value, twice, with line breaks and zeros.
+fn _test_binary() -> text {
+  var xs: list[int] = []
+  for i in 0..512 { push(xs, i % 256) }
+  return from_bytes(xs) + "\n\r\0"
+}
+
+// A file with byte i changed.
+fn _test_flip(p: text, i: int) {
+  let d = ok_or(read_file(p), "")
+  let _ = write_file(p, substr(d, 0, i) + chr((ord(d, i) + 1) % 256) + substr(d, i + 1, len(d)))
+}
+
+test kv_tests::put_get_delete_overwrite {
+  let p = _test_path("basic")
+  var s = kv::open(p)?
+  expect kv::count(s) == 0
+  expect kv::get(s, "a") == none
+  kv::put(s, "a", "1")?
+  kv::put(s, "b", "2")?
+  expect kv::get(s, "a") == some("1")
+  expect kv::has(s, "b")
+  kv::put(s, "a", "one")?
+  expect kv::get(s, "a") == some("one")
+  expect kv::count(s) == 2
+  expect kv::delete(s, "b")? == true
+  expect kv::delete(s, "b")? == false
+  expect kv::delete(s, "zzz")? == false
+  expect !kv::has(s, "b")
+  expect kv::get(s, "b") == none
+  expect kv::count(s) == 1
+  kv::close(s)?
+  expect !is_ok(kv::put(s, "c", "3"))
+  expect kv::get(s, "a") == some("one")
+  _test_done(p)
+}
+
+test kv_tests::reopen_finds_everything {
+  let p = _test_path("reopen")
+  var s = kv::open(p)?
+  for i in 0..300 { kv::put(s, "key" + str(i), "value " + str(i * i))? }
+  for i in 0..300 { if i % 3 == 0 { expect kv::delete(s, "key" + str(i))? } }
+  kv::put(s, "key1", "changed")?
+  kv::close(s)?
+  var t = kv::open(p)?
+  expect kv::count(t) == 200
+  expect kv::get(t, "key1") == some("changed")
+  expect kv::get(t, "key2") == some("value 4")
+  expect kv::get(t, "key3") == none
+  expect kv::get(t, "key297") == none
+  expect kv::get(t, "key298") == some("value " + str(298 * 298))
+  expect kv::entries(t) == kv::entries(s)
+  kv::close(t)?
+  _test_done(p)
+}
+
+test kv_tests::binary_keys_and_values {
+  let p = _test_path("binary")
+  let b = _test_binary()
+  var s = kv::open(p)?
+  kv::put(s, b, b + b)?
+  kv::put(s, "\0", "\0\0")?
+  kv::put(s, "line\nbreak", "x\ny\r\n")?
+  kv::close(s)?
+  var t = kv::open(p)?
+  expect kv::get(t, b) == some(b + b)
+  expect kv::get(t, "\0") == some("\0\0")
+  expect kv::get(t, "line\nbreak") == some("x\ny\r\n")
+  expect kv::keys(t)[0] == "\0"
+  expect kv::count(t) == 3
+  kv::close(t)?
+  _test_done(p)
+}
+
+test kv_tests::empty_key_and_empty_value {
+  let p = _test_path("empty")
+  var s = kv::open(p)?
+  kv::put(s, "", "empty key")?
+  kv::put(s, "empty value", "")?
+  kv::close(s)?
+  var t = kv::open(p)?
+  expect kv::get(t, "") == some("empty key")
+  expect kv::get(t, "empty value") == some("")
+  expect kv::has(t, "")
+  expect kv::keys(t) == ["", "empty value"]
+  expect kv::delete(t, "")?
+  kv::close(t)?
+  var u = kv::open(p)?
+  expect !kv::has(u, "")
+  expect kv::count(u) == 1
+  kv::close(u)?
+  _test_done(p)
+}
+
+test kv_tests::range_and_prefix {
+  let p = _test_path("range")
+  var s = kv::open(p)?
+  for k in ["user:2", "user:10", "item:1", "user:1", "usex", "use", "item:2", "z"] { kv::put(s, k, "v" + k)? }
+  expect kv::keys(s) == ["item:1", "item:2", "use", "user:1", "user:10", "user:2", "usex", "z"]
+  expect kv::keys_with_prefix(s, "user:") == ["user:1", "user:10", "user:2"]
+  expect kv::keys_with_prefix(s, "use") == ["use", "user:1", "user:10", "user:2", "usex"]
+  expect kv::keys_with_prefix(s, "nothing") == []
+  expect kv::keys_with_prefix(s, "") == kv::keys(s)
+  expect kv::range(s, "item:2", "user:10") == [("item:2", "vitem:2"), ("use", "vuse"), ("user:1", "vuser:1")]
+  expect kv::range(s, "user:2", "user:2") == []
+  expect kv::range(s, "a", "b") == []
+  expect len(kv::range(s, "", "zz")) == 8
+  expect kv::entries(s)[7] == ("z", "vz")
+  kv::close(s)?
+  _test_done(p)
+}
+
+test kv_tests::batch_is_atomic {
+  let p = _test_path("batch")
+  var s = kv::open(p)?
+  kv::put(s, "keep", "1")?
+  kv::put(s, "gone", "2")?
+  let before = file_size(p)?
+  kv::batch(s, [kv::Op.Put("a", "A"), kv::Op.Delete("gone"), kv::Op.Put("b", "B"), kv::Op.Put("a", "A2")])?
+  kv::close(s)?
+  let full = read_file(p)?
+  var t = kv::open(p)?
+  expect kv::keys(t) == ["a", "b", "keep"]
+  expect kv::get(t, "a") == some("A2")
+  kv::close(t)?
+  // The batch record cut anywhere: none of it.
+  for cut in before..len(full) {
+    write_file(p, substr(full, 0, cut))?
+    var u = kv::open(p)?
+    expect kv::keys(u) == ["gone", "keep"]
+    kv::close(u)?
+  }
+  _test_done(p)
+}
+
+test kv_tests::compaction_keeps_contents_and_shrinks {
+  let p = _test_path("compact")
+  var s = kv::open(p)?
+  kv::set_auto_compact(s, 0)
+  for round in 0..5 {
+    for i in 0..100 { kv::put(s, "k" + str(i), "round " + str(round) + " " + str(i))? }
+  }
+  for i in 0..50 { let _ = kv::delete(s, "k" + str(i * 2))? }
+  let big = file_size(p)?
+  let before = kv::entries(s)
+  kv::compact(s)?
+  let small = file_size(p)?
+  expect small < big / 5
+  expect small == kv::log_bytes(s)
+  expect kv::entries(s) == before
+  expect !file_exists(p + ".compact")
+  // Writes after compaction go to the new file.
+  kv::put(s, "after", "yes")?
+  kv::close(s)?
+  var t = kv::open(p)?
+  expect kv::count(t) == 51
+  expect kv::get(t, "after") == some("yes")
+  expect kv::get(t, "k1") == some("round 4 1")
+  kv::close(t)?
+  _test_done(p)
+}
+
+test kv_tests::auto_compaction {
+  let p = _test_path("auto")
+  var s = kv::open(p)?
+  kv::set_auto_compact(s, 10000)
+  for i in 0..2000 { kv::put(s, "k" + str(i % 10), "value " + str(i))? }
+  expect file_size(p)? < 25000
+  kv::close(s)?
+  var t = kv::open(p)?
+  expect kv::count(t) == 10
+  expect kv::get(t, "k9") == some("value 1999")
+  kv::close(t)?
+  _test_done(p)
+}
+
+test kv_tests::torn_last_record_every_offset {
+  let p = _test_path("torn")
+  var s = kv::open(p)?
+  kv::put(s, "a", "first")?
+  kv::put(s, "b", _test_binary())?
+  let before = file_size(p)?
+  kv::put(s, "c", "third value")?
+  kv::close(s)?
+  let full = read_file(p)?
+  for cut in before..len(full) {
+    write_file(p, substr(full, 0, cut))?
+    var u = kv::open(p)?
+    expect kv::keys(u) == ["a", "b"]
+    expect kv::get(u, "b") == some(_test_binary())
+    // The torn end is dropped by the next write.
+    kv::put(u, "d", "4")?
+    kv::close(u)?
+    var w = kv::open(p)?
+    expect kv::keys(w) == ["a", "b", "d"]
+    kv::close(w)?
+  }
+  // A torn header of a new file: an empty store.
+  write_file(p, "CDLK")?
+  var e = kv::open(p)?
+  expect kv::count(e) == 0
+  kv::put(e, "x", "y")?
+  kv::close(e)?
+  var e2 = kv::open(p)?
+  expect kv::get(e2, "x") == some("y")
+  kv::close(e2)?
+  // Zeros at the end (a crash after the size grew, before the data): ignored.
+  write_file(p, full + "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0")?
+  var z = kv::open(p)?
+  expect kv::count(z) == 3
+  kv::close(z)?
+  _test_done(p)
+}
+
+test kv_tests::damage_in_the_middle_is_an_error {
+  let p = _test_path("flip")
+  var s = kv::open(p)?
+  kv::put(s, "a", "first value")?
+  let second = file_size(p)?
+  kv::put(s, "b", "second value")?
+  let third = file_size(p)?
+  kv::put(s, "c", "third value")?
+  kv::close(s)?
+  let full = read_file(p)?
+  // Every byte of the first two records, header and payload.
+  for i in 8..third {
+    write_file(p, full)?
+    _test_flip(p, i)
+    expect !is_ok(kv::open(p))
+  }
+  // A flipped byte in the last record looks like a torn write: that record is dropped.
+  write_file(p, full)?
+  _test_flip(p, len(full) - 2)
+  var t = kv::open(p)?
+  expect kv::keys(t) == ["a", "b"]
+  kv::close(t)?
+  // Not a store at all.
+  write_file(p, "hello world, not a store")?
+  expect !is_ok(kv::open(p))
+  expect second > 8
+  _test_done(p)
+}
+
+test kv_tests::large_value {
+  let p = _test_path("large")
+  var parts: list[text] = []
+  for i in 0..20000 { push(parts, _test_binary()) }
+  let v = join(parts, "")
+  expect len(v) > 10000000
+  var s = kv::open(p)?
+  kv::put(s, "big", v)?
+  kv::put(s, "small", "s")?
+  kv::close(s)?
+  var t = kv::open(p)?
+  expect kv::get(t, "big") == some(v)
+  expect kv::get(t, "small") == some("s")
+  kv::compact(t)?
+  kv::close(t)?
+  var u = kv::open(p)?
+  expect kv::get(u, "big") == some(v)
+  kv::close(u)?
+  _test_done(p)
+}
+
+test kv_tests::typed_helpers {
+  let p = _test_path("typed")
+  var s = kv::open(p)?
+  kv::put_int(s, "n", -42)?
+  kv::put(s, "t", "not a number")?
+  kv::put_json(s, "j", json::parse("{\"a\": [1, 2, \"x\"]}")?)?
+  kv::close(s)?
+  var t = kv::open(p)?
+  expect kv::get_int(t, "n") == some(-42)
+  expect kv::get_int(t, "t") == none
+  expect kv::get_int(t, "missing") == none
+  let j = kv::get_json(t, "j")?
+  expect json::as_int(json::at(j, "a[1]")?)? == 2
+  expect kv::get_json(t, "t") == none
+  kv::close(t)?
+  _test_done(p)
+}
+
+test kv_tests::two_stores_one_writer {
+  let p = _test_path("two")
+  var w = kv::open(p)?
+  kv::put(w, "a", "1")?
+  let r = kv::open(p)?
+  kv::put(w, "b", "2")?
+  kv::compact(w)?
+  kv::put(w, "c", "3")?
+  expect kv::keys(r) == ["a"]
+  kv::close(w)?
+  let r2 = kv::open(p)?
+  expect kv::keys(r2) == ["a", "b", "c"]
+  _test_done(p)
+}

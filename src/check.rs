@@ -3014,6 +3014,11 @@ impl<'a> Ck<'a> {
                 let ret = self.ret.clone();
                 match v {
                     Some(x) => {
+                        if let EK::Call(n, _, _) = &x.kind {
+                            if matches!(n.as_str(), "fault" | "exit") {
+                                return e(line, format!("`{n}` ends the program and gives no value to return: write `{n}(...)` without `return`"));
+                            }
+                        }
                         if ret == Ty::Unit {
                             if matches!(x.kind, EK::Call(..)) {
                                 return e(line, "this function returns nothing, so its `return` takes no value: to end after a call that returns nothing too, write the call on its own line and `return` on the next (or, if the function is to return what the call does, add `-> type` to its signature)".into());
@@ -3862,6 +3867,11 @@ impl<'a> Ck<'a> {
                 let ret = self.ret.clone();
                 match v {
                     Some(x) => {
+                        if let EK::Call(n, _, _) = &x.kind {
+                            if matches!(n.as_str(), "fault" | "exit") {
+                                return e(line, format!("`{n}` ends the program and gives no value to return: write `{n}(...)` without `return`"));
+                            }
+                        }
                         if ret == Ty::Unit {
                             if matches!(x.kind, EK::Call(..)) {
                                 return e(line, "this function returns nothing, so its `return` takes no value: to end after a call that returns nothing too, write the call on its own line and `return` on the next (or, if the function is to return what the call does, add `-> type` to its signature)".into());

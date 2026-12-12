@@ -1,0 +1,1087 @@
+scope std::http
+
+// An HTTP request as a server's handler sees it. `path` is percent-decoded; `target` is the request-target as sent; `query` holds the decoded query parameters (the last of repeated names wins); header names are lower-cased (repeated headers joined with ", "); `params` are filled by `route` from patterns like `/users/:id`; `peer` is the client's `address:port` ("" when parsed from text).
+struct Request { method: text, target: text, path: text, query: map[text, text], headers: map[text, text], body: text, version: text, params: map[text, text], peer: text }
+
+// An HTTP response. A server writes header names as given; a client gives them lower-cased.
+struct Response { status: int, headers: map[text, text], body: text }
+
+// A parsed `http://` or `https://` URL. `query` is the raw text after `?` (decode with `parse_query`); `port` is the default for the scheme when none is written.
+struct Url { scheme: text, host: text, port: int, path: text, query: text, fragment: text }
+
+// Client options: `timeout` is the limit in seconds for the whole exchange (0.0 for none); redirects (301, 302, 303, 307, 308) are followed up to `max_redirects` when `follow_redirects`.
+struct Options { timeout: float, follow_redirects: bool, max_redirects: int }
+
+// Server limits: bytes of request line plus headers (else 431), bytes of body (else 413), and seconds a connection may sit idle or a read may wait (0.0 for ever).
+struct Limits { max_header: int, max_body: int, idle_timeout: float }
+
+// A route for `route`: `method` ("" or "*" for any) and a pattern of `/`-separated parts where `:name` matches one part and a final `*name` the rest.
+struct Route { method: text, pattern: text, handler: fn(Request) -> Response }
+
+// Internal: buffered input, from a connection, or from a text alone (`conn` none). `buf` from `pos` on is what has arrived and not been used.
+struct Reader { conn: option[net::Conn], buf: text, pos: int, eof: bool, deadline: float }
+
+// The reason phrase for a status code ("Unknown" for codes it does not know).
+fn status_text(code: int) -> text {
+  match code {
+    100 { return "Continue" }
+    101 { return "Switching Protocols" }
+    200 { return "OK" }
+    201 { return "Created" }
+    202 { return "Accepted" }
+    204 { return "No Content" }
+    206 { return "Partial Content" }
+    301 { return "Moved Permanently" }
+    302 { return "Found" }
+    303 { return "See Other" }
+    304 { return "Not Modified" }
+    307 { return "Temporary Redirect" }
+    308 { return "Permanent Redirect" }
+    400 { return "Bad Request" }
+    401 { return "Unauthorized" }
+    403 { return "Forbidden" }
+    404 { return "Not Found" }
+    405 { return "Method Not Allowed" }
+    408 { return "Request Timeout" }
+    409 { return "Conflict" }
+    410 { return "Gone" }
+    411 { return "Length Required" }
+    413 { return "Content Too Large" }
+    414 { return "URI Too Long" }
+    415 { return "Unsupported Media Type" }
+    422 { return "Unprocessable Content" }
+    429 { return "Too Many Requests" }
+    431 { return "Request Header Fields Too Large" }
+    500 { return "Internal Server Error" }
+    501 { return "Not Implemented" }
+    502 { return "Bad Gateway" }
+    503 { return "Service Unavailable" }
+    504 { return "Gateway Timeout" }
+    505 { return "HTTP Version Not Supported" }
+    else { return "Unknown" }
+  }
+}
+
+// The value of a header, looking its name up without regard to case.
+fn header(headers: map[text, text], name: text) -> option[text] {
+  match lookup(headers, name) {
+    some(v) { return some(v) }
+    none { }
+  }
+  let want = lower(name)
+  for (k, v) in entries(headers) {
+    if lower(k) == want { return some(v) }
+  }
+  return none
+}
+
+// Whether a header is present, its name compared without regard to case.
+fn has_header(headers: map[text, text], name: text) -> bool {
+  return is_some(header(headers, name))
+}
+
+// Sets a header in place, replacing any whose name differs only in case.
+fn set_header(mut headers: map[text, text], name: text, value: text) {
+  let want = lower(name)
+  for k in keys(headers) {
+    if lower(k) == want && k != name { remove(headers, k) }
+  }
+  headers[name] = value
+}
+
+// The response with a header set (replacing one whose name differs only in case).
+fn with_header(r: Response, name: text, value: text) -> Response {
+  var out = r
+  set_header(out.headers, name, value)
+  return out
+}
+
+// Whether a byte may appear in a header name or method (an RFC 9110 token character).
+fn _is_tchar(c: int) -> bool {
+  if is_alpha(c) || is_digit(c) { return true }
+  return contains("!#$%&'*+-.^_`|~", chr(c))
+}
+
+// Whether t is a non-empty token.
+fn _is_token(t: text) -> bool {
+  if t == "" { return false }
+  for i in 0..len(t) {
+    if !_is_tchar(ord(t, i)) { return false }
+  }
+  return true
+}
+
+// Whether a header value can be sent as it is: no CR, LF or NUL.
+fn _safe_value(v: text) -> bool {
+  return !contains(v, "\r") && !contains(v, "\n") && !contains(v, "\0")
+}
+
+// The hex digit for 0 to 15, upper case.
+fn _hex_digit(d: int) -> text {
+  return substr("0123456789ABCDEF", d, d + 1)
+}
+
+// The value of a hex digit byte, or -1.
+fn _hex_value(c: int) -> int {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+  if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+  return -1
+}
+
+// t with every byte except letters, digits and `-._~` written as %XX.
+fn url_encode(t: text) -> text {
+  var out: list[text] = []
+  var start = 0
+  for i in 0..len(t) {
+    let c = ord(t, i)
+    if is_alpha(c) || is_digit(c) || c == '-' || c == '.' || c == '_' || c == '~' { continue }
+    if start < i { push(out, substr(t, start, i)) }
+    push(out, "%" + _hex_digit(c >> 4) + _hex_digit(c & 15))
+    start = i + 1
+  }
+  if start == 0 { return t }
+  push(out, substr(t, start, len(t)))
+  return join(out, "")
+}
+
+// t with %XX sequences decoded (a `%` not followed by two hex digits is kept as it is); `+` is left alone.
+fn url_decode(t: text) -> text {
+  return _decode(t, false)
+}
+
+// Decodes %XX, and `+` as a space when plus is true.
+fn _decode(t: text, plus: bool) -> text {
+  if !contains(t, "%") && (!plus || !contains(t, "+")) { return t }
+  var out: list[int] = []
+  reserve(out, len(t))
+  var i = 0
+  let n = len(t)
+  while i < n {
+    let c = ord(t, i)
+    if c == '%' && i + 2 < n && _hex_value(ord(t, i + 1)) >= 0 && _hex_value(ord(t, i + 2)) >= 0 {
+      push(out, _hex_value(ord(t, i + 1)) * 16 + _hex_value(ord(t, i + 2)))
+      i += 3
+    } else if c == '+' && plus {
+      push(out, ' ')
+      i += 1
+    } else {
+      push(out, c)
+      i += 1
+    }
+  }
+  return from_bytes(out)
+}
+
+// The `name=value&...` pairs of a query string or form body, decoded (`+` is a space); the last of repeated names wins; a name without `=` gets "".
+fn parse_query(q: text) -> map[text, text] {
+  var out: map[text, text] = {}
+  if q == "" { return out }
+  for part in split(q, "&") {
+    if part == "" { continue }
+    let (k, v) = split_once(part, "=")
+    out[_decode(k, true)] = _decode(v, true)
+  }
+  return out
+}
+
+// The fields of an `application/x-www-form-urlencoded` body (the same as `parse_query`).
+fn form_decode(body: text) -> map[text, text] {
+  return parse_query(body)
+}
+
+// A map written as `name=value&...`, each part encoded with `url_encode`; for query strings and form bodies.
+fn form_encode(fields: map[text, text]) -> text {
+  var out: list[text] = []
+  for (k, v) in entries(fields) { push(out, url_encode(k) + "=" + url_encode(v)) }
+  return join(out, "&")
+}
+
+// The parts of an `http://host[:port]/path?query#fragment` URL (or https); IPv6 hosts are written in brackets; user info is refused.
+fn parse_url(url: text) -> result[Url] {
+  let (scheme_raw, rest0) = split_once(url, "://")
+  if rest0 == "" && !contains(url, "://") { return err("not an absolute URL: " + url) }
+  let scheme = lower(scheme_raw)
+  if scheme != "http" && scheme != "https" { return err("unsupported URL scheme \"" + scheme_raw + "\" (only http and https)") }
+  var rest = rest0
+  var fragment = ""
+  let hash = find(rest, "#")
+  if hash >= 0 {
+    fragment = substr(rest, hash + 1, len(rest))
+    rest = substr(rest, 0, hash)
+  }
+  var cut = len(rest)
+  for i in 0..len(rest) {
+    let c = ord(rest, i)
+    if c == '/' || c == '?' { cut = i; break }
+  }
+  let authority = substr(rest, 0, cut)
+  let tail = substr(rest, cut, len(rest))
+  if contains(authority, "@") { return err("URLs with user info are not supported: " + url) }
+  if authority == "" { return err("no host in URL: " + url) }
+  var host = authority
+  var port_text = ""
+  if starts_with(authority, "[") {
+    let close = find(authority, "]")
+    if close < 0 { return err("unclosed [ in host: " + url) }
+    host = substr(authority, 1, close)
+    let after = substr(authority, close + 1, len(authority))
+    if after != "" {
+      if !starts_with(after, ":") { return err("bad host in URL: " + url) }
+      port_text = substr(after, 1, len(after))
+    }
+  } else {
+    let colon = find(authority, ":")
+    if colon >= 0 {
+      host = substr(authority, 0, colon)
+      port_text = substr(authority, colon + 1, len(authority))
+    }
+  }
+  if host == "" { return err("no host in URL: " + url) }
+  for i in 0..len(host) {
+    let c = ord(host, i)
+    if c <= ' ' || c >= 127 { return err("bad byte in host: " + url) }
+  }
+  var port = if scheme == "https" { 443 } else { 80 }
+  if port_text != "" {
+    if !is_digits(port_text) || len(port_text) > 5 { return err("bad port in URL: " + url) }
+    port = parse_int(port_text)
+    if port < 1 || port > 65535 { return err("port out of range in URL: " + url) }
+  }
+  let (path, query) = split_once(tail, "?")
+  let p = if path == "" { "/" } else { path }
+  for i in 0..len(tail) {
+    let c = ord(tail, i)
+    if c <= ' ' || c == 127 { return err("URL has a space or control byte in its path or query: " + url) }
+  }
+  return ok(Url { scheme: scheme, host: host, port: port, path: p, query: query, fragment: fragment })
+}
+
+// The URL as text, without its fragment; the port is left out when it is the scheme's default.
+fn url_text(u: Url) -> text {
+  return u.scheme + "://" + _host_port(u) + _target(u)
+}
+
+// `host` or `host:port` as a Host header writes it.
+fn _host_port(u: Url) -> text {
+  let h = if contains(u.host, ":") { "[" + u.host + "]" } else { u.host }
+  let default_port = if u.scheme == "https" { 443 } else { 80 }
+  if u.port == default_port { return h }
+  return h + ":" + str(u.port)
+}
+
+// The request-target: path and query.
+fn _target(u: Url) -> text {
+  if u.query == "" { return u.path }
+  return u.path + "?" + u.query
+}
+
+// Where a Location header leads from the URL `base`: absolute, scheme-relative, absolute path, or relative path.
+fn resolve_url(base: Url, location: text) -> result[Url] {
+  if contains(location, "://") { return parse_url(location) }
+  if starts_with(location, "//") { return parse_url(base.scheme + ":" + location) }
+  var u = base
+  u.fragment = ""
+  var loc = location
+  let hash = find(loc, "#")
+  if hash >= 0 { loc = substr(loc, 0, hash) }
+  let (path, query) = split_once(loc, "?")
+  if path == "" {
+    u.query = query
+    return ok(u)
+  }
+  if starts_with(path, "/") {
+    u.path = path
+  } else {
+    let slash = _last_slash(base.path)
+    u.path = substr(base.path, 0, slash + 1) + path
+  }
+  u.query = query
+  return ok(u)
+}
+
+// The position of the last `/` in t, or -1.
+fn _last_slash(t: text) -> int {
+  var i = len(t) - 1
+  while i >= 0 {
+    if ord(t, i) == '/' { return i }
+    i -= 1
+  }
+  return -1
+}
+
+// A response with a `text/plain` body.
+fn text_response(status: int, body: text) -> Response {
+  return Response { status: status, headers: {"Content-Type": "text/plain; charset=utf-8"}, body: body }
+}
+
+// A response with a JSON body.
+fn json_response(status: int, value: json::Value) -> Response {
+  return Response { status: status, headers: {"Content-Type": "application/json"}, body: json::to_text(value) }
+}
+
+// A response with an HTML body.
+fn html_response(status: int, body: text) -> Response {
+  return Response { status: status, headers: {"Content-Type": "text/html; charset=utf-8"}, body: body }
+}
+
+// A 302 Found response pointing at location.
+fn redirect(location: text) -> Response {
+  return redirect_with(302, location)
+}
+
+// A redirect with the given status (301, 302, 303, 307 or 308).
+fn redirect_with(status: int, location: text) -> Response {
+  return Response { status: status, headers: {"Location": location, "Content-Type": "text/plain; charset=utf-8"}, body: status_text(status) + ": " + location + "\n" }
+}
+
+// A plain 404 Not Found response.
+fn not_found() -> Response {
+  return text_response(404, "Not Found\n")
+}
+
+// A plain response with the status and its reason phrase as the body.
+fn error_response(status: int) -> Response {
+  return text_response(status, str(status) + " " + status_text(status) + "\n")
+}
+
+// Whether a response to this status carries no body (1xx, 204, 304).
+fn _no_body_status(status: int) -> bool {
+  return (status >= 100 && status < 200) || status == 204 || status == 304
+}
+
+// The bytes a server sends for a response: the body left out for HEAD, Content-Length always set (except 1xx/204/304), `Connection: close` unless keep_alive; a `Transfer-Encoding: chunked` header given by the handler sends the body in chunks. CR and LF in header values become spaces.
+fn format_response(r: Response, head_only: bool, keep_alive: bool) -> text {
+  var out: list[text] = []
+  push(out, "HTTP/1.1 " + str(r.status) + " " + status_text(r.status) + "\r\n")
+  var chunked = false
+  for (k, v) in entries(r.headers) {
+    let lk = lower(k)
+    if lk == "content-length" || lk == "connection" { continue }
+    if lk == "transfer-encoding" {
+      if lower(trim(v)) == "chunked" && !_no_body_status(r.status) { chunked = true }
+      continue
+    }
+    if !_is_token(k) { continue }
+    push(out, k + ": " + _clean_value(v) + "\r\n")
+  }
+  let bodyless = _no_body_status(r.status)
+  if chunked {
+    push(out, "Transfer-Encoding: chunked\r\n")
+  } else if !bodyless {
+    push(out, "Content-Length: " + str(len(r.body)) + "\r\n")
+  }
+  push(out, if keep_alive { "Connection: keep-alive\r\n" } else { "Connection: close\r\n" })
+  push(out, "\r\n")
+  if !head_only && !bodyless {
+    if chunked { push(out, encode_chunked(r.body, 16384)) } else { push(out, r.body) }
+  }
+  return join(out, "")
+}
+
+// v with CR, LF and NUL replaced by spaces.
+fn _clean_value(v: text) -> text {
+  if _safe_value(v) { return v }
+  return replace(replace(replace(v, "\r", " "), "\n", " "), "\0", " ")
+}
+
+// A body in the chunked transfer coding, in chunks of at most size bytes, with the closing empty chunk.
+fn encode_chunked(body: text, size: int) -> text {
+  var out: list[text] = []
+  var at = 0
+  let step = max(size, 1)
+  while at < len(body) {
+    let end = min(at + step, len(body))
+    push(out, fmt::hex(end - at, 0) + "\r\n")
+    push(out, substr(body, at, end))
+    push(out, "\r\n")
+    at = end
+  }
+  push(out, "0\r\n\r\n")
+  return join(out, "")
+}
+
+// A reader over a text alone.
+fn _text_reader(t: text) -> Reader {
+  return Reader { conn: none, buf: t, pos: 0, eof: true, deadline: 0.0 }
+}
+
+// A reader over a connection; deadline is a `clock()` time after which reading fails (0.0 for none).
+fn _conn_reader(c: net::Conn, deadline: float) -> Reader {
+  return Reader { conn: some(c), buf: "", pos: 0, eof: false, deadline: deadline }
+}
+
+// Reads more into the buffer; false once the input has ended.
+fn _fill(mut r: Reader) -> result[bool] {
+  if r.eof { return ok(false) }
+  if is_none(r.conn) {
+    r.eof = true
+    return ok(false)
+  }
+  let c = match r.conn {
+    some(c) { c }
+    none { return ok(false) }
+  }
+  if r.deadline > 0.0 && clock() > r.deadline { return err("timed out") }
+  let piece = net::read(c, 65536)?
+  if piece == "" {
+    r.eof = true
+    return ok(false)
+  }
+  if r.pos >= len(r.buf) {
+    r.buf = piece
+  } else if r.pos > 0 {
+    r.buf = substr(r.buf, r.pos, len(r.buf)) + piece
+  } else {
+    r.buf = r.buf + piece
+  }
+  r.pos = 0
+  return ok(true)
+}
+
+// The next line without its `\n` (and a `\r` before it); none if the input ends first with nothing read; an error "431 ..." if longer than limit, or if the input ends partway through a line.
+fn _read_line(mut r: Reader, limit: int) -> result[option[text]] {
+  var from = r.pos
+  while true {
+    let nl = find(r.buf, "\n", from)
+    if nl >= 0 {
+      if nl - r.pos > limit { return err("431 header line too long") }
+      var end = nl
+      if end > r.pos && ord(r.buf, end - 1) == '\r' { end -= 1 }
+      let line = substr(r.buf, r.pos, end)
+      r.pos = nl + 1
+      return ok(some(line))
+    }
+    if len(r.buf) - r.pos > limit { return err("431 header line too long") }
+    let scanned = len(r.buf) - r.pos
+    if !_fill(r)? {
+      if len(r.buf) > r.pos { return err("400 the input ended partway through a line") }
+      return ok(none)
+    }
+    from = r.pos + scanned
+  }
+  return err("unreachable")
+}
+
+// Exactly n bytes, or an error if the input ends first.
+fn _take(mut r: Reader, n: int) -> result[text] {
+  let have = len(r.buf) - r.pos
+  if have >= n {
+    let t = substr(r.buf, r.pos, r.pos + n)
+    r.pos += n
+    return ok(t)
+  }
+  var parts: list[text] = [substr(r.buf, r.pos, len(r.buf))]
+  var got = have
+  r.buf = ""
+  r.pos = 0
+  while got < n {
+    if !_fill(r)? { return err("the input ended after " + str(got) + " of " + str(n) + " body bytes") }
+    let take = min(n - got, len(r.buf))
+    push(parts, substr(r.buf, 0, take))
+    got += take
+    r.pos = take
+    if take == len(r.buf) {
+      r.buf = ""
+      r.pos = 0
+    }
+  }
+  return ok(join(parts, ""))
+}
+
+// Everything until the input ends (at most limit bytes, else "413 ...").
+fn _take_rest(mut r: Reader, limit: int) -> result[text] {
+  var parts: list[text] = [substr(r.buf, r.pos, len(r.buf))]
+  var got = len(r.buf) - r.pos
+  r.buf = ""
+  r.pos = 0
+  while _fill(r)? {
+    got += len(r.buf)
+    if got > limit { return err("413 body too large") }
+    push(parts, r.buf)
+    r.buf = ""
+    r.pos = 0
+  }
+  return ok(join(parts, ""))
+}
+
+// The hex number t (chunk size), or an error.
+fn _parse_hex(t: text) -> result[int] {
+  if t == "" || len(t) > 15 { return err("bad chunk size \"" + t + "\"") }
+  var n = 0
+  for i in 0..len(t) {
+    let d = _hex_value(ord(t, i))
+    if d < 0 { return err("bad chunk size \"" + t + "\"") }
+    n = n * 16 + d
+  }
+  return ok(n)
+}
+
+// A chunked body (with its trailer, which is dropped); "413 ..." if larger than limit, "400 ..." if malformed.
+fn _read_chunked(mut r: Reader, limit: int) -> result[text] {
+  var parts: list[text] = []
+  var total = 0
+  while true {
+    let line = match _read_line(r, 4096)? {
+      some(l) { l }
+      none { return err("400 chunked body ended early") }
+    }
+    let (size_text, _) = split_once(line, ";")
+    let size = match _parse_hex(trim(size_text)) {
+      ok(n) { n }
+      err(e) { return err("400 " + e) }
+    }
+    if size == 0 { break }
+    total += size
+    if total > limit { return err("413 body too large") }
+    push(parts, _take(r, size)?)
+    let after = match _read_line(r, 4096)? {
+      some(l) { l }
+      none { return err("400 chunked body ended early") }
+    }
+    if after != "" { return err("400 chunk not followed by CRLF") }
+  }
+  var trailer_bytes = 0
+  while true {
+    let line = match _read_line(r, 8192)? {
+      some(l) { l }
+      none { return err("400 chunked body ended early") }
+    }
+    if line == "" { break }
+    trailer_bytes += len(line)
+    if trailer_bytes > 65536 { return err("431 trailer too large") }
+  }
+  return ok(join(parts, ""))
+}
+
+// The body of a chunked text (its trailer dropped), or an error.
+fn decode_chunked(t: text) -> result[text] {
+  var r = _text_reader(t)
+  return _read_chunked(r, 1 << 40)
+}
+
+// Header lines up to the empty line, into a map with lower-cased names (repeats joined with ", "); used counts bytes against limit.
+fn _read_headers(mut r: Reader, used0: int, limit: int) -> result[map[text, text]] {
+  var used = used0
+  var hs: map[text, text] = {}
+  while true {
+    let line = match _read_line(r, limit - used + 1)? {
+      some(l) { l }
+      none { return err("400 the input ended inside the headers") }
+    }
+    used += len(line) + 2
+    if used > limit { return err("431 headers too large") }
+    if line == "" { break }
+    let c0 = ord(line, 0)
+    if c0 == ' ' || c0 == '\t' { return err("400 folded header lines are not allowed") }
+    let colon = find(line, ":")
+    if colon <= 0 { return err("400 bad header line") }
+    let name = substr(line, 0, colon)
+    if !_is_token(name) { return err("400 bad header name") }
+    let value = trim(substr(line, colon + 1, len(line)))
+    let lname = lower(name)
+    match lookup(hs, lname) {
+      some(old) { hs[lname] = old + ", " + value }
+      none { hs[lname] = value }
+    }
+  }
+  return ok(hs)
+}
+
+// How a message's body is framed: (chunked, content length or -1); "400 ..." if the headers are contradictory or malformed.
+fn _framing(hs: map[text, text]) -> result[(bool, int)] {
+  let te = lower(trim(@get(hs, "transfer-encoding", "")))
+  let cl_raw = @get(hs, "content-length", "")
+  if te != "" {
+    if te != "chunked" { return err("501 unsupported transfer coding: " + te) }
+    if cl_raw != "" { return err("400 both Content-Length and Transfer-Encoding") }
+    return ok((true, -1))
+  }
+  if cl_raw == "" { return ok((false, -1)) }
+  var cl = -1
+  for part in split(cl_raw, ",") {
+    let p = trim(part)
+    if !is_digits(p) || len(p) > 15 { return err("400 bad Content-Length") }
+    let n = parse_int(p)
+    if cl >= 0 && n != cl { return err("400 conflicting Content-Length values") }
+    cl = n
+  }
+  return ok((false, cl))
+}
+
+// The default server limits: 16 KiB of headers, 16 MiB of body, 30 seconds idle.
+fn default_limits() -> Limits {
+  return Limits { max_header: 16384, max_body: 16 << 20, idle_timeout: 30.0 }
+}
+
+// The next request on a reader; none if the input ends cleanly before one starts. Errors start with the status to answer (400, 413, 431, 501, 505).
+fn _read_request(mut r: Reader, limits: Limits) -> result[option[Request]] {
+  var used = 0
+  var line = ""
+  while true {
+    let got = match _read_line(r, limits.max_header)? {
+      some(l) { l }
+      none { return ok(none) }
+    }
+    used += len(got) + 2
+    if used > limits.max_header { return err("431 request line too long") }
+    if got != "" { line = got; break }
+  }
+  let parts = split(line, " ")
+  if len(parts) != 3 { return err("400 bad request line") }
+  let method = parts[0]
+  let target = parts[1]
+  let version = parts[2]
+  if !_is_token(method) { return err("400 bad method") }
+  if version != "HTTP/1.1" && version != "HTTP/1.0" {
+    if starts_with(version, "HTTP/") && len(version) == 8 { return err("505 unsupported HTTP version") }
+    return err("400 bad HTTP version")
+  }
+  for i in 0..len(target) {
+    let c = ord(target, i)
+    if c <= ' ' || c == 127 { return err("400 bad byte in request target") }
+  }
+  var path_raw = ""
+  var query_raw = ""
+  if starts_with(target, "/") {
+    let (p, q) = split_once(target, "?")
+    path_raw = p
+    query_raw = q
+  } else if target == "*" && method == "OPTIONS" {
+    path_raw = "*"
+  } else if starts_with(lower(target), "http://") || starts_with(lower(target), "https://") {
+    let u = match parse_url(target) {
+      ok(u) { u }
+      err(e) { return err("400 " + e) }
+    }
+    path_raw = u.path
+    query_raw = u.query
+  } else {
+    return err("400 bad request target")
+  }
+  let hs = _read_headers(r, used, limits.max_header)?
+  if version == "HTTP/1.1" && !has(hs, "host") { return err("400 missing Host header") }
+  let (chunked, cl) = _framing(hs)?
+  var body = ""
+  if chunked || cl > 0 {
+    if cl > limits.max_body { return err("413 body too large") }
+    if lower(@get(hs, "expect", "")) == "100-continue" && version == "HTTP/1.1" {
+      match r.conn {
+        some(c) { let _ = net::write(c, "HTTP/1.1 100 Continue\r\n\r\n")? }
+        none { }
+      }
+    }
+    if chunked {
+      body = _read_chunked(r, limits.max_body)?
+    } else {
+      body = match _take(r, cl) {
+        ok(b) { b }
+        err(e) { return err("400 " + e) }
+      }
+    }
+  }
+  return ok(some(Request { method: method, target: target, path: url_decode(path_raw), query: parse_query(query_raw), headers: hs, body: body, version: version, params: {}, peer: "" }))
+}
+
+// A request parsed from its full text (request line, headers, and body framed by Content-Length or chunked), with the default limits; errors start with the status a server would answer.
+fn parse_request(raw: text) -> result[Request] {
+  return parse_request_with(raw, default_limits())
+}
+
+// The same with the given limits.
+fn parse_request_with(raw: text, limits: Limits) -> result[Request] {
+  var r = _text_reader(raw)
+  match _read_request(r, limits)? {
+    some(req) { return ok(req) }
+    none { return err("400 empty request") }
+  }
+}
+
+// A request as a client sends it; the URL's path and query, a Host header unless given, Content-Length when there is a body or the method is POST, PUT or PATCH, and `Connection: close`. Errors for header names or values that cannot be sent.
+fn format_request(method: text, u: Url, headers: map[text, text], body: text) -> result[text] {
+  if !_is_token(method) { return err("bad method \"" + method + "\"") }
+  var out: list[text] = []
+  push(out, method + " " + _target(u) + " HTTP/1.1\r\n")
+  if !has_header(headers, "host") { push(out, "Host: " + _host_port(u) + "\r\n") }
+  if !has_header(headers, "user-agent") { push(out, "User-Agent: caudle-http/1\r\n") }
+  for (k, v) in entries(headers) {
+    let lk = lower(k)
+    if lk == "content-length" || lk == "connection" || lk == "transfer-encoding" { continue }
+    if !_is_token(k) { return err("bad header name \"" + k + "\"") }
+    if !_safe_value(v) { return err("header " + k + " has a line break in its value") }
+    push(out, k + ": " + v + "\r\n")
+  }
+  if body != "" || method == "POST" || method == "PUT" || method == "PATCH" {
+    push(out, "Content-Length: " + str(len(body)) + "\r\n")
+  }
+  push(out, "Connection: close\r\n\r\n")
+  push(out, body)
+  return ok(join(out, ""))
+}
+
+// The next response on a reader to a request with this method (a HEAD response has no body); 1xx responses are skipped.
+fn _read_response(mut r: Reader, method: text) -> result[Response] {
+  while true {
+    let line = match _read_line(r, 65536)? {
+      some(l) { l }
+      none { return err("the server closed the connection without a response") }
+    }
+    if line == "" { continue }
+    if !starts_with(line, "HTTP/1.") { return err("bad status line: " + substr(line, 0, min(len(line), 80))) }
+    let (_, rest) = split_once(line, " ")
+    let (code_text, _) = split_once(rest, " ")
+    if len(code_text) != 3 || !is_digits(code_text) { return err("bad status line: " + substr(line, 0, min(len(line), 80))) }
+    let status = parse_int(code_text)
+    let hs = match _read_headers(r, 0, 1 << 20) {
+      ok(h) { h }
+      err(e) { return err("bad response headers: " + e) }
+    }
+    if status >= 100 && status < 200 { continue }
+    var body = ""
+    if method != "HEAD" && !_no_body_status(status) {
+      let (chunked, cl) = match _framing(hs) {
+        ok(f) { f }
+        err(e) { return err("bad response framing: " + e) }
+      }
+      if chunked {
+        body = _read_chunked(r, 1 << 40)?
+      } else if cl >= 0 {
+        body = _take(r, cl)?
+      } else {
+        body = _take_rest(r, 1 << 40)?
+      }
+    }
+    return ok(Response { status: status, headers: hs, body: body })
+  }
+  return err("unreachable")
+}
+
+// A response parsed from its full text, as received for a request with this method.
+fn parse_response(raw: text, method: text) -> result[Response] {
+  var r = _text_reader(raw)
+  return _read_response(r, method)
+}
+
+// The default client options: a 30 second timeout, following up to 10 redirects.
+fn default_options() -> Options {
+  return Options { timeout: 30.0, follow_redirects: true, max_redirects: 10 }
+}
+
+// GET a URL.
+fn get(url: text) -> result[Response] {
+  return request("GET", url, {}, "")
+}
+
+// POST a body with its content type to a URL.
+fn post(url: text, body: text, content_type: text) -> result[Response] {
+  return request("POST", url, {"Content-Type": content_type}, body)
+}
+
+// Any request with the default options. Any status is a successful result; errors are failures to get a response.
+fn request(method: text, url: text, headers: map[text, text], body: text) -> result[Response] {
+  return request_with(method, url, headers, body, default_options())
+}
+
+// Any request with the given options. `https://` URLs are fetched by running the system `curl` program.
+fn request_with(method: text, url: text, headers: map[text, text], body: text, opts: Options) -> result[Response] {
+  return _request(method, url, headers, body, opts, false)
+}
+
+// For testing: the same as `request_with`, but every exchange goes through the system `curl` program, even for `http://` URLs.
+fn request_via_curl(method: text, url: text, headers: map[text, text], body: text, opts: Options) -> result[Response] {
+  return _request(method, url, headers, body, opts, true)
+}
+
+// The request loop: one exchange, then redirects as the options allow.
+fn _request(method: text, url: text, headers: map[text, text], body: text, opts: Options, force_curl: bool) -> result[Response] {
+  var u = parse_url(url)?
+  var m = method
+  var b = body
+  var hs = headers
+  let deadline = if opts.timeout > 0.0 { clock() + opts.timeout } else { 0.0 }
+  var hops = 0
+  while true {
+    let resp = if force_curl || u.scheme == "https" { _exchange_curl(m, u, hs, b, deadline)? } else { _exchange(m, u, hs, b, deadline)? }
+    let s = resp.status
+    if !opts.follow_redirects || !(s == 301 || s == 302 || s == 303 || s == 307 || s == 308) { return ok(resp) }
+    let loc = match lookup(resp.headers, "location") {
+      some(l) { l }
+      none { return ok(resp) }
+    }
+    if hops >= opts.max_redirects { return err("too many redirects (more than " + str(opts.max_redirects) + ")") }
+    hops += 1
+    let next = resolve_url(u, loc)?
+    if next.host != u.host || next.port != u.port || next.scheme != u.scheme {
+      remove(hs, "Authorization")
+      remove(hs, "authorization")
+      remove(hs, "Cookie")
+      remove(hs, "cookie")
+    }
+    if s == 303 || ((s == 301 || s == 302) && m == "POST") {
+      if m != "HEAD" { m = "GET" }
+      b = ""
+      for k in keys(hs) {
+        let lk = lower(k)
+        if lk == "content-type" || lk == "content-length" { remove(hs, k) }
+      }
+    }
+    u = next
+  }
+  return err("unreachable")
+}
+
+// Seconds left before deadline (at least a little), or 0.0 for none.
+fn _remaining(deadline: float) -> result[float] {
+  if deadline <= 0.0 { return ok(0.0) }
+  let left = deadline - clock()
+  if left <= 0.0 { return err("timed out") }
+  return ok(left)
+}
+
+// One plain-TCP exchange: connect, send, read the response, close.
+fn _exchange(method: text, u: Url, headers: map[text, text], body: text, deadline: float) -> result[Response] {
+  let msg = format_request(method, u, headers, body)?
+  let left = _remaining(deadline)?
+  let c = match net::connect(u.host, u.port) {
+    ok(c) { c }
+    err(e) { return err("cannot connect to " + _host_port(u) + ": " + e) }
+  }
+  net::set_timeout(c, left)
+  let result = _exchange_on(c, method, msg, deadline)
+  let _ = net::close(c)
+  return result
+}
+
+// Sends msg on c and reads the response.
+fn _exchange_on(c: net::Conn, method: text, msg: text, deadline: float) -> result[Response] {
+  let _ = net::write(c, msg)?
+  var r = _conn_reader(c, deadline)
+  return _read_response(r, method)
+}
+
+// The program run for https URLs.
+const curl_program: text = "curl"
+
+// The curl arguments for one exchange (no redirects followed; method, headers and URL as separate arguments; the body read from stdin).
+fn curl_args(method: text, u: Url, headers: map[text, text], body: text, timeout: float) -> list[text] {
+  var a: list[text] = [curl_program, "-sS", "-i", "--http1.1", "--globoff"]
+  if method == "HEAD" {
+    push(a, "--head")
+  } else {
+    push(a, "-X")
+    push(a, method)
+  }
+  if timeout > 0.0 {
+    push(a, "--max-time")
+    push(a, fmt::fixed(max(timeout, 0.001), 3))
+  }
+  if body != "" || method == "POST" || method == "PUT" || method == "PATCH" {
+    push(a, "--data-binary")
+    push(a, "@-")
+    if !has_header(headers, "content-type") {
+      push(a, "-H")
+      push(a, "Content-Type:")
+    }
+    push(a, "-H")
+    push(a, "Expect:")
+  }
+  for (k, v) in entries(headers) {
+    push(a, "-H")
+    push(a, if v == "" { k + ";" } else { k + ": " + v })
+  }
+  push(a, "--url")
+  push(a, url_text(u))
+  return a
+}
+
+// One exchange through curl.
+fn _exchange_curl(method: text, u: Url, headers: map[text, text], body: text, deadline: float) -> result[Response] {
+  for (k, v) in entries(headers) {
+    if !_is_token(k) { return err("bad header name \"" + k + "\"") }
+    if !_safe_value(v) { return err("header " + k + " has a line break in its value") }
+  }
+  let left = _remaining(deadline)?
+  let o = match proc::run_with(curl_args(method, u, headers, body, left), body) {
+    ok(o) { o }
+    err(e) { return err(u.scheme + " requests need the curl program, which could not be run: " + e) }
+  }
+  if o.code == 127 { return err(u.scheme + " requests need the curl program, which was not found: " + trim(o.err)) }
+  if o.code == 28 { return err("timed out") }
+  if o.code != 0 { return err("curl failed (exit " + str(o.code) + "): " + trim(o.err)) }
+  return parse_curl_output(o.out)
+}
+
+// A response from what `curl -i` printed: interim (1xx) heads are skipped; the body is everything after the last head, already decoded by curl.
+fn parse_curl_output(out: text) -> result[Response] {
+  var r = _text_reader(out)
+  while true {
+    let line = match _read_line(r, 65536)? {
+      some(l) { l }
+      none { return err("curl printed no response") }
+    }
+    if !starts_with(line, "HTTP/") { return err("curl printed an unexpected line: " + substr(line, 0, min(len(line), 80))) }
+    let (_, rest) = split_once(line, " ")
+    let (code_text, _) = split_once(rest, " ")
+    if len(code_text) != 3 || !is_digits(code_text) { return err("bad status line from curl: " + line) }
+    let status = parse_int(code_text)
+    let hs = _read_headers(r, 0, 1 << 20)?
+    if status >= 100 && status < 200 { continue }
+    let body = substr(r.buf, r.pos, len(r.buf))
+    return ok(Response { status: status, headers: hs, body: body })
+  }
+  return err("unreachable")
+}
+
+// Serves connections from l for ever, each on its own task, with keep-alive and the default limits. Returns only if accepting fails. A fault in the handler ends the whole program (faults cannot be caught): return an error response instead.
+fn serve(l: net::Listener, handler: fn(Request) -> Response) -> result {
+  return serve_with(l, handler, default_limits())
+}
+
+// The same with the given limits.
+fn serve_with(l: net::Listener, handler: fn(Request) -> Response, limits: Limits) -> result {
+  while true {
+    let c = net::accept(l)?
+    task::start(|| serve_conn(c, handler, limits))
+  }
+  return ok()
+}
+
+// Serves n connections from l, each on its own task, and returns once all n are finished (for tests and scripts).
+fn serve_n(l: net::Listener, handler: fn(Request) -> Response, n: int) -> result {
+  return serve_n_with(l, handler, n, default_limits())
+}
+
+// The same with the given limits.
+fn serve_n_with(l: net::Listener, handler: fn(Request) -> Response, n: int, limits: Limits) -> result {
+  var ts: list[task::Task[int]] = []
+  for i in 0..n {
+    let c = net::accept(l)?
+    push(ts, task::spawn(|| _serve_counted(c, handler, limits)))
+  }
+  let _ = task::join_all(ts)
+  return ok()
+}
+
+// serve_conn as a task with a result to join.
+fn _serve_counted(c: net::Conn, handler: fn(Request) -> Response, limits: Limits) -> int {
+  serve_conn(c, handler, limits)
+  return 0
+}
+
+// Listens on every address of this machine at port and serves for ever.
+fn listen_and_serve(port: int, handler: fn(Request) -> Response) -> result {
+  let l = net::listen("", port)?
+  return serve(l, handler)
+}
+
+// Serves the requests on one connection until either side closes it, then closes it.
+fn serve_conn(c: net::Conn, handler: fn(Request) -> Response, limits: Limits) {
+  net::set_timeout(c, limits.idle_timeout)
+  var r = _conn_reader(c, 0.0)
+  let peer = net::peer(c)
+  while _serve_one(r, c, handler, limits, peer) { }
+  let _ = net::close(c)
+}
+
+// Reads and answers one request; whether to go on to the next on the same connection.
+fn _serve_one(mut r: Reader, c: net::Conn, handler: fn(Request) -> Response, limits: Limits, peer: text) -> bool {
+  var q = match _read_request(r, limits) {
+    ok(o) { value_or(o, _no_request()) }
+    err(e) { return _answer_error(c, e) }
+  }
+  if q.method == "" { return false }
+  q.peer = peer
+  let resp = handler(q)
+  let keep = _keep_alive(q) && lower(trim(value_or(header(resp.headers, "connection"), ""))) != "close"
+  if !is_ok(net::write(c, format_response(resp, q.method == "HEAD", keep))) { return false }
+  return keep
+}
+
+// A placeholder for "no request": its method is "".
+fn _no_request() -> Request {
+  return Request { method: "", target: "", path: "", query: {}, headers: {}, body: "", version: "", params: {}, peer: "" }
+}
+
+// Answers a read error with its status, if it has one; always false (the connection ends).
+fn _answer_error(c: net::Conn, e: text) -> bool {
+  let code = _error_status(e)
+  if code > 0 {
+    let msg = substr(e, 4, len(e))
+    let _ = net::write(c, format_response(text_response(code, str(code) + " " + status_text(code) + ": " + msg + "\n"), false, false))
+  }
+  return false
+}
+
+// The status a read error asks for (from its leading three digits), or 0 for an I/O error that gets no answer.
+fn _error_status(e: text) -> int {
+  if len(e) >= 4 && is_digits(substr(e, 0, 3)) && ord(e, 3) == ' ' { return parse_int(substr(e, 0, 3)) }
+  return 0
+}
+
+// Whether the client wants the connection kept open after this request.
+fn _keep_alive(req: Request) -> bool {
+  let conn = lower(@get(req.headers, "connection", ""))
+  if req.version == "HTTP/1.0" { return contains(conn, "keep-alive") }
+  return !contains(conn, "close")
+}
+
+// The parameters a route pattern takes from a path, or none if it does not match. Parts are compared percent-encoded and parameters are decoded.
+fn match_path(pattern: text, path: text) -> option[map[text, text]] {
+  let ps = split(pattern, "/")
+  let xs = split(path, "/")
+  var params: map[text, text] = {}
+  for i in 0..len(ps) {
+    let p = ps[i]
+    if starts_with(p, "*") && i == len(ps) - 1 {
+      let rest = if i < len(xs) { join(slice(xs, i, len(xs)), "/") } else { "" }
+      params[substr(p, 1, len(p))] = url_decode(rest)
+      return some(params)
+    }
+    if i >= len(xs) { return none }
+    if starts_with(p, ":") {
+      if xs[i] == "" { return none }
+      params[substr(p, 1, len(p))] = url_decode(xs[i])
+    } else if p != xs[i] {
+      return none
+    }
+  }
+  if len(xs) != len(ps) { return none }
+  return some(params)
+}
+
+// Calls the first route whose method and pattern match, with `params` set; HEAD also matches GET routes; 405 (with Allow) if only the method differs, else 404.
+fn route(routes: list[Route], req: Request) -> Response {
+  let (raw_path, _) = split_once(req.target, "?")
+  var path = raw_path
+  if !starts_with(path, "/") { path = _url_path(req.target) }
+  var allowed: list[text] = []
+  for rt in routes {
+    match match_path(rt.pattern, path) {
+      some(params) {
+        let m = rt.method
+        if m == "" || m == "*" || m == req.method || (req.method == "HEAD" && m == "GET") {
+          var q = req
+          q.params = params
+          return rt.handler(q)
+        }
+        if !contains(allowed, m) { push(allowed, m) }
+      }
+      none { }
+    }
+  }
+  if len(allowed) > 0 { return with_header(error_response(405), "Allow", join(allowed, ", ")) }
+  return not_found()
+}
+
+// The path of an absolute-form target ("/" if it cannot be parsed).
+fn _url_path(target: text) -> text {
+  match parse_url(target) {
+    ok(u) { return u.path }
+    err(_) { return "/" }
+  }
+}
+
+// A handler that routes with route: `serve(l, router(routes))`.
+fn router(routes: list[Route]) -> fn(Request) -> Response {
+  return |req| route(routes, req)
+}

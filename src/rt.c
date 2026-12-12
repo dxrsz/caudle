@@ -338,6 +338,11 @@ static void tr_copy_note(void) {
 static char tr_limit_msg[96];
 static void tr_timed_out(int sig) {
   (void)sig;
+  /* What was printed is kept, unless this arrived in the middle of a print. */
+  if (ftrylockfile(stdout) == 0) {
+    fflush(stdout);
+    funlockfile(stdout);
+  }
   ssize_t n = write(2, tr_limit_msg, strlen(tr_limit_msg));
   (void)n;
   _exit(2);
@@ -4374,6 +4379,7 @@ API int64_t tr_run_process(int64_t a, int64_t i) { (void)a; (void)i; return tr_n
 #define TR_LOCK(m) pthread_mutex_lock(m)
 #define TR_UNLOCK(m) pthread_mutex_unlock(m)
 static pthread_mutex_t tr_handle_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t tr_spawn_lock = PTHREAD_MUTEX_INITIALIZER;
 #else
 #define TR_LOCK(m) ((void)0)
 #define TR_UNLOCK(m) ((void)0)
@@ -4742,22 +4748,27 @@ API int64_t tr_run_process(int64_t argsw, int64_t inputw) {
   int in[2] = { -1, -1 }, out[2] = { -1, -1 }, err[2] = { -1, -1 };
   int code = 0;
   pid_t pid = -1;
+  /* One at a time, and the pipes closed in any other program started: a
+   * program started by another task meanwhile would hold this one's pipes
+   * open, and neither would ever see its input end. */
+  TR_LOCK(&tr_spawn_lock);
   if (pipe(in) != 0 || pipe(out) != 0 || pipe(err) != 0) code = errno;
+  for (int i = 0; i < 2; i++) {
+    if (in[i] >= 0) fcntl(in[i], F_SETFD, FD_CLOEXEC);
+    if (out[i] >= 0) fcntl(out[i], F_SETFD, FD_CLOEXEC);
+    if (err[i] >= 0) fcntl(err[i], F_SETFD, FD_CLOEXEC);
+  }
   if (!code) {
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, in[0], 0);
     posix_spawn_file_actions_adddup2(&fa, out[1], 1);
     posix_spawn_file_actions_adddup2(&fa, err[1], 2);
-    for (int i = 0; i < 2; i++) {
-      posix_spawn_file_actions_addclose(&fa, in[i]);
-      posix_spawn_file_actions_addclose(&fa, out[i]);
-      posix_spawn_file_actions_addclose(&fa, err[i]);
-    }
     fflush(stdout);
     code = posix_spawnp(&pid, argv[0], &fa, 0, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
   }
+  TR_UNLOCK(&tr_spawn_lock);
   for (int64_t i = 0; i < args->len; i++) tr_free_block(argv[i]);
   if (code) {
     for (int i = 0; i < 2; i++) {

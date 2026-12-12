@@ -1319,6 +1319,9 @@ rm -rf "$W/task.db"; "$T" --db "$W/task.db" put tests/io_tasks.cdl > /dev/null 2
 "$W/taskp" > "$W/task1.out" 2>&1; "$W/taskp" > "$W/task2.out" 2>&1; "$T" --db "$W/task.db" run > "$W/task3.out" 2>&1
 cmp -s "$W/task1.out" tests/io_tasks.out && cmp -s "$W/task2.out" tests/io_tasks.out && cmp -s "$W/task3.out" tests/io_tasks.out
 reg $? "tasks, channels and TCP connections in a built program, and through caudle run"
+rm -rf "$W/http.db"; "$T" --db "$W/http.db" put tests/http_demo.cdl > /dev/null 2>&1
+"$T" --db "$W/http.db" run --limit 120 2>&1 | cmp -s - tests/http_demo.out
+reg $? "an HTTP server and its clients in one program: routes, large bodies, keep-alive, limits, curl"
 "$T" --db "$W/task.db" run --interp --no-warm 2>&1 | grep -q "tasks run only in a built program"
 reg $? "a task started where there are no threads is a fault that says what to do"
 r4 'fn main() {\n  let c: chan::Chan[text] = chan::new()\n  chan::send(c, "a")\n  chan::send(c, "b")\n  chan::close(c)\n  print(chan::recv(c), chan::drain(c), chan::recv(c), chan::send(c, "x"))\n  let d: chan::Chan[int] = chan::new()\n  print(chan::recv_within(d, 0.0))\n  print(chan::recv(d))\n}\n' > /dev/null
@@ -1327,8 +1330,19 @@ reg $? "channels without tasks: a queue, and a fault where a wait could never en
 r4 'const k: int = 5\nfn main() {\n  print(k)\n}\n' > /dev/null
 cp "$W/r4.db/index" "$W/index.was"; rm "$W/r4.db/index"; "$T" --db "$W/r4.db" ls > /dev/null; cmp -s "$W/index.was" "$W/r4.db/index"
 reg $? "an index rebuilt from the files is the same where a constant is used"
+r4 'fn pick(r: result[int]) -> int {\n  match r {\n    ok(v) { return v }\n    err(e) { return fault(e) }\n  }\n}\n' 2>&1 | grep -q "write .fault(...). without .return."
+reg $? "return fault(...) is refused with what to write"
+# Two tasks each feeding a program its input: neither holds the other's pipes open.
+r4 'fn feed(w: text) -> text {\n  match proc::run_with(["cat"], w) {\n    ok(o) { return str(o.code) + " " + o.out }\n    err(e) { return "err " + e }\n  }\n}\nfn main() {\n  let a = task::spawn(|| feed("c"))\n  let b = task::spawn(|| feed("d"))\n  print(task::join(a) + task::join(b))\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --limit 20 2>&1)" = "0 c0 d" ]
+reg $? "two tasks run programs fed on their input at once"
+r4 'fn main() {\n  print("before")\n  sleep(5.0)\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run --limit 1 2>&1 | tr '\n' '|')" = "before|fault: the time limit of 1 s has passed|" ]
+reg $? "what was printed before the time limit is kept"
 # Library modules written in Caudle: their own tests, against the installed library.
-rm -rf "$W/lib.db"; for f in tests/lib/*_tests.cdl; do "$T" --db "$W/lib.db" put "$f" > /dev/null 2>&1 || { echo "FAIL put $f"; fail=1; }; done
-"$T" --db "$W/lib.db" test --all 2>&1 | grep -q "^tests: .*: [0-9]* pass$"
+# (The key-value store's tests write files under where they run.)
+rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD
+for f in tests/lib/*_tests.cdl; do "$T" --db "$W/lib.db" put "$f" > /dev/null 2>&1 || { echo "FAIL put $f"; fail=1; }; done
+(cd "$W/libwork" && "$T" --db "$W/lib.db" test --all 2>&1) | grep -q "^tests: .*: [0-9]* pass$"
 reg $? "the library modules' own tests"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

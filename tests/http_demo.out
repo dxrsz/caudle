@@ -1,0 +1,33 @@
+get with query: 200 hello Ann Lee
+post: 200 POST text/plain 16/754368815
+form post: 200 name=Bob Ray age=41
+not found: 404 Not Found
+wrong method: 405 405 Method Not Allowed
+json: 200 {"id":"u/1","form":"x=1&y=two"} type=application/json
+head: 200  content-length=8
+big download: 200 1048576/183456891 same=true
+big upload: 200 PUT - 1048576/183456891
+big echo: 200 1048576/183456891 same=true
+chunked response: 200 40000/310229987
+redirect followed: 200 hello redirected
+redirect not followed: 302 Found: /hello?name=redirected location=/hello?name=redirected
+redirect loop: error: too many redirects (more than 10)
+timeout: error: timed out
+curl get: 200 hello curl
+curl post: 200 POST application/x-test 9/487893357
+curl head: 200  content-length=13
+curl chunked: 200 40000/310229987
+curl redirect: 200 hello redirected
+curl big echo: 200 1048576/183456891
+keep-alive: 200 hello first (keep-alive); 200 hello second (close); then closed
+malformed request: HTTP/1.1 400 Bad Request
+no host: HTTP/1.1 400 Bad Request
+huge header: HTTP/1.1 431 Request Header Fields Too Large
+huge body: HTTP/1.1 413 Content Too Large
+bad chunk: HTTP/1.1 400 Bad Request
+expect 100-continue: HTTP/1.1 100 Continue
+http/1.0: HTTP/1.1 200 OK
+raw chunked server: 200 streamed in pieces
+raw close-delimited server: 200 ended by close
+unreachable server: error: cannot connect to 127.0.0.1:1: cannot connect: Connection refused
+bad url: error: unsupported URL scheme "gopher" (only http and https)

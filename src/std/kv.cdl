@@ -1,0 +1,392 @@
+scope std::kv
+
+// A persistent key-value store: one log file, keys and values arbitrary bytes. Made by `open`; changed through `mut` parameters.
+// The whole index (every key and its value) is kept in memory in key order; the file is only appended to, and read once, by `open`.
+// Values live in memory rather than being read on demand because `fs::` has no seek: finding a value again would mean reading the log from its start.
+// Each change is written (one write call) before put returns, so it survives the program being killed; there is no fsync, so not necessarily a power cut.
+// One writer at a time: a Store holds an open append handle, so do not write through two copies of one Store, nor through two Stores open on one file.
+// File: 8 bytes "CDLKV01\n", then records. Record: u32 payload length L, u32 length check, u32 FNV-1a checksum of the payload, L payload bytes.
+// Payload: one or more ops: put = byte 1, u32 key length, key, u32 value length, value; delete = byte 2, u32 key length, key. All u32 little-endian.
+struct Store {
+  path: text,
+  index: sorted_text::Map[text],
+  out: option[fs::File],
+  file_bytes: int,
+  live_bytes: int,
+  dirty: bool,
+  closed: bool,
+  auto_compact: int
+}
+
+// One change in a batch: `kv::Op.Put(key, value)` or `kv::Op.Delete(key)`.
+enum Op { Put(key: text, value: text), Delete(key: text) }
+
+const _magic: text = "CDLKV01\n"
+
+// The largest key, value or record, in bytes (lengths are stored in 32 bits).
+const max_size: int = 4294967295
+
+// Opens the store in the file at path, making it if it is not there. A torn record at the end (a crash mid-write) is ignored; damage before the end is an error.
+fn open(path: text) -> result[Store] {
+  var s = Store { path: path, index: sorted_text::new(), out: none, file_bytes: 0, live_bytes: 0, dirty: false, closed: false, auto_compact: 4194304 }
+  if !file_exists(path) {
+    if is_dir(path) { return err("kv: " + path + " is a directory") }
+    write_file(path, _magic)?
+    s.file_bytes = len(_magic)
+    return ok(s)
+  }
+  let data = read_file(path)?
+  if len(data) < len(_magic) {
+    // A header cut short by a crash while the file was being made: an empty store.
+    if !starts_with(_magic, data) { return err("kv: " + path + " is not a kv store") }
+    s.file_bytes = len(_magic)
+    s.dirty = true
+    return ok(s)
+  }
+  if !starts_with(data, _magic) { return err("kv: " + path + " is not a kv store") }
+  _replay(s, data)?
+  return ok(s)
+}
+
+// Rebuilds the index from the log's records; notes a torn end in s.dirty.
+fn _replay(mut s: Store, data: text) -> result {
+  let n = len(data)
+  var at = len(_magic)
+  while at < n {
+    if n - at < 12 { break }
+    let l = _get_u32(data, at)
+    if l == 0 || _get_u32(data, at + 4) != _len_check(l) {
+      if _all_zero(data, at, n) { break }
+      return err("kv: " + s.path + ": damaged record header at byte " + str(at))
+    }
+    let end = at + 12 + l
+    if end > n { break }
+    if _fnv(data, at + 12, end) != _get_u32(data, at + 8) {
+      if end == n { break }
+      return err("kv: " + s.path + ": checksum mismatch in the record at byte " + str(at))
+    }
+    _apply(s, data, at + 12, end)?
+    at = end
+  }
+  s.file_bytes = at
+  s.dirty = at < n
+  return ok()
+}
+
+// Applies the ops of one payload, data[from..to], to the index.
+fn _apply(mut s: Store, data: text, from: int, to: int) -> result {
+  var p = from
+  while p < to {
+    let tag = ord(data, p)
+    if p + 5 > to { return err("kv: malformed record at byte " + str(from - 12)) }
+    let kl = _get_u32(data, p + 1)
+    let ks = p + 5
+    if ks + kl > to { return err("kv: malformed record at byte " + str(from - 12)) }
+    let key = substr(data, ks, ks + kl)
+    if tag == 1 {
+      if ks + kl + 4 > to { return err("kv: malformed record at byte " + str(from - 12)) }
+      let vl = _get_u32(data, ks + kl)
+      let vs = ks + kl + 4
+      if vs + vl > to { return err("kv: malformed record at byte " + str(from - 12)) }
+      _set(s, key, substr(data, vs, vs + vl))
+      p = vs + vl
+    } else if tag == 2 {
+      _unset(s, key)
+      p = ks + kl
+    } else {
+      return err("kv: unknown op " + str(tag) + " in the record at byte " + str(from - 12))
+    }
+  }
+  return ok()
+}
+
+// Sets the value for key, replacing any earlier one; written to the log before put returns.
+fn put(mut s: Store, key: text, value: text) -> result {
+  var parts: list[text] = []
+  _enc_put(parts, key, value)
+  _append(s, parts)?
+  _set(s, key, value)
+  _maybe_compact(s)?
+  return ok()
+}
+
+// The value for key, or none.
+fn get(s: Store, key: text) -> option[text] {
+  return sorted_text::find(s.index, key)
+}
+
+// Whether the store has key.
+fn has(s: Store, key: text) -> bool {
+  return sorted_text::has(s.index, key)
+}
+
+// Removes key; gives whether it was there (nothing is written when it was not).
+fn delete(mut s: Store, key: text) -> result[bool] {
+  if !sorted_text::has(s.index, key) { return ok(false) }
+  var parts: list[text] = []
+  _enc_delete(parts, key)
+  _append(s, parts)?
+  _unset(s, key)
+  _maybe_compact(s)?
+  return ok(true)
+}
+
+// Applies several puts and deletes as one record: after a crash, all of them are in the store or none. Later ops win over earlier ones on the same key.
+fn batch(mut s: Store, ops: list[Op]) -> result {
+  if len(ops) == 0 { return ok() }
+  var parts: list[text] = []
+  for op in ops {
+    match op {
+      Put(k, v) { _enc_put(parts, k, v) }
+      Delete(k) { _enc_delete(parts, k) }
+    }
+  }
+  _append(s, parts)?
+  for op in ops {
+    match op {
+      Put(k, v) { _set(s, k, v) }
+      Delete(k) { _unset(s, k) }
+    }
+  }
+  _maybe_compact(s)?
+  return ok()
+}
+
+// Every key, in byte order.
+fn keys(s: Store) -> list[text] {
+  return sorted_text::keys(s.index)
+}
+
+// The keys that start with prefix, in byte order.
+fn keys_with_prefix(s: Store, prefix: text) -> list[text] {
+  var out: list[text] = []
+  var p = sorted_text::seek(s.index, prefix)
+  while sorted_text::more(s.index, p) {
+    let k = sorted_text::key(s.index, p)
+    if !starts_with(k, prefix) { break }
+    push(out, k)
+    sorted_text::step(s.index, p)
+  }
+  return out
+}
+
+// The keys at or after from and before to, with their values, in byte order of key.
+fn range(s: Store, from: text, to: text) -> list[(text, text)] {
+  return sorted_text::range(s.index, from, to)
+}
+
+// Every key with its value, in byte order of key.
+fn entries(s: Store) -> list[(text, text)] {
+  return sorted_text::entries(s.index)
+}
+
+// How many keys the store holds.
+fn count(s: Store) -> int {
+  return sorted_text::size(s.index)
+}
+
+// The size of the log file in bytes, as far as it holds whole records.
+fn log_bytes(s: Store) -> int {
+  return s.file_bytes
+}
+
+// Compact automatically once dead bytes in the log pass both min_dead_bytes and the live bytes; 0 turns it off. The default is 4 MiB.
+fn set_auto_compact(mut s: Store, min_dead_bytes: int) {
+  s.auto_compact = min_dead_bytes
+}
+
+// Closes the file. Reading the closed store still works; changing it is an error.
+fn close(mut s: Store) -> result {
+  if s.closed { return ok() }
+  s.closed = true
+  match s.out {
+    some(f) {
+      s.out = none
+      fs::close(f)?
+    }
+    none { }
+  }
+  return ok()
+}
+
+// Rewrites the log with only the live entries, into a new file renamed over the old one, so a crash leaves either the old log or the new.
+fn compact(mut s: Store) -> result {
+  if s.closed { return err("kv: store is closed") }
+  let tmp = s.path + ".compact"
+  let f = fs::create(tmp)?
+  let written = _write_all(s.index, f)
+  let closed = fs::close(f)
+  match written {
+    ok(n) {
+      if !is_ok(closed) {
+        let _ = remove_file(tmp)
+        return err("kv: closing " + tmp + " failed")
+      }
+      match s.out {
+        some(old) {
+          s.out = none
+          let _ = fs::close(old)
+        }
+        none { }
+      }
+      rename_file(tmp, s.path)?
+      s.file_bytes = n
+      s.dirty = false
+      return ok()
+    }
+    err(e) {
+      let _ = remove_file(tmp)
+      return err(e)
+    }
+  }
+}
+
+// Writes the header and every entry, about a megabyte of entries to a record; gives the bytes written.
+fn _write_all(index: sorted_text::Map[text], f: fs::File) -> result[int] {
+  var total = fs::write(f, _magic)?
+  var parts: list[text] = []
+  var size = 0
+  var p = sorted_text::start(index)
+  while sorted_text::more(index, p) {
+    let k = sorted_text::key(index, p)
+    let v = sorted_text::value(index, p)
+    _enc_put(parts, k, v)
+    size += 9 + len(k) + len(v)
+    if size >= 1048576 {
+      total += fs::write(f, _record(join(parts, ""))?)?
+      clear(parts)
+      size = 0
+    }
+    sorted_text::step(index, p)
+  }
+  if len(parts) > 0 { total += fs::write(f, _record(join(parts, ""))?)? }
+  return ok(total)
+}
+
+// Stores an int under key, as decimal text.
+fn put_int(mut s: Store, key: text, n: int) -> result {
+  return put(s, key, str(n))
+}
+
+// The int under key; none if it is absent or not an int.
+fn get_int(s: Store, key: text) -> option[int] {
+  let t = get(s, key)?
+  if !is_int(t) { return none }
+  return some(parse_int(t))
+}
+
+// Stores a JSON value under key, as JSON text.
+fn put_json(mut s: Store, key: text, v: json::Value) -> result {
+  return put(s, key, json::to_text(v))
+}
+
+// The JSON value under key; none if it is absent or not valid JSON.
+fn get_json(s: Store, key: text) -> option[json::Value] {
+  let t = get(s, key)?
+  match json::parse(t) {
+    ok(v) { return some(v) }
+    err(_) { return none }
+  }
+}
+
+// Appends one record holding the encoded ops; on a failed write the log is rewritten before the next.
+fn _append(mut s: Store, parts: list[text]) -> result {
+  if s.closed { return err("kv: store is closed") }
+  if s.dirty { compact(s)? }
+  let rec = _record(join(parts, ""))?
+  if s.out == none { s.out = some(fs::append(s.path)?) }
+  let f = match s.out { some(h) { h } none { return err("kv: no file") } }
+  match fs::write(f, rec) {
+    ok(n) {
+      if n != len(rec) {
+        s.dirty = true
+        return err("kv: short write to " + s.path)
+      }
+    }
+    err(e) {
+      s.dirty = true
+      return err("kv: writing " + s.path + ": " + e)
+    }
+  }
+  s.file_bytes += len(rec)
+  return ok()
+}
+
+// Compacts when the dead bytes pass the threshold and the live bytes.
+fn _maybe_compact(mut s: Store) -> result {
+  let dead = s.file_bytes - len(_magic) - s.live_bytes
+  if s.auto_compact > 0 && dead > s.auto_compact && dead > s.live_bytes { compact(s)? }
+  return ok()
+}
+
+fn _set(mut s: Store, key: text, value: text) {
+  match sorted_text::find(s.index, key) {
+    some(old) { s.live_bytes -= _entry_size(key, old) }
+    none { }
+  }
+  sorted_text::set(s.index, key, value)
+  s.live_bytes += _entry_size(key, value)
+}
+
+fn _unset(mut s: Store, key: text) {
+  match sorted_text::find(s.index, key) {
+    some(old) {
+      s.live_bytes -= _entry_size(key, old)
+      sorted_text::remove(s.index, key)
+    }
+    none { }
+  }
+}
+
+// The bytes one entry takes in the log, written alone.
+fn _entry_size(key: text, value: text) -> int {
+  return 21 + len(key) + len(value)
+}
+
+fn _enc_put(mut parts: list[text], key: text, value: text) {
+  push(parts, "\x01" + _u32(len(key)))
+  push(parts, key)
+  push(parts, _u32(len(value)))
+  push(parts, value)
+}
+
+fn _enc_delete(mut parts: list[text], key: text) {
+  push(parts, "\x02" + _u32(len(key)))
+  push(parts, key)
+}
+
+// A whole record: header and payload.
+fn _record(payload: text) -> result[text] {
+  let l = len(payload)
+  if l > max_size { return err("kv: record of " + str(l) + " bytes is too large") }
+  return ok(_u32(l) + _u32(_len_check(l)) + _u32(_fnv(payload, 0, l)) + payload)
+}
+
+fn _u32(n: int) -> text {
+  return from_bytes([n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255])
+}
+
+fn _get_u32(t: text, at: int) -> int {
+  return ord(t, at) | (ord(t, at + 1) << 8) | (ord(t, at + 2) << 16) | (ord(t, at + 3) << 24)
+}
+
+// A check of a record's length field, so a damaged length is caught rather than read as a torn end.
+fn _len_check(n: int) -> int {
+  return ((n ^ 0x6b43a9b5) * 2654435761) & 0xffffffff
+}
+
+// FNV-1a, 32 bits, of t[from..to].
+fn _fnv(t: text, from: int, to: int) -> int {
+  var h = 2166136261
+  var i = from
+  while i < to {
+    h = ((h ^ ord(t, i)) * 16777619) & 0xffffffff
+    i += 1
+  }
+  return h
+}
+
+fn _all_zero(t: text, from: int, to: int) -> bool {
+  for i in from..to { if ord(t, i) != 0 { return false } }
+  return true
+}

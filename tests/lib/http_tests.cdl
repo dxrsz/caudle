@@ -1,0 +1,254 @@
+scope http_tests
+
+test http_status_texts {
+  expect http::status_text(200) == "OK"
+  expect http::status_text(404) == "Not Found"
+  expect http::status_text(431) == "Request Header Fields Too Large"
+  expect http::status_text(299) == "Unknown"
+}
+
+test http_url_encode_decode {
+  expect http::url_encode("a b&c=d/é~") == "a%20b%26c%3Dd%2F%C3%A9~"
+  expect http::url_encode("plain-text_1.2") == "plain-text_1.2"
+  expect http::url_decode("a%20b%2fc+d") == "a b/c+d"
+  expect http::url_decode("100%") == "100%"
+  expect http::url_decode("%zz%4") == "%zz%4"
+  expect http::url_decode(http::url_encode("x\0y\r\n%")) == "x\0y\r\n%"
+}
+
+test http_parse_query {
+  let q = http::parse_query("a=1&b=hello+world&c=%26%3D&d&a=2&&e=")
+  expect q["a"] == "2"
+  expect q["b"] == "hello world"
+  expect q["c"] == "&="
+  expect q["d"] == ""
+  expect q["e"] == ""
+  expect len(q) == 5
+  expect len(http::parse_query("")) == 0
+}
+
+test http_form_round_trip {
+  let m: map[text, text] = {"name": "Ann Lee", "note": "a&b=c+d"}
+  let body = http::form_encode(m)
+  expect body == "name=Ann%20Lee&note=a%26b%3Dc%2Bd"
+  expect http::form_decode(body) == m
+}
+
+test http_parse_url_full {
+  let u = http::parse_url("HTTP://Example.com:8080/a/b?x=1&y=2#frag")?
+  expect u.scheme == "http"
+  expect u.host == "Example.com"
+  expect u.port == 8080
+  expect u.path == "/a/b"
+  expect u.query == "x=1&y=2"
+  expect u.fragment == "frag"
+  expect http::url_text(u) == "http://Example.com:8080/a/b?x=1&y=2"
+}
+
+test http_parse_url_defaults {
+  let u = http::parse_url("http://localhost")?
+  expect u.port == 80
+  expect u.path == "/"
+  expect u.query == ""
+  let s = http::parse_url("https://h?q")?
+  expect s.port == 443
+  expect s.path == "/"
+  expect s.query == "q"
+  let v6 = http::parse_url("http://[::1]:9000/x")?
+  expect v6.host == "::1"
+  expect v6.port == 9000
+  expect http::url_text(v6) == "http://[::1]:9000/x"
+}
+
+test http_parse_url_errors {
+  expect !is_ok(http::parse_url("ftp://x/"))
+  expect !is_ok(http::parse_url("example.com/x"))
+  expect !is_ok(http::parse_url("http://:80/"))
+  expect !is_ok(http::parse_url("http://h:99999/"))
+  expect !is_ok(http::parse_url("http://h:8x/"))
+  expect !is_ok(http::parse_url("http://user@h/"))
+  expect !is_ok(http::parse_url("http://h/a b"))
+}
+
+test http_resolve_url {
+  let base = http::parse_url("http://h:81/a/b/c?q=1")?
+  expect http::url_text(http::resolve_url(base, "/x?y=2")?) == "http://h:81/x?y=2"
+  expect http::url_text(http::resolve_url(base, "d")?) == "http://h:81/a/b/d"
+  expect http::url_text(http::resolve_url(base, "//other/p")?) == "http://other/p"
+  expect http::url_text(http::resolve_url(base, "https://s/t")?) == "https://s/t"
+  expect http::url_text(http::resolve_url(base, "?z")?) == "http://h:81/a/b/c?z"
+}
+
+test http_header_lookup {
+  let h: map[text, text] = {"Content-Type": "text/plain", "x-a": "1"}
+  expect http::header(h, "content-type") == some("text/plain")
+  expect http::header(h, "X-A") == some("1")
+  expect http::header(h, "missing") == none
+  var m = h
+  http::set_header(m, "CONTENT-TYPE", "a/b")
+  expect len(m) == 2
+  expect http::header(m, "content-type") == some("a/b")
+}
+
+test http_parse_request_get {
+  let raw = "GET /p%20q/r?a=1&b=x+y HTTP/1.1\r\nHost: h\r\nX-Thing:  v  \r\nx-thing: w\r\n\r\n"
+  let r = http::parse_request(raw)?
+  expect r.method == "GET"
+  expect r.target == "/p%20q/r?a=1&b=x+y"
+  expect r.path == "/p q/r"
+  expect r.query["a"] == "1"
+  expect r.query["b"] == "x y"
+  expect r.headers["host"] == "h"
+  expect r.headers["x-thing"] == "v, w"
+  expect r.body == ""
+  expect r.version == "HTTP/1.1"
+}
+
+test http_parse_request_body {
+  let r = http::parse_request("POST /f HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhelloEXTRA")?
+  expect r.body == "hello"
+  let c = http::parse_request("POST /f HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;ext=1\r\nde\r\n0\r\nTrailer: x\r\n\r\n")?
+  expect c.body == "abcde"
+  let lf = http::parse_request("GET / HTTP/1.0\n\n")?
+  expect lf.version == "HTTP/1.0"
+  let abs = http::parse_request("GET http://h/x?k=v HTTP/1.1\r\nHost: h\r\n\r\n")?
+  expect abs.path == "/x"
+  expect abs.query["k"] == "v"
+}
+
+test http_parse_request_errors {
+  expect err_code(http::parse_request("GARBAGE\r\n\r\n")) == 400
+  expect err_code(http::parse_request("GET / HTTP/1.1\r\n\r\n")) == 400
+  expect err_code(http::parse_request("GET / HTTP/2.0\r\nHost: h\r\n\r\n")) == 505
+  expect err_code(http::parse_request("GET / FOO\r\nHost: h\r\n\r\n")) == 400
+  expect err_code(http::parse_request("GET nopath HTTP/1.1\r\nHost: h\r\n\r\n")) == 400
+  expect err_code(http::parse_request("GET / HTTP/1.1\r\nHost: h\r\nBad Name: x\r\n\r\n")) == 400
+  expect err_code(http::parse_request("GET / HTTP/1.1\r\nHost: h\r\nNoColon\r\n\r\n")) == 400
+  expect err_code(http::parse_request("GET / HTTP/1.1\r\nHost: h\r\n folded\r\n\r\n")) == 400
+  expect err_code(http::parse_request("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: abc\r\n\r\n")) == 400
+  expect err_code(http::parse_request("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")) == 400
+  expect err_code(http::parse_request("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n")) == 400
+  expect err_code(http::parse_request("POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: gzip\r\n\r\n")) == 501
+  expect err_code(http::parse_request("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 10\r\n\r\nshort")) == 400
+  expect err_code(http::parse_request("GET / HTTP/1.1\r\nHost: h\r\n")) == 400
+  expect err_code(http::parse_request("")) == 400
+}
+
+test http_parse_request_limits {
+  var lim = http::default_limits()
+  lim.max_header = 64
+  lim.max_body = 4
+  let big = "GET / HTTP/1.1\r\nHost: h\r\nX: " + fmt::repeat_text("a", 100) + "\r\n\r\n"
+  expect err_code(http::parse_request_with(big, lim)) == 431
+  expect err_code(http::parse_request_with("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhello", lim)) == 413
+  expect err_code(http::parse_request_with("POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", lim)) == 413
+}
+
+test http_format_response {
+  let r = http::text_response(200, "hi")
+  expect http::format_response(r, false, true) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi"
+  expect http::format_response(r, true, false) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+  let nc = http::Response { status: 204, headers: {"X": "a\r\nInjected: 1"}, body: "ignored" }
+  expect http::format_response(nc, false, false) == "HTTP/1.1 204 No Content\r\nX: a  Injected: 1\r\nConnection: close\r\n\r\n"
+  let ch = http::Response { status: 200, headers: {"Transfer-Encoding": "chunked"}, body: "abcdef" }
+  expect http::format_response(ch, false, false) == "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + http::encode_chunked("abcdef", 16384)
+}
+
+test http_response_helpers {
+  let j = json::obj()
+  var v = j
+  json::set(v, "a", json::num(1))
+  let r = http::json_response(201, v)
+  expect r.body == "{\"a\":1}"
+  expect r.headers["Content-Type"] == "application/json"
+  expect http::redirect("/x").status == 302
+  expect http::redirect("/x").headers["Location"] == "/x"
+  expect http::not_found().status == 404
+  expect http::html_response(200, "<p>").headers["Content-Type"] == "text/html; charset=utf-8"
+}
+
+test http_chunked {
+  expect http::encode_chunked("hello world", 4) == "4\r\nhell\r\n4\r\no wo\r\n3\r\nrld\r\n0\r\n\r\n"
+  expect http::encode_chunked("", 4) == "0\r\n\r\n"
+  expect http::decode_chunked("4\r\nhell\r\n4\r\no wo\r\n3\r\nrld\r\n0\r\n\r\n")? == "hello world"
+  expect http::decode_chunked("A\r\n0123456789\r\n0\r\n\r\n")? == "0123456789"
+  expect !is_ok(http::decode_chunked("4\r\nhel"))
+  expect !is_ok(http::decode_chunked("zz\r\n"))
+  expect !is_ok(http::decode_chunked("2\r\nabX\r\n0\r\n\r\n"))
+}
+
+test http_format_request {
+  let u = http::parse_url("http://h:8080/p?q=1")?
+  expect http::format_request("GET", u, {}, "")? == "GET /p?q=1 HTTP/1.1\r\nHost: h:8080\r\nUser-Agent: caudle-http/1\r\nConnection: close\r\n\r\n"
+  expect http::format_request("POST", u, {"Content-Type": "a/b"}, "xy")? == "POST /p?q=1 HTTP/1.1\r\nHost: h:8080\r\nUser-Agent: caudle-http/1\r\nContent-Type: a/b\r\nContent-Length: 2\r\nConnection: close\r\n\r\nxy"
+  expect !is_ok(http::format_request("GET", u, {"X": "a\nb"}, ""))
+  expect !is_ok(http::format_request("G T", u, {}, ""))
+}
+
+test http_parse_response {
+  let a = http::parse_response("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-Y: z\r\n\r\nabc", "GET")?
+  expect a.status == 200
+  expect a.body == "abc"
+  expect a.headers["x-y"] == "z"
+  let b = http::parse_response("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", "GET")?
+  expect b.body == "abc"
+  let c = http::parse_response("HTTP/1.0 200\r\n\r\nuntil close", "GET")?
+  expect c.body == "until close"
+  let d = http::parse_response("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n", "HEAD")?
+  expect d.body == ""
+  expect !is_ok(http::parse_response("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", "GET"))
+  expect !is_ok(http::parse_response("SSH-2.0\r\n\r\n", "GET"))
+}
+
+test http_curl_output {
+  let r = http::parse_curl_output("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\ndecoded body")?
+  expect r.status == 201
+  expect r.body == "decoded body"
+  let u = http::parse_url("https://h/x?y")?
+  let a = http::curl_args("POST", u, {"X-A": "1", "X-E": ""}, "b", 2.5)
+  expect a == ["curl", "-sS", "-i", "--http1.1", "--globoff", "-X", "POST", "--max-time", "2.500", "--data-binary", "@-", "-H", "Content-Type:", "-H", "Expect:", "-H", "X-A: 1", "-H", "X-E;", "--url", "https://h/x?y"]
+}
+
+test http_match_path {
+  expect http::match_path("/users/:id", "/users/42") == some({"id": "42"})
+  expect http::match_path("/users/:id", "/users/") == none
+  expect http::match_path("/users/:id", "/users/4/x") == none
+  expect http::match_path("/a/:x/b/:y", "/a/1/b/two%20words") == some({"x": "1", "y": "two words"})
+  expect http::match_path("/files/*rest", "/files/a/b/c") == some({"rest": "a/b/c"})
+  expect http::match_path("/files/*rest", "/files") == some({"rest": ""})
+  let none_params: map[text, text] = {}
+  expect http::match_path("/", "/") == some(none_params)
+  expect http::match_path("/", "/x") == none
+}
+
+fn _test_show_id(req: http::Request) -> http::Response {
+  return http::text_response(200, "user " + req.params["id"])
+}
+
+fn _test_make_user(req: http::Request) -> http::Response {
+  return http::text_response(201, "made " + req.body)
+}
+
+test http_route {
+  let routes = [http::Route { method: "GET", pattern: "/users/:id", handler: _test_show_id }, http::Route { method: "POST", pattern: "/users", handler: _test_make_user }]
+  let g = http::parse_request("GET /users/7 HTTP/1.1\r\nHost: h\r\n\r\n")?
+  expect http::route(routes, g).body == "user 7"
+  let h = http::parse_request("HEAD /users/7 HTTP/1.1\r\nHost: h\r\n\r\n")?
+  expect http::route(routes, h).status == 200
+  let p = http::parse_request("POST /users HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nann")?
+  expect http::router(routes)(p).body == "made ann"
+  let wrong = http::parse_request("DELETE /users HTTP/1.1\r\nHost: h\r\n\r\n")?
+  let w = http::route(routes, wrong)
+  expect w.status == 405
+  expect w.headers["Allow"] == "POST"
+  let missing = http::parse_request("GET /nope HTTP/1.1\r\nHost: h\r\n\r\n")?
+  expect http::route(routes, missing).status == 404
+}
+
+// The status at the start of a parse error, or 0 if the parse succeeded.
+fn err_code(r: result[http::Request]) -> int {
+  match r {
+    ok(_) { return 0 }
+    err(e) { return http::_error_status(e) }
+  }
+}

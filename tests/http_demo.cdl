@@ -1,0 +1,373 @@
+scope demo
+
+// A checksum of a text: its length and a rolling sum of its bytes.
+fn digest(t: text) -> text {
+  var h = 0
+  for i in 0..len(t) { h = (h * 31 + ord(t, i)) % 1000000007 }
+  return str(len(t)) + "/" + str(h)
+}
+
+// n bytes of a repeating pattern.
+fn pattern(n: int) -> text {
+  let unit = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_\n"
+  var parts: list[text] = []
+  var have = 0
+  while have + len(unit) <= n {
+    push(parts, unit)
+    have += len(unit)
+  }
+  push(parts, substr(unit, 0, n - have))
+  return join(parts, "")
+}
+
+// GET /hello?name=X
+fn hello(req: http::Request) -> http::Response {
+  return http::text_response(200, "hello " + get(req.query, "name", "nobody") + "\n")
+}
+
+// POST /echo: what arrived, described, or the body itself with ?raw=1.
+fn echo(req: http::Request) -> http::Response {
+  if get(req.query, "raw", "") == "1" { return http::Response { status: 200, headers: {"Content-Type": "application/octet-stream"}, body: req.body } }
+  let ct = value_or(http::header(req.headers, "content-type"), "-")
+  return http::text_response(200, req.method + " " + ct + " " + digest(req.body) + "\n")
+}
+
+// GET /big/:n: n bytes.
+fn big(req: http::Request) -> http::Response {
+  let n = parse_int(req.params["n"])
+  return http::Response { status: 200, headers: {"Content-Type": "application/octet-stream"}, body: pattern(n) }
+}
+
+// GET /chunked: a body the server sends in chunks.
+fn chunked(req: http::Request) -> http::Response {
+  return http::Response { status: 200, headers: {"Transfer-Encoding": "chunked", "Content-Type": "text/plain"}, body: pattern(40000) }
+}
+
+// GET /users/:id as JSON.
+fn user(req: http::Request) -> http::Response {
+  var v = json::obj()
+  json::set(v, "id", json::string(req.params["id"]))
+  json::set(v, "form", json::string(http::form_encode(req.query)))
+  return http::json_response(200, v)
+}
+
+// POST /form: decoded form fields.
+fn form(req: http::Request) -> http::Response {
+  let f = http::form_decode(req.body)
+  return http::text_response(200, "name=" + get(f, "name", "") + " age=" + get(f, "age", "") + "\n")
+}
+
+// GET /slow: answers after a second.
+fn slow(req: http::Request) -> http::Response {
+  sleep(1.0)
+  return http::text_response(200, "slow\n")
+}
+
+// GET /old: a redirect to /hello.
+fn old(req: http::Request) -> http::Response {
+  return http::redirect("/hello?name=redirected")
+}
+
+// GET /loop: redirects to itself for ever.
+fn loop_forever(req: http::Request) -> http::Response {
+  return http::redirect_with(307, "/loop")
+}
+
+// The demo server's routes.
+fn routes() -> list[http::Route] {
+  return [
+    http::Route { method: "GET", pattern: "/hello", handler: hello },
+    http::Route { method: "POST", pattern: "/echo", handler: echo },
+    http::Route { method: "PUT", pattern: "/echo", handler: echo },
+    http::Route { method: "GET", pattern: "/big/:n", handler: big },
+    http::Route { method: "GET", pattern: "/chunked", handler: chunked },
+    http::Route { method: "GET", pattern: "/users/:id", handler: user },
+    http::Route { method: "POST", pattern: "/form", handler: form },
+    http::Route { method: "GET", pattern: "/slow", handler: slow },
+    http::Route { method: "GET", pattern: "/old", handler: old },
+    http::Route { method: "GET", pattern: "/loop", handler: loop_forever }
+  ]
+}
+
+// The demo handler.
+fn handle(req: http::Request) -> http::Response {
+  return http::route(routes(), req)
+}
+
+// Runs the server for ever (a task).
+fn run_server(l: net::Listener) {
+  match http::serve(l, handle) {
+    ok() { }
+    err(e) { eprint("serve: " + e) }
+  }
+}
+
+// A response summarised on one line.
+fn summary(r: result[http::Response]) -> text {
+  match r {
+    ok(resp) {
+      let b = if len(resp.body) > 60 { digest(resp.body) } else { trim(resp.body) }
+      return str(resp.status) + " " + b
+    }
+    err(e) { return "error: " + e }
+  }
+}
+
+// One labelled client check: (label, method, path, headers, body, options, via curl).
+struct Check { label: text, method: text, path: text, headers: map[text, text], body: text, opts: http::Options, curl: bool }
+
+// Runs one check against base.
+fn run_check(base: text, c: Check) -> text {
+  let url = base + c.path
+  let r = if c.curl { http::request_via_curl(c.method, url, c.headers, c.body, c.opts) } else { http::request_with(c.method, url, c.headers, c.body, c.opts) }
+  var extra = ""
+  match r {
+    ok(resp) {
+      if c.method == "HEAD" { extra = " content-length=" + get(resp.headers, "content-length", "-") }
+      if c.label == "redirect not followed" { extra = " location=" + get(resp.headers, "location", "-") }
+      if c.label == "json" { extra = " type=" + get(resp.headers, "content-type", "-") }
+      if c.label == "big download" || c.label == "big echo" { extra = " same=" + str(resp.body == pattern(1 << 20)) }
+    }
+    err(_) { }
+  }
+  return c.label + ": " + summary(r) + extra
+}
+
+// A plain check.
+fn check(label: text, method: text, path: text, body: text) -> Check {
+  return Check { label: label, method: method, path: path, headers: {}, body: body, opts: http::default_options(), curl: false }
+}
+
+// Sends raw text on a new connection and gives the first line of what comes back.
+fn raw_first_line(port: int, msg: text) -> text {
+  let c = match net::connect("127.0.0.1", port) {
+    ok(c) { c }
+    err(e) { return "connect error: " + e }
+  }
+  net::set_timeout(c, 5.0)
+  let _ = net::write(c, msg)
+  let all = ok_or(net::read_all(c), "")
+  let _ = net::close(c)
+  let (first, _) = split_once(all, "\r\n")
+  return first
+}
+
+// Two requests by hand on one kept-alive connection.
+fn keep_alive(port: int) -> text {
+  let c = match net::connect("127.0.0.1", port) {
+    ok(c) { c }
+    err(e) { return "connect error: " + e }
+  }
+  net::set_timeout(c, 5.0)
+  var out: list[text] = []
+  var r = http::_conn_reader(c, 0.0)
+  let _ = net::write(c, "GET /hello?name=first HTTP/1.1\r\nHost: x\r\n\r\n")
+  match http::_read_response(r, "GET") {
+    ok(resp) { push(out, str(resp.status) + " " + trim(resp.body) + " (" + get(resp.headers, "connection", "-") + ")") }
+    err(e) { push(out, "error " + e) }
+  }
+  let _ = net::write(c, "GET /hello?name=second HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  match http::_read_response(r, "GET") {
+    ok(resp) { push(out, str(resp.status) + " " + trim(resp.body) + " (" + get(resp.headers, "connection", "-") + ")") }
+    err(e) { push(out, "error " + e) }
+  }
+  let rest = ok_or(net::read(c, 10), "?")
+  push(out, if rest == "" { "then closed" } else { "then not closed" })
+  let _ = net::close(c)
+  return join(out, "; ")
+}
+
+// A raw server for one connection that writes a chunked response by hand, a piece at a time.
+fn raw_chunk_server(l: net::Listener) {
+  let c = match net::accept(l) {
+    ok(c) { c }
+    err(_) { return }
+  }
+  var r = http::_conn_reader(c, 0.0)
+  let _ = http::_read_request(r, http::default_limits())
+  let _ = net::write(c, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-Raw: yes\r\n\r\n")
+  for word in ["streamed ", "in ", "pieces", "\n"] {
+    let _ = net::write(c, fmt::hex(len(word), 0) + "\r\n" + word + "\r\n")
+    sleep(0.02)
+  }
+  let _ = net::write(c, "0\r\n\r\n")
+  let _ = net::close(c)
+}
+
+// A raw server for one connection that answers with no length and closes.
+fn raw_close_server(l: net::Listener) {
+  let c = match net::accept(l) {
+    ok(c) { c }
+    err(_) { return }
+  }
+  var r = http::_conn_reader(c, 0.0)
+  let _ = http::_read_request(r, http::default_limits())
+  let _ = net::write(c, "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nended by close")
+  let _ = net::close(c)
+}
+
+// The checks the client tasks run, in order.
+fn checks() -> list[Check] {
+  var short = http::default_options()
+  short.timeout = 0.3
+  var nofollow = http::default_options()
+  nofollow.follow_redirects = false
+  var cs = [
+    check("get with query", "GET", "/hello?name=Ann%20Lee", ""),
+    Check { label: "post", method: "POST", path: "/echo", headers: {"Content-Type": "text/plain"}, body: "some posted text", opts: http::default_options(), curl: false },
+    check("form post", "POST", "/form", "name=Bob+Ray&age=41"),
+    check("not found", "GET", "/nope", ""),
+    check("wrong method", "DELETE", "/hello", ""),
+    check("json", "GET", "/users/u%2F1?x=1&y=two", ""),
+    check("head", "HEAD", "/hello?name=h", ""),
+    check("big download", "GET", "/big/1048576", ""),
+    check("big upload", "PUT", "/echo", pattern(1 << 20)),
+    check("big echo", "POST", "/echo?raw=1", pattern(1 << 20)),
+    check("chunked response", "GET", "/chunked", ""),
+    check("redirect followed", "GET", "/old", ""),
+    Check { label: "redirect not followed", method: "GET", path: "/old", headers: {}, body: "", opts: nofollow, curl: false },
+    check("redirect loop", "GET", "/loop", ""),
+    Check { label: "timeout", method: "GET", path: "/slow", headers: {}, body: "", opts: short, curl: false },
+    Check { label: "curl get", method: "GET", path: "/hello?name=curl", headers: {"X-Test": "1"}, body: "", opts: http::default_options(), curl: true },
+    Check { label: "curl post", method: "POST", path: "/echo", headers: {"Content-Type": "application/x-test"}, body: "curl body", opts: http::default_options(), curl: true },
+    Check { label: "curl head", method: "HEAD", path: "/hello", headers: {}, body: "", opts: http::default_options(), curl: true },
+    Check { label: "curl chunked", method: "GET", path: "/chunked", headers: {}, body: "", opts: http::default_options(), curl: true },
+    Check { label: "curl redirect", method: "GET", path: "/old", headers: {}, body: "", opts: http::default_options(), curl: true },
+    Check { label: "curl big echo", method: "POST", path: "/echo?raw=1", headers: {}, body: pattern(1 << 20), opts: http::default_options(), curl: true }
+  ]
+  return cs
+}
+
+// Runs the demo: server, concurrent clients, raw-socket checks; prints results in a fixed order.
+fn run_demo() {
+  let l = match net::listen("127.0.0.1", 0) {
+    ok(l) { l }
+    err(e) { fault("listen: " + e) }
+  }
+  let port = net::port(l)
+  task::start(|| run_server(l))
+  let base = "http://127.0.0.1:" + str(port)
+  var ts: list[task::Task[text]] = []
+  let (via_curl, direct) = partition(checks(), |c| c.curl)
+  for c in direct { push(ts, task::spawn(|| run_check(base, c))) }
+  // The curl checks run one after another: concurrent proc::run_with calls deadlock (see repro_proc_stdin_deadlock.cdl).
+  let curl_task = task::spawn(|| map(via_curl, |c| run_check(base, c)))
+  let msgs = [
+    ("keep-alive", ""),
+    ("malformed request", "NOT A REQUEST\r\n\r\n"),
+    ("no host", "GET / HTTP/1.1\r\n\r\n"),
+    ("huge header", "GET / HTTP/1.1\r\nHost: x\r\nX-Big: " + fmt::repeat_text("a", 20000) + "\r\n\r\n"),
+    ("huge body", "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999\r\n\r\n"),
+    ("bad chunk", "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"),
+    ("expect 100-continue", "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\nhi"),
+    ("http/1.0", "GET /hello?name=old HTTP/1.0\r\n\r\n")
+  ]
+  var raw: list[task::Task[text]] = []
+  for (label, msg) in msgs {
+    if label == "keep-alive" {
+      push(raw, task::spawn(|| label + ": " + keep_alive(port)))
+    } else {
+      push(raw, task::spawn(|| label + ": " + raw_first_line(port, msg)))
+    }
+  }
+  let l2 = match net::listen("127.0.0.1", 0) {
+    ok(x) { x }
+    err(e) { fault("listen: " + e) }
+  }
+  task::start(|| raw_chunk_server(l2))
+  let rc = task::spawn(|| "raw chunked server: " + summary(http::get("http://127.0.0.1:" + str(net::port(l2)) + "/")))
+  let l3 = match net::listen("127.0.0.1", 0) {
+    ok(x) { x }
+    err(e) { fault("listen: " + e) }
+  }
+  task::start(|| raw_close_server(l3))
+  let rclose = task::spawn(|| "raw close-delimited server: " + summary(http::get("http://127.0.0.1:" + str(net::port(l3)) + "/")))
+  for line in task::join_all(ts) { print(line) }
+  for line in task::join(curl_task) { print(line) }
+  for line in task::join_all(raw) { print(line) }
+  print(task::join(rc))
+  print(task::join(rclose))
+  print("unreachable server: " + summary(http::get("http://127.0.0.1:1/")))
+  print("bad url: " + summary(http::get("gopher://x/")))
+}
+
+// Fetches /hello n times; how many answered 200.
+fn bench_worker(base: text, n: int) -> int {
+  var good = 0
+  for i in 0..n {
+    match http::get(base + "/hello?name=b") {
+      ok(r) { if r.status == 200 { good += 1 } }
+      err(_) { }
+    }
+  }
+  return good
+}
+
+// Fetches /hello n times over one kept-alive connection, written by hand; how many answered 200.
+fn bench_keepalive_worker(port: int, n: int) -> int {
+  let c = match net::connect("127.0.0.1", port) {
+    ok(c) { c }
+    err(_) { return 0 }
+  }
+  var r = http::_conn_reader(c, 0.0)
+  var good = 0
+  for i in 0..n {
+    if !is_ok(net::write(c, "GET /hello?name=b HTTP/1.1\r\nHost: x\r\n\r\n")) { break }
+    match http::_read_response(r, "GET") {
+      ok(resp) { if resp.status == 200 { good += 1 } }
+      err(_) { break }
+    }
+  }
+  let _ = net::close(c)
+  return good
+}
+
+// Measures requests per second with `workers` client tasks.
+fn run_bench(workers: int, per: int) {
+  let l = match net::listen("127.0.0.1", 0) {
+    ok(l) { l }
+    err(e) { fault("listen: " + e) }
+  }
+  let port = net::port(l)
+  task::start(|| run_server(l))
+  let base = "http://127.0.0.1:" + str(port)
+  let t0 = clock()
+  var ts: list[task::Task[int]] = []
+  for w in 0..workers { push(ts, task::spawn(|| bench_worker(base, per))) }
+  let good = sum(task::join_all(ts))
+  let dt = clock() - t0
+  print("new connection per request:", good, "of", workers * per, "in", fmt::fixed(dt, 2), "s =", fmt::fixed(float(good) / dt, 0), "req/s")
+  let t1 = clock()
+  var ks: list[task::Task[int]] = []
+  for w in 0..workers { push(ks, task::spawn(|| bench_keepalive_worker(port, per))) }
+  let good2 = sum(task::join_all(ks))
+  let dt2 = clock() - t1
+  print("keep-alive:", good2, "of", workers * per, "in", fmt::fixed(dt2, 2), "s =", fmt::fixed(float(good2) / dt2, 0), "req/s")
+}
+
+// Serves the demo routes on a system-chosen port for n connections, printing the port first.
+fn run_serve_n(n: int) {
+  let l = match net::listen("127.0.0.1", 0) {
+    ok(l) { l }
+    err(e) { fault("listen: " + e) }
+  }
+  eprint(str(net::port(l)))
+  match http::serve_n(l, handle, n) {
+    ok() { print("served", n) }
+    err(e) { print("serve error: " + e) }
+  }
+}
+
+scope
+
+// demo: the checks; `demo bench W N`: throughput; `demo serve N`: serve N connections for curl.
+fn main() {
+  let a = args()
+  if len(a) >= 1 && a[0] == "bench" {
+    demo::run_bench(parse_int(a[1]), parse_int(a[2]))
+  } else if len(a) >= 1 && a[0] == "serve" {
+    demo::run_serve_n(parse_int(a[1]))
+  } else {
+    demo::run_demo()
+  }
+}
