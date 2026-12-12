@@ -1825,7 +1825,8 @@ impl Parser {
                 }
                 self.expect("|")?;
             }
-            let body = self.expr()?;
+            let braced = self.is_sym("{");
+            let body = self.expr().map_err(|e| if braced { format!("{e} (a lambda's body is one expression, and `{{` here starts a map: for several statements, write a function and call it)") } else { e })?;
             return Ok(ex(EK::Lambda(Box::new(Lambda { params, body, captures: Vec::new(), inner: Vec::new(), nlocals: 0, index: 0 })), line));
         }
         match self.peek().clone() {

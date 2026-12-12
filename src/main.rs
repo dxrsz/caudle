@@ -443,8 +443,8 @@ extern "C" {
     fn pipe(fds: *mut i32) -> i32;
     fn dup2(from: i32, to: i32) -> i32;
     fn close(fd: i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+    fn read(fd: i32, buf: *mut c_void, n: usize) -> isize;
+    fn write(fd: i32, buf: *const c_void, n: usize) -> isize;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn _exit(code: i32) -> !;
     fn alarm(seconds: u32) -> u32;
@@ -454,7 +454,7 @@ unsafe fn read_all(fd: i32) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 65536];
     loop {
-        let n = read(fd, buf.as_mut_ptr(), buf.len());
+        let n = read(fd, buf.as_mut_ptr() as *mut c_void, buf.len());
         if n <= 0 {
             break;
         }
@@ -592,7 +592,7 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
                 }
                 close(1);
                 close(2);
-                write(seen[1], cover.as_ptr(), cover.len());
+                write(seen[1], cover.as_ptr() as *const c_void, cover.len());
                 _exit(0);
             }
             close(text[1]);
@@ -1728,7 +1728,7 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let outcome = db.put(&text).map_err(&located);
             for line in outcome? {
                 // A note's line number counts across the files too.
-                println!("{}", if line.starts_with("note: in ") { located(line) } else { line });
+                println!("{}", if line.starts_with("note: in ") || line.starts_with("note: the comment") || line.contains(" comments (line ") { located(line) } else { line });
             }
             return Ok(());
             #[allow(unreachable_code)]

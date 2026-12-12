@@ -553,6 +553,19 @@ pub mod caudle {
             self as i64
         }
     }
+    // A body that never returns (exit, panic): newer compilers give its
+    // value the type `!`, which is named here by way of a function type.
+    pub trait Gives {
+        type T;
+    }
+    impl<R> Gives for fn() -> R {
+        type T = R;
+    }
+    impl<M> IntoCaudle<M> for <fn() -> ! as Gives>::T {
+        fn into_caudle(self) -> i64 {
+            self
+        }
+    }
     impl IntoCaudle<Unit> for () {
         fn into_caudle(self) -> i64 {
             0

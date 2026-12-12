@@ -86,7 +86,7 @@ pub fn shared(src: &Path, out: &Path) -> R<()> {
     } else {
         cmd.arg("-shared");
     }
-    cmd.arg("-o").arg(&tmp).arg(src);
+    cmd.arg("-o").arg(&tmp).arg(src).args(["-lm", "-lpthread"]);
     run(&mut cmd)?;
     std::fs::rename(&tmp, out).map_err(|e| format!("{}: {e}", out.display()))
 }
@@ -274,7 +274,7 @@ pub fn link(dir: &Path, keys: &[String], out: &Path) -> R<()> {
     } else {
         cmd.arg("-shared");
     }
-    cmd.arg("-o").arg(&tmp).arg(format!("@{}", rsp.file_name().unwrap().to_string_lossy()));
+    cmd.arg("-o").arg(&tmp).arg(format!("@{}", rsp.file_name().unwrap().to_string_lossy())).args(["-lm", "-lpthread"]);
     let r = run(&mut cmd);
     let _ = std::fs::remove_file(&rsp);
     r?;

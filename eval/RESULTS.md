@@ -3006,3 +3006,29 @@ How much the random programs can see, measured by planting bugs in the
 interpreter: `<` made `<=` was caught by 10 of 30 programs; two bugs that
 need a particular value (`7 * b`, `a - 1` for a > 40) were caught by none of
 30. So it finds an operation that is wrong, not one wrong for rare inputs.
+
+## A ticketing server, developed without building
+
+One agent, the guide's new advice ("develop with `put`, `test` and `run`;
+`build` once, when done"), every command timed. 1,334 lines in five stages
+(store with a replayed log, a query language, an HTTP API with a task per
+connection and the store behind channels, an escalation task and long
+polling, an end-to-end script): 9 minutes, 40 tool calls, 30 caudle
+commands taking 5.5 s in all apart from the server's own running time
+(12 puts 1.5 s, 1 build 3.3 s). One build, the last step; its check passed
+70 of 70 against both `run` and the binary. No compiler or runtime bug.
+
+Friction it reported, and what was done:
+- A comment note counted lines across the files of one `put`: now the file
+  and its line.
+- `task::spawn` of a function that returns nothing: the message now names
+  `task::start`. `|| { a; b }`: the message now says a lambda's body is one
+  expression.
+- Not changed: errors are text only (it prefixed them with a status code);
+  a `mut` parameter does not take a call's result; `recv_within(c, 0.0)`
+  not waiting caught it once.
+
+The first GitHub Actions run failed three ways, none seen on the machine
+this was developed on: on Linux the runtime library did not name the
+maths library; a newer Rust compiler types a body that never returns as
+`!`, which had no conversion; the web suite's server did not start there.

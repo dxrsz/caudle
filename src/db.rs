@@ -734,7 +734,7 @@ impl Db {
             report.push(format!("note: {which} not directly above a definition (a blank line, a `scope` line or the end of the input comes first), so not kept: a definition's documentation is the comment directly above it"));
         } else if !apart.is_empty() {
             let lines: Vec<String> = apart.iter().map(|(line, _)| line.to_string()).collect();
-            report.push(format!("note: {} comments (lines {}) are not directly above a definition, so not kept", apart.len(), lines.join(", ")));
+            report.push(format!("note: {} comments (line {}) are not directly above a definition, so not kept", apart.len(), lines.join(", line ")));
         }
         // Remarks from checking what was submitted (not what was merely
         // rechecked, which the submitter did not write).
