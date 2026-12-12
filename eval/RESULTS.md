@@ -2760,3 +2760,60 @@ exists and that a timed run depends on it (found through `caudle help
 perf`; now in the commands table). It also noted that `ticket check all`
 exits 0 when examples differ, which let it close one ticket with an
 example still failing. `results-short-spec/` holds the per-ticket figures.
+
+## Three programs on the new I/O, tasks, library and `where`
+
+After files, sockets, subprocesses, tasks, channels, `where` requirements
+and the library modules written on them went in, three fresh Claude Opus
+5.5 agents each built one program with only `SPEC.md` and the tool, and
+kept a log of everything that cost them time.
+
+| program | lines | time | result |
+|---|---|---|---|
+| Bookmarking service: JSON over HTTP, a `kv::` store owned by one task, a self-test of 112 requests from concurrent client tasks | about 1,050 | about 30 min | self-test passes, same output on 5 runs; 12 tests pass |
+| Job runner: job files, generic graph code on `where`, a binary journal, a worker pool on channels, a TCP status server | about 1,210 | about 45 min | self-test passes, same output on 30 runs; 19 tests pass |
+| Log analyzer: 1.5 million lines in 40 files, text and a binary format, time zones, `par_map` over files | about 1,170 | about 30 min | output the same for 1, 2, 3, 7 and 18 threads and interpreted; 12 tests pass |
+
+None reported a wrong result at run time, a race or a leak. What they
+did report, and what was done:
+
+- `caudle warm` failed with a C compiler error for any function that read
+  a constant list, so such functions stayed interpreted. A declaration
+  was missing from compiled-on-demand code; fixed, with a test.
+- `caudle run` built a task program from nothing each time, 3 to 5 s for
+  programs of this size. It now reuses the program when nothing it is
+  made of changed. A changed program still takes the full build: all of
+  it is the C compiler at `-O2` on one core (3.6 s for the log analyzer;
+  0.85 s at `-O0`). Splitting the build across cores is not done.
+- `break` and `continue` were refused in an arm of a `match` used as a
+  value (reported by all three and by the HTTP module's author). Allowed.
+- No way to end a subprocess: `proc::run_within`.
+- Printed output was held back while a server waited: output is written
+  before `sleep` and `accept`, and `flush()` exists.
+- `task::start(|| chan::send(c, v))` was refused because `send` gives a
+  bool: a number or bool is now dropped where `fn()` is wanted.
+- Eighteen threads sharing one captured struct ran slower than one (5.2 s
+  against 0.86 s). A function that passed on a struct it was lent, in a
+  call that changed one of its own `mut` parameters held as a block, took
+  and gave up a reference to every block in the struct on each call, and
+  on shared data those counts are atomic. The reference was not needed;
+  without it the same program takes 0.08 s.
+- Reading a line took a lock shared by all files; finding a file no
+  longer takes one.
+- `entries(m)` looked every key up again; one pass now.
+- `regex::find` with groups took 4.4 µs for a log line a hand-written
+  parser reads in 16 ns (the log analyzer kept its own parser, 16 times
+  faster end to end).
+- Smaller: `json::object([...])`, a message that said `Ok` for `ok`, file
+  `seek`, `sync` and `truncate_file`.
+
+Still open from these reports: build time when the program changed; no
+`select` over channels (one channel per waiting task is the pattern); a
+float can be a map key through a type parameter, and functions can be
+compared through one; a time-limited subprocess that started others
+leaves them running; bounded channels are about six times slower than
+unbounded ones.
+
+Speeds the log analyzer reached, built: 3.4 million lines per second on
+one thread and 13 million on eighteen (parsing, zone conversion, counting
+in maps), after its author split the hot maps into shards.

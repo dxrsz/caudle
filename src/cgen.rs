@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-76";
+pub const VERSION: &str = "cgen-77";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1871,9 +1871,13 @@ impl<'a> Gen<'a> {
                     // it stays as it is for the length of the call: so when
                     // the call changes none, or only other variables. What
                     // two variables share is copied before it is changed.)
-                    let apart = |g: &Self| {
+                    // (A `mut` parameter of this function is such another
+                    // variable: what this function was lent stays as it is
+                    // whatever is changed through that, or the caller
+                    // would have had to hold it.)
+                    let apart = |_g: &Self| {
                         let mine = crate::check::root_slot(x);
-                        args.iter().enumerate().all(|(j, y)| !changed(j) || crate::check::root_slot(y).is_some_and(|r| Some(r) != mine && !g.mutp[r]))
+                        args.iter().enumerate().all(|(j, y)| !changed(j) || crate::check::root_slot(y).is_some_and(|r| Some(r) != mine))
                     };
                     let steady = self.rooted(x) && apart(self);
                     a.push(if changes.is_empty() || steady { v } else { self.hold(v, &x.ty) });

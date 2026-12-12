@@ -1347,6 +1347,9 @@ r4 'fn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {\n  var best
 reg $? "where inside a function written in place; compare for bool, float and tuples; to_text for text"
 "$T" --db "$W/r4.db" add-param 'limit: int' largest --default 0 > /dev/null 2>&1 && "$T" --db "$W/r4.db" show largest | grep -q "(xs: list\[T\], limit: int) -> T where compare" && [ "$("$T" --db "$W/r4.db" run 2>&1 | head -1)" = '[2, 5] [1, 4] <a> <5> true' ]
 reg $? "add-param puts the parameter before what where requires, in the function and its calls"
+load alias
+{ cat tests/alias.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check alias /dev/null "$W/want" "what a function was lent outlives changes made through its mut parameter"
 load jump
 { cat tests/jump.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check jump /dev/null "$W/want" "break and continue where a match or if arm's value was wanted"

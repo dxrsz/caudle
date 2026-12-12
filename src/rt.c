@@ -4397,8 +4397,11 @@ typedef struct {
   unsigned char *buf;
   size_t at, len;
 } tr_handle;
-static tr_handle **tr_handles;
-static size_t tr_nhandles, tr_cap_handles;
+/* (A table that never moves, so that finding a handle takes no lock:
+ * a line read by one task does not wait for a line read by another.) */
+#define TR_MAX_HANDLES 65536
+static tr_handle *tr_handles[TR_MAX_HANDLES];
+static size_t tr_nhandles;
 
 /* An error result made of a message and what the system said. */
 static int64_t tr_io_err(const char *what, int code) {
@@ -4425,22 +4428,15 @@ static int64_t tr_handle_new(int fd, int listening) {
   }
   size_t at = 0;
   while (at < tr_nhandles && tr_handles[at]) at++;
-  if (at == tr_cap_handles) {
-    tr_cap_handles = tr_cap_handles ? tr_cap_handles * 2 : 16;
-    tr_handles = realloc(tr_handles, tr_cap_handles * sizeof *tr_handles);
-    if (!tr_handles) tr_die("out of memory");
-  }
-  if (at == tr_nhandles) tr_nhandles++;
-  tr_handles[at] = h;
+  if (at == TR_MAX_HANDLES) tr_die("too many files and connections are open at once (65536)");
+  __atomic_store_n(&tr_handles[at], h, __ATOMIC_RELEASE);
+  if (at == tr_nhandles) __atomic_store_n(&tr_nhandles, at + 1, __ATOMIC_RELEASE);
   TR_UNLOCK(&tr_handle_lock);
   return (int64_t)at + 1;
 }
 
 static tr_handle *tr_handle_of(int64_t n) {
-  TR_LOCK(&tr_handle_lock);
-  tr_handle *h = n >= 1 && (size_t)n <= tr_nhandles ? tr_handles[n - 1] : 0;
-  TR_UNLOCK(&tr_handle_lock);
-  return h;
+  return n >= 1 && (size_t)n <= __atomic_load_n(&tr_nhandles, __ATOMIC_ACQUIRE) ? __atomic_load_n(&tr_handles[n - 1], __ATOMIC_ACQUIRE) : 0;
 }
 
 API int64_t tr_is_dir(int64_t pw) {

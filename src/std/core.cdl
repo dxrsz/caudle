@@ -294,7 +294,9 @@ fn partition[T](xs: list[T], f: fn(T) -> bool) -> (list[T], list[T]) {
 // A map's keys and values as pairs, in the order the keys were added.
 fn entries[K, V](m: map[K, V]) -> list[(K, V)] {
   var out: list[(K, V)] = []
-  for k in keys(m) { push(out, (k, m[k])) }
+  let ks = keys(m)
+  let vs = values(m)
+  for i in 0..len(ks) { push(out, (ks[i], vs[i])) }
   return out
 }
 
