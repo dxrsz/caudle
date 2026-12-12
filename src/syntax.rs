@@ -274,7 +274,7 @@ impl Lambda {
         let params: Vec<Param> = names.zip(&self.inner).map(|(n, t)| param(n, t.clone())).collect();
         let line = self.body.line;
         let kind = if self.body.ty == Ty::Unit { SK::Expr(self.body.clone()) } else { SK::Return(Some(self.body.clone())) };
-        FnDef { tparams: Vec::new(), params, ret: self.body.ty.clone(), body: vec![Stmt { kind, line }], nlocals: self.nlocals }
+        FnDef { tparams: Vec::new(), params, needs: 0, ret: self.body.ty.clone(), body: vec![Stmt { kind, line }], nlocals: self.nlocals }
     }
 }
 
@@ -311,6 +311,10 @@ pub struct FnDef {
     /// counted blocks.
     pub tparams: Vec<String>,
     pub params: Vec<Param>,
+    /// How many of the parameters, the last ones, are requirements written
+    /// `where name: fn(T, T) -> int`: functions a caller need not write,
+    /// found for it by name from the types the call chooses.
+    pub needs: usize,
     pub ret: Ty,
     pub body: Vec<Stmt>,
     pub nlocals: usize,
@@ -1099,7 +1103,7 @@ impl Parser {
             self.p += 1;
             let name = self.def_name("a test name")?;
             let body = self.block()?;
-            return Ok(Item { name, doc, kind: ItemKind::Test(FnDef { tparams: Vec::new(), params: Vec::new(), ret: Ty::Unit, body, nlocals: 0 }), line });
+            return Ok(Item { name, doc, kind: ItemKind::Test(FnDef { tparams: Vec::new(), params: Vec::new(), needs: 0, ret: Ty::Unit, body, nlocals: 0 }), line });
         }
         // `const name: type = literal`. (`const` is not reserved: it starts
         // a constant only here.)
@@ -1196,13 +1200,39 @@ impl Parser {
             self.tparams = tparams.clone();
             let params = self.params();
             let ret = params.as_ref().ok().map(|_| if self.eat("->") { self.ty() } else { Ok(Ty::Unit) });
-            let body = match &ret {
-                Some(Ok(_)) => Some(self.block()),
+            // `where compare: fn(T, T) -> int, ...`: functions the caller's
+            // types must come with. Each is a parameter, filled in by name.
+            let mut needs: R<Vec<Param>> = Ok(Vec::new());
+            if matches!(&ret, Some(Ok(_))) && self.is_kw("where") && matches!(self.toks.get(self.p + 1).map(|t| &t.0), Some(Tok::Ident(_))) {
+                self.p += 1;
+                needs = (|| {
+                    let mut out: Vec<Param> = Vec::new();
+                    loop {
+                        let at = self.line();
+                        let p = self.param()?;
+                        if p.mutable || !matches!(p.ty, Ty::Fn(..)) {
+                            return Err(format!("line {at}: what follows `where` names a function the types must come with: `where {}: fn(T, T) -> int`", p.name));
+                        }
+                        out.push(p);
+                        if !self.eat(",") {
+                            return Ok(out);
+                        }
+                    }
+                })();
+            }
+            let body = match (&ret, &needs) {
+                (Some(Ok(_)), Ok(_)) => Some(self.block()),
                 _ => None,
             };
             self.tparams.clear();
-            let (params, ret, body) = (params?, ret.unwrap()?, body.unwrap()?);
-            Ok(Item { name, doc, kind: ItemKind::Fn(FnDef { tparams, params, ret, body, nlocals: 0 }), line })
+            let (mut params, ret, needs) = (params?, ret.unwrap()?, needs?);
+            let body = body.unwrap()?;
+            if let Some(twice) = needs.iter().find(|n| params.iter().any(|p| p.name == n.name)) {
+                return Err(format!("line {line}: `{}` after `where` is also the name of a parameter", twice.name));
+            }
+            let count = needs.len();
+            params.extend(needs);
+            Ok(Item { name, doc, kind: ItemKind::Fn(FnDef { tparams, params, needs: count, ret, body, nlocals: 0 }), line })
         } else if self.is_kw("struct") {
             self.p += 1;
             let name = self.def_name("a struct name")?;

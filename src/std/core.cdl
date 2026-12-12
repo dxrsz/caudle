@@ -527,3 +527,10 @@ fn par_map[T, U](xs: list[T], f: fn(T) -> U) -> list[U] {
   let parts = par_run(k, |c: int| map(slice(xs, c * n / k, (c + 1) * n / k), f))
   return flatten(parts)
 }
+
+// -1, 0 or 1 from whether a is less than b and whether it is more: `order_of(a < b, a > b)`.
+fn order_of(less: bool, more: bool) -> int {
+  if less { return -1 }
+  if more { return 1 }
+  return 0
+}

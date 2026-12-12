@@ -266,6 +266,9 @@ CAUDLE_RC_CHECK=1 check printmany /dev/null "$W/want" "print of several values, 
 load par
 { cat tests/par.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check par /dev/null "$W/want" "par_map: shared lists and maps, contexts, nesting, output in order"
+load where
+{ cat tests/where.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check where /dev/null "$W/want" "where: functions found by name for built-in types and beside a struct, passed on, given"
 load numenum
 { cat tests/numenum.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check numenum /dev/null "$W/want" "an enum whose variants hold numbers: made, matched, compared, changed in place, in lists, structs, options, maps"
@@ -1330,6 +1333,11 @@ reg $? "channels without tasks: a queue, and a fault where a wait could never en
 r4 'const k: int = 5\nfn main() {\n  print(k)\n}\n' > /dev/null
 cp "$W/r4.db/index" "$W/index.was"; rm "$W/r4.db/index"; "$T" --db "$W/r4.db" ls > /dev/null; cmp -s "$W/index.was" "$W/r4.db/index"
 reg $? "an index rebuilt from the files is the same where a constant is used"
+r4 'struct Odd { n: int }\nfn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {\n  return xs[0]\n}\nfn main() {\n  print(largest([Odd { n: 1 }]))\n}\n' 2>&1 | grep -q "requires .compare: fn(Odd, Odd) -> int., and no such function was found: define .compare. beside .Odd."
+reg $? "a requirement nothing meets says what to define"
+r4 'struct Odd { n: int }\nfn compare(a: Odd, b: Odd) -> int {\n  return a.n - b.n\n}\nfn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {\n  var best = xs[0]\n  for x in xs {\n    if compare(x, best) > 0 { best = x }\n  }\n  return best\n}\nfn main() {\n  print(largest([Odd { n: 1 }, Odd { n: 7 }]).n)\n}\n' > /dev/null
+"$T" --db "$W/r4.db" show main > "$W/shown.cdl"; "$T" --db "$W/r4.db" put "$W/shown.cdl" > /dev/null 2>&1 && "$T" --db "$W/r4.db" mv compare order_odd > /dev/null && [ "$("$T" --db "$W/r4.db" run 2>&1)" = 7 ] && grep -q "largest(\[.*\], compare)" "$W/shown.cdl"
+reg $? "a call is stored with the function found: shown, put again, renamed"
 r4 'fn pick(r: result[int]) -> int {\n  match r {\n    ok(v) { return v }\n    err(e) { return fault(e) }\n  }\n}\n' 2>&1 | grep -q "write .fault(...). without .return."
 reg $? "return fault(...) is refused with what to write"
 # Two tasks each feeding a program its input: neither holds the other's pipes open.

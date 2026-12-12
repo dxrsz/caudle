@@ -1,0 +1,6 @@
+9
+pear
+geo::Point { x: 0, y: 9 }
+(geo::Point { x: 1, y: 1 }, geo::Point { x: 0, y: 9 })
+geo::Point { x: 3, y: 4 }
+(3, 4) (1, 1) (0, 9) 1 2

@@ -1040,6 +1040,9 @@ pub struct Env {
     pub muts: HashMap<String, Vec<bool>>,
     /// For a function with type parameters: their names.
     pub generic: HashMap<String, Vec<String>>,
+    /// The requirements of a function that has them (`where name: ...`):
+    /// the names of its last parameters, which a call may leave out.
+    pub needs: HashMap<String, Vec<String>>,
     /// Contexts declared `context mut`.
     pub mut_contexts: std::collections::HashSet<String>,
     /// The contexts that are constants: read as their value, never set.
@@ -1488,6 +1491,8 @@ struct Ck<'a> {
     taken: Vec<(usize, String, u32, String, bool)>,
     /// The type parameters of the function being checked.
     tparams: Vec<String>,
+    /// The name of the definition being checked.
+    here: String,
     /// What the arms of the `match` being checked as a value are to give.
     /// How many functions written with `|...|` enclose what is being
     /// checked, and how many this definition has had so far.
@@ -1538,6 +1543,10 @@ impl Env {
                         LATE.with(|l| l.borrow_mut().insert(name.clone()));
                     }
                     self.generic.insert(name.clone(), f.tparams.clone());
+                }
+                if f.needs > 0 {
+                    let all: Vec<String> = f.declared().map(|p| p.name.clone()).collect();
+                    self.needs.insert(name.clone(), all[all.len() - f.needs..].to_vec());
                 }
                 self.fns.insert(name, (id, f.declared().map(|p| p.ty.clone()).collect(), f.ret.clone()));
             }
@@ -1616,6 +1625,16 @@ fn returns(body: &[Stmt]) -> bool {
     }
 }
 
+/// An expression written as source, as if at this line.
+fn written(source: &str, line: u32) -> Option<Expr> {
+    // (Blank lines in front put it on the line it stands for.)
+    let pad = "\n".repeat(line.saturating_sub(2) as usize);
+    let mut items = crate::syntax::parse_items(&format!("{pad}fn w() {{\n  let it = {source}\n}}\n")).ok()?;
+    let ItemKind::Fn(f) = &mut items.pop()?.kind else { return None };
+    let SK::Let { init, .. } = f.body.pop()?.kind else { return None };
+    Some(init)
+}
+
 /// Checks one definition and expands it in place. Returns the names of the
 /// definitions whose interfaces it relies on.
 pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
@@ -1640,6 +1659,7 @@ pub fn check_item(item: &mut Item, env: &Env) -> R<BTreeSet<String>> {
         counters: std::collections::HashSet::new(),
         taken: Vec::new(),
         tparams: Vec::new(),
+        here: item.name.clone(),
         lambdas: 0,
         lam_try: None,
         subject_checked: false,
@@ -2070,6 +2090,81 @@ impl<'a> Ck<'a> {
     /// function of `n` arguments is wanted, `map(ws, len)`: the same as
     /// `|a| len(a)`, which is what it becomes. (The parameter names are
     /// how the printer knows to write the name alone again.)
+    /// The function a call's types come with for a requirement `need` of the
+    /// function called: the caller's own of that name (it requires the same,
+    /// or holds one), else the one defined beside a type the requirement
+    /// mentions, else one in the caller's scope or an enclosing one, else
+    /// the built-in that does this for any value.
+    fn required(&mut self, need: &str, want: &Ty, callee: &str, line: u32) -> R<Expr> {
+        let Ty::Fn(ps, _) = want else { return e(line, format!("`{callee}` requires `{need}`, which is not a function")) };
+        let mut names: Vec<String> = Vec::new();
+        if self.lookup(need).is_some() {
+            names.push(need.to_string());
+        }
+        fn mentioned(t: &Ty, out: &mut Vec<String>) {
+            match t {
+                Ty::Struct(n) | Ty::Of(n, _) => {
+                    if !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                    if let Ty::Of(_, ts) = t {
+                        ts.iter().for_each(|t| mentioned(t, out));
+                    }
+                }
+                Ty::List(t) | Ty::Result(t) | Ty::Opt(t) | Ty::Mut(t) => mentioned(t, out),
+                Ty::Map(k, v) => {
+                    mentioned(k, out);
+                    mentioned(v, out);
+                }
+                Ty::Tuple(ts) => ts.iter().for_each(|t| mentioned(t, out)),
+                _ => {}
+            }
+        }
+        let mut types = Vec::new();
+        ps.iter().for_each(|p| mentioned(p, &mut types));
+        let scope_of = |n: &str| n.rsplit_once("::").map_or(String::new(), |p| p.0.to_string());
+        let mut scopes: Vec<String> = types.iter().map(|t| scope_of(t)).collect();
+        let mut here = scope_of(&self.here);
+        loop {
+            scopes.push(here.clone());
+            if here.is_empty() {
+                break;
+            }
+            here = scope_of(&here);
+        }
+        for sc in &scopes {
+            let full = if sc.is_empty() { need.to_string() } else { format!("{sc}::{need}") };
+            if self.env.fns.contains_key(full.as_str()) && !names.contains(&full) {
+                names.push(full);
+            }
+        }
+        // (`compare` for what `<` orders; `to_text` for anything, as `str` writes it.)
+        let builtin = match need {
+            "compare" if ps.len() == 2 && ps[0] == ps[1] && (ordered(&ps[0]) || ps[0] == Ty::Float) => Some("|a, b| std::order_of(a < b, a > b)"),
+            "to_text" if ps.len() == 1 => Some("|a| @str(a)"),
+            _ => None,
+        };
+        let mut why = String::new();
+        for (i, n) in names.iter().map(|n| n.as_str()).chain(builtin).enumerate() {
+            // (The built-in by its own name, whatever is defined here.)
+            let own = i == names.len();
+            let mut x = Expr { kind: EK::Local(if own { format!("@{n}") } else { n.to_string() }, 0), ty: Ty::Unit, line };
+            if own {
+                let Some(l) = written(n, line) else { continue };
+                x = l;
+            } else {
+                self.named_fn(&mut x, ps.len());
+            }
+            match self.want(&mut x, want, &format!("`{n}`, which `{callee}` requires as `{need}`,")) {
+                Ok(()) => return Ok(x),
+                Err(err) if why.is_empty() => why = format!("\n  ({err})"),
+                Err(_) => {}
+            }
+        }
+        let beside = types.first().map_or(String::new(), |t| format!(" beside `{t}`"));
+        e(line, format!("`{callee}` requires `{need}: {want}`, and no such function was found: define `{need}`{beside} with that signature, or give one as the last argument of the call{why}"))
+    }
+
     fn named_fn(&self, x: &mut Expr, n: usize) {
         let (EK::Local(name, _) | EK::FnRef(name, _)) = &x.kind else { return };
         if n > 6 || name == "none" || self.scopes.iter().flatten().any(|v| &v.0 == name) || self.env.contexts.contains_key(name.as_str()) {
@@ -4004,8 +4099,12 @@ impl<'a> Ck<'a> {
             };
             // (Hidden arguments from an earlier check of this call go first.)
             args.retain(|a| !matches!(a.kind, EK::Flag(_)));
-            if params.len() != args.len() {
-                return e(line, format!("`{name}` takes {} argument(s), {} given{hint}", params.len(), args.len()));
+            // (What it requires with `where` may be left out: it is found below.)
+            let needs: &[String] = env.needs.get(name.as_str()).map_or(&[], |n| n.as_slice());
+            let left_out = if args.len() + needs.len() == params.len() { needs.len() } else { 0 };
+            if params.len() != args.len() + left_out {
+                let said = if needs.is_empty() { format!("{}", params.len()) } else { format!("{} (or {} with what it requires after `where`)", params.len() - needs.len(), params.len()) };
+                return e(line, format!("`{name}` takes {said} argument(s), {} given{hint}", args.len()));
             }
             for (a, p) in args.iter_mut().zip(params) {
                 if let Ty::Fn(ps, _) = p {
@@ -4092,6 +4191,15 @@ impl<'a> Ck<'a> {
                     if fit(ret, w, &mut tried) {
                         chosen = tried;
                     }
+                }
+            }
+            // What the function requires of its types, when the call leaves
+            // it out: a function of that name, found from the types chosen.
+            if left_out > 0 && chosen.iter().all(|c| c.is_some()) {
+                for (need, t) in needs.iter().zip(&params[params.len() - left_out..]) {
+                    let want = subst(t, &chosen);
+                    let found = self.required(need, &want, name, line)?;
+                    args.push(found);
                 }
             }
             if let Some(i) = chosen.iter().position(|c| c.is_none()) {

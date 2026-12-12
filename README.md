@@ -192,6 +192,17 @@ value. Nothing changes behind a name.
   are flagged when shared, as Koka does); everything else keeps the plain
   count, so single-threaded code runs as it did. The program prints and
   faults exactly as if the tasks had run in order.
+- **Tasks and channels on the same footing.** `task::spawn(|| work(x))`
+  starts a thread and `chan::send` / `chan::recv` pass values between them.
+  What crosses is shared, never copied, and still cannot be changed by one
+  task under another, so a server with a task per connection needs no locks
+  either. `net::`, `http::`, `fs::` and `proc::` are built on this.
+- **Interfaces without a second kind of thing.** `fn largest[T](xs: list[T])
+  -> T where compare: fn(T, T) -> int` says what `T` must come with. A call
+  leaves it out and the function is found by name beside the type
+  (`geo::compare` for `geo::Point`); the call can also give it, so one type
+  can be ordered two ways. In the database the call is stored with the
+  function it found, so a rename or a changed signature reaches every use.
 - There is no null (`option[T]`), no exceptions (`result[T]` and `?`), and
   no shadowing.
 
@@ -640,10 +651,15 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
   (`push(book.pages, p)`) does not.
 - `rust type` values are never freed, nor is any Caudle value handed to Rust as
   `caudle::Any`.
-- Parallelism is `par_map` only: tasks that start together and are joined,
-  with no channels, no shared mutable state and no async. It uses threads
-  in a program made by `caudle build` that links no Rust; `caudle run`,
-  tests, profiled builds and the browser run the tasks in order.
+- Threads (`par_map`, `task::`) exist in a program made by `caudle build`
+  that links no Rust; `caudle run` builds one when `main` can start a task.
+  Tests, profiled builds, Rust-linked programs and the browser have none:
+  there `par_map` runs in order and starting a task is a fault. A fault in
+  any task ends the program; there is no async and no way to stop a task.
+- No TLS: `http::` reaches `https://` through the system `curl`. No file
+  seek, truncate or fsync, so `kv::` keeps its values in memory and survives
+  a killed process but not necessarily a power cut. Sockets and threads are
+  tested on macOS only.
 - Tests are interpreted and each runs in its own process: quick to start,
   slower than compiled code for heavy computation. A test that reaches the
   outside world through Rust can be skipped when it should not be.

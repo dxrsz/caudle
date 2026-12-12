@@ -255,6 +255,9 @@ var s: Slot[int] = Slot { label: "n", held: none }
 - Call a function value where it is: `f(x)`, `rule.test(x)`, `table[k](x)`, `adder(2)(40)`. Function values cannot be compared.
 - `mut` is part of the type: `fn(mut Game, int)`.
 - Type parameters are inferred from arguments, or from where the result is used (`let a: list[int] = empty()`). A `T` value can only be stored, passed, returned and compared with `==`; pass a function for anything else.
+- `where` names functions a type must come with: `fn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int { ... compare(a, b) ... }`. Several: `where compare: fn(K, K) -> int, to_text: fn(K) -> text`.
+- A call leaves them out: `largest(points)`. Each is found by name, first match: the caller's own `where` or variable of that name; the function of that name in the scope of a struct or enum the requirement mentions (`geo::compare` for `geo::Point`); one in the caller's scope or an enclosing one; built in: `compare` for int, bool, text, float and tuples of them (-1, 0, 1), `to_text` for anything (`str`).
+- Or the call gives them, last: `largest(points, |a, b| a.x - b.x)`. `show` prints calls with them filled in.
 - Wherever a generic type is written, give its arguments: `Slot[int]`, `list[Tree[text]]`. Literals are written without them.
 - A struct cannot hold itself directly; use an `option` or list.
 

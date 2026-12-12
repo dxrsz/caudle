@@ -1,0 +1,41 @@
+// The largest of xs, which must not be empty.
+fn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {
+  var best = xs[0]
+  for x in xs {
+    if compare(x, best) > 0 { best = x }
+  }
+  return best
+}
+
+// Both ends: a function with a requirement calls another with the same one.
+fn ends[T](xs: list[T]) -> (T, T) where compare: fn(T, T) -> int {
+  return (largest(xs, |a, b| compare(b, a)), largest(xs))
+}
+
+fn show_all[T](xs: list[T]) -> text where to_text: fn(T) -> text {
+  return join(map(xs, |x| to_text(x)), " ")
+}
+
+
+fn main() {
+  print(largest([3, 9, 2]))
+  print(largest(["pear", "apple"]))
+  let ps = [geo::Point { x: 3, y: 4 }, geo::Point { x: 1, y: 1 }, geo::Point { x: 0, y: 9 }]
+  print(largest(ps))
+  print(ends(ps))
+  print(largest(ps, |a, b| a.x - b.x))
+  print(show_all(ps), show_all([1, 2]))
+}
+
+scope geo
+
+struct Point { x: int, y: int }
+
+// Orders points by distance from the origin.
+fn compare(a: Point, b: Point) -> int {
+  return order_of(a.x * a.x + a.y * a.y < b.x * b.x + b.y * b.y, a.x * a.x + a.y * a.y > b.x * b.x + b.y * b.y)
+}
+
+fn to_text(p: Point) -> text {
+  return "(" + str(p.x) + ", " + str(p.y) + ")"
+}

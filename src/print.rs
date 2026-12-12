@@ -803,11 +803,13 @@ impl<'a> Pr<'a> {
         let name = (self.namer)(&item.name);
         match &item.kind {
             ItemKind::Fn(f) => {
-                let p: Vec<String> = f.declared().map(|p| format!("{}{}: {}", if p.mutable { "mut " } else { "" }, p.name, self.ty(&p.ty))).collect();
+                let mut p: Vec<String> = f.declared().map(|p| format!("{}{}: {}", if p.mutable { "mut " } else { "" }, p.name, self.ty(&p.ty))).collect();
+                let needs = p.split_off(p.len() - f.needs.min(p.len()));
                 let ret = if f.ret == Ty::Unit { String::new() } else { format!(" -> {}", self.ty(&f.ret)) };
                 let kw = if self.py { "def" } else { "fn" };
                 let types = if f.tparams.is_empty() { String::new() } else { format!("[{}]", f.tparams.join(", ")) };
-                format!("{kw} {name}{types}({}){ret}", p.join(", "))
+                let wh = if needs.is_empty() { String::new() } else { format!(" where {}", needs.join(", ")) };
+                format!("{kw} {name}{types}({}){ret}{wh}", p.join(", "))
             }
             ItemKind::Struct(fields) => {
                 let p: Vec<String> = fields.iter().map(|p| format!("{}: {}", p.name, self.ty(&p.ty))).collect();
