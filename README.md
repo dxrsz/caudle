@@ -1,132 +1,54 @@
 # Caudle
 
-A small language built for a model to write and a machine to rebuild quickly,
-rather than for a person to organise in files.
+A programming language designed for a model to write, not a person.
 
-- **No source files.** A program is a database of definitions. A model changes
-  it with `caudle put`, addressed by definition name.
-- **The database always type-checks.** A write is checked first and applied
-  only if every definition still checks. There is no broken intermediate state.
-- **A definition's interface is exactly its written signature.** Nothing is
-  inferred across definitions, so editing a body rechecks and recompiles that
-  one definition and nothing else.
-- **Three renderings.** The model writes a short form. The database stores an
-  explicit form (every binding typed, every built-in operation named). A
-  person reads a Python-like view with those details removed.
-- **Every value is its own.** A list, map or struct given another name,
-  passed or stored is a separate value; nothing changes behind a name. A
-  function changes its caller's value only through a parameter it declares
-  `mut`. So what a call can change is read off its signature, memory needs
-  no collector, and no value can refer to itself.
-- **A standard library in the language itself.** Functions for lists, maps
-  and text (`map`, `filter`, `group_by`, `sorted_by`, ...) are ordinary
-  generic Caudle definitions in the scope `std`, in every database, called by
-  their plain names. A build compiles only what `main` reaches.
-- **Interpreted and compiled, mixed per definition.** After an edit, `caudle run`
-  runs the edited definition in an interpreter and everything else as native
-  code. A background step then compiles the edit. `caudle build` makes an
-  optimised executable.
-- **Rust and crates.io from inside the language.** A definition can be a
-  `rust fn` whose body is Rust; `crate regex = "1"` adds a dependency. The
-  glue is generated and `rustc` checks it when the definition is written.
+Languages are shaped by their authors' limits. People need files to find
+their way around, editors to change text, a build step they run when they
+remember to, and a test suite they run when they can afford to wait. A model
+has none of those limits and different ones: it pays for every token it
+reads, it cannot see a screen, it edits by sending text, and it works best
+when each step tells it at once whether the step was right.
 
-[SPEC.md](SPEC.md) is the reference, written to be handed to a model and kept as short as it can be. Everything else is in `caudle help TOPIC` ([docs/](docs/)): `rust`, `browser`, `perf`, `refactor`, and `reference` for the long form with the edge cases.
-[eval/](eval/README.md) tests whether a model that has never seen Caudle can
-write it from that file alone.
+Caudle starts from those. A program is a database of definitions, changed
+through a command-line API in which every write is checked, stored
+atomically and followed by exactly the tests it could have affected.
 
-## Try it
+![The model sends definitions; caudle checks, stores and tests them in one step](docs/img/overview.svg)
 
-Needs `cargo` and a C compiler (`cc`). Tested on macOS arm64 only.
+| A language for people assumes | Caudle, for a model |
+|---|---|
+| Code lives in files the author navigates | [A database of definitions, addressed by name](#1-a-database-of-definitions-not-files) |
+| The author edits text, then finds out later whether it compiles | [The tool is an API; a write that does not check changes nothing](#2-the-tool-is-the-api-and-every-write-is-atomic) |
+| Tests run when the author asks | [Every write reruns exactly the tests it affects](#3-tests-rerun-themselves) |
+| Choose: a fast edit loop or fast code | [Interpreted and compiled, mixed per definition](#4-interpreted-and-compiled-per-definition) |
+| One source text serves writer, reader and compiler | [One stored definition, three renderings](#5-one-definition-three-renderings) |
+| Aliasing, managed by discipline, a collector or a borrow checker | [Every value is its own](#6-every-value-is-its-own) |
+| Wide changes are made by hand or with editor refactorings | [Wide changes are commands](#7-wide-changes-are-commands) |
+| Documentation is written for people to learn from | [A 25 KB reference and errors that state the fix](#8-a-reference-and-errors-written-for-the-reader) |
 
-```
-cargo build --release
-alias caudle=$PWD/target/release/caudle
+[SPEC.md](SPEC.md) is the reference a model is handed. [eval/](eval/README.md)
+measures whether any of this pays off, including where it does not.
 
-caudle put examples/shop.cdl      # load definitions; creates ./caudle.db
-caudle ls                        # signatures: what a model reads instead of files
-caudle run --stats               # everything interpreted the first time
-caudle run --stats               # everything compiled (the first run compiled it in the background)
+## 1. A database of definitions, not files
 
-# edit one body: checked alone, runs at once, the rest stays native
-printf 'fn discount(cents: int) -> int {\n  return cents / 4\n}\n' | caudle put
-caudle run --stats
+![Files against a database of definitions](docs/img/database.svg)
 
-caudle show money                # the definition, ready to edit and put back
-caudle show --stored money       # the explicit form the database keeps
-caudle view money                # the reading view
-caudle mv line_cents line_price  # rename everywhere; nothing is recompiled
-caudle build -o shop && ./shop
+There are no source files. Each function, struct, enum, constant and test is
+one entry, and a larger program is organised by **scopes** in the names
+themselves: `money::rules::total`.
 
-caudle --db rust.db put examples/rust.cdl    # Rust functions and the regex crate
-caudle --db rust.db run < /dev/null
-```
-
-Tests: `tests/tracker.sh` is the end-to-end test of the web application
-below. `tests/run.sh` runs every test program fully interpreted, fully
-compiled, half and half both ways round, and as a release executable, and
-requires identical output, faults and exit codes. It also kills writes midway
-to check recovery. `tests/rust.sh` covers Rust interop (needs the network once).
-
-## The three renderings
-
-A model submits:
-
-```
-fn money(cents: int) -> text {
-  let c = cents % 100
-  var pad = ""
-  if c < 10 { pad = "0" }
-  return "$" + str(cents / 100) + "." + pad + str(c)
-}
-```
-
-`caudle show --stored money` (what is kept):
-
-```
-fn money(cents: int) -> text {
-  let c: int = cents % 100
-  var pad: text = ""
-  if c < 10 {
-    pad = "0"
-  }
-  return @text_concat(@text_concat(@text_concat(@text_concat("$", @int_to_text(cents / 100)), "."), pad), @int_to_text(c))
-}
-```
-
-`caudle view money` (for people):
-
-```
-def money(cents: int) -> str:
-    c = cents % 100
-    pad = ""
-    if c < 10:
-        pad = "0"
-    return "$" + str(cents // 100) + "." + pad + str(c)
-```
-
-`caudle show money` prints the first form again, with the binding types kept.
-
-## Scopes, index and find
-
-There are no files, so a larger program is organised by name. A definition's
-name may be a path, `money::convert::to_cents`, and the parts before the last
-are scopes.
-
-- A name in a body means the nearest definition of that name: in the same
-  scope, else the one around it, out to the top level. Common helpers go at
-  the top or in an enclosing scope and are then used by plain name, with no
-  import lists. `::name` reaches the top level past a nearer definition.
-- That is settled when a definition is written and stored by id. Adding a
-  nearer definition of the same name later does not change what stored code
-  means, and moving a scope (`caudle mv old:: new::`) rewrites only the moved
-  definitions, however many others use them.
-- `caudle index` prints the scopes as a tree with each definition's signature.
-  Past 300 definitions it prints an outline: a generated system of 3,687
-  definitions comes out as 114 lines, from which `caudle index SCOPE` descends.
-- `caudle find` searches by name, by text in a signature or body, by direct
-  use, and by reach (`--reaches percent`: everything that uses `percent`
-  through any chain of calls).
-- `show`, `rm` and `mv` take a scope where they take a name.
+- A model never decides which file something goes in, never maintains
+  imports, and never rewrites part of a file by line number or by matching
+  text. It names a definition and sends its replacement.
+- A name in a body means the nearest definition of that name: same scope,
+  then each enclosing scope, then the top level. Helpers are used by plain
+  name.
+- What a name means is settled when the definition is written, and stored by
+  id. Adding a nearer definition later does not change stored code, and a
+  rename rewrites one entry however many others use it.
+- A definition's interface is exactly its written signature. Nothing is
+  inferred across definitions, so editing a body can never break another
+  definition.
 
 ```
 $ caudle index
@@ -140,11 +62,45 @@ money::    (5 definitions)
     fn total(o: Order, r: Rate) -> int
 ```
 
-## Tests that run themselves
+Past 300 definitions `caudle index` prints an outline to descend through: a
+generated system of 3,687 definitions comes out as 114 lines.
 
-A test is a definition in the database: `test name { expect f(2) == 4 }`.
-There is no command to run before knowing where the tests stand, because
-every write ends by reporting it:
+## 2. The tool is the API, and every write is atomic
+
+A model does not open, search and patch text. It calls the tool:
+
+| To | Command |
+|---|---|
+| see what exists | `caudle index [SCOPE]`, `caudle ls` |
+| read a definition, ready to edit | `caudle show NAME` |
+| search by name, signature, body text, direct use or reach | `caudle find --name / --sig / --text / --uses / --reaches` |
+| add or replace definitions | `caudle put` |
+| rename, move a scope | `caudle mv` |
+| change a signature or struct everywhere | `caudle add-param`, `rm-param`, `add-field`, `rm-field` |
+| the same text edit in many definitions | `caudle replace OLD NEW` |
+| run, build | `caudle run`, `caudle build -o FILE` |
+
+![What happens on a put](docs/img/write.svg)
+
+- **The database always type-checks.** A write is checked first and applied
+  only if every definition still checks. If not, nothing changes and every
+  error is listed at once. There is no half-edited state for a model to lose
+  track of.
+- **Only what could break is checked.** A body edit checks one definition. A
+  changed signature or struct rechecks its users, which must be fixed in the
+  same write.
+- **A write is durable or absent.** It is committed by renaming a journal
+  file; a process killed midway is finished by the next command.
+- **The stored text must read back.** A write is refused unless what is about
+  to be stored parses, checks and prints as the same definition.
+
+On a generated database of 2,002 definitions, a body edit takes 22 ms.
+
+## 3. Tests rerun themselves
+
+A test is a definition: `test name { expect f(2) == 4 }`. There is no test
+command to remember, because every write ends by saying where the tests
+stand:
 
 ```
 $ caudle put fix.cdl
@@ -152,23 +108,21 @@ ok  fn label(o: Order) -> text (replaced, interface unchanged)
 tests: 3 unaffected, 2 rerun in 0 ms: 2 pass
 ```
 
-- When a test passes, the definitions it actually called are recorded. A
-  later write reruns it only if one of those has changed, or a type or
-  context they use. A change to a function a test never ran cannot change
-  its result, so it is not run. This is sound because a Caudle program has no
-  state that a definition does not declare; the exception is Rust reached
-  through `rust fn`, for which `caudle test --all` exists.
-- A test that failed stopped part-way, so it is rerun when anything it could
-  reach changes.
-- Results are keyed by a hash of what they depend on: undoing a change gives
-  the old results back without running anything.
-- Each test runs in its own process, interpreted, so a fault or an endless
-  loop stops that test only, and nothing is built first.
+![Only the tests that reach the edited definition are rerun](docs/img/tests.svg)
 
-Measured on the generated 3,687-definition system with 600 tests, one per
-rule, against the same tests as `#[test]` functions in the Rust version
-(whose build is unusually quick: the code is small functions with no
-dependencies):
+- When a test passes, the definitions it actually called are recorded. A
+  later write reruns it only if one of those changed, or a type or context
+  they use.
+- That is sound because a Caudle program has no state a definition does not
+  declare: no globals, no shared mutable objects. (The exception is Rust
+  reached through `rust fn`, for which `caudle test --all` exists.)
+- Results are keyed by a hash of what they depend on, so undoing a change
+  gives the old results back without running anything.
+- Each test runs interpreted in its own process: nothing is built first, and
+  a fault or endless loop stops that test only.
+
+On the 3,687-definition system with 600 tests, against the same tests as
+`#[test]` functions in a Rust version of it:
 
 | After | Caudle: the write and its report | Rust: `cargo test` |
 |---|---|---|
@@ -177,34 +131,153 @@ dependencies):
 | putting that change back | 0.02 s (none rerun) | 0.62 s |
 | changing something no test runs | 0.02 s (none rerun) | 0.63 s |
 
-A local change is where the difference is: Caudle answers in the time it takes
-to store the definition. When a change really does reach most tests, the two
-are level here, because starting a process per test costs about what this
-project's Rust build does.
+## 4. Interpreted and compiled, per definition
 
-## Wide changes: contexts, add-param, replace
+![An edited definition runs interpreted among native ones](docs/img/run.svg)
 
-Caudle has no global variables, which makes a function's signature its whole
-interface and is what lets a write be checked against just the definitions
-that depend on it. The price is that a value needed deep in a program has to
-get there. In testing, every model given a free hand avoided threading one
-through hundreds of functions: in Rust with a thread-local, and once in Caudle
-by hiding a static inside a `rust fn`. Three things answer that.
+A model iterates in many small steps, so the time from edit to result
+matters more than it does for a person, and it should not cost run-time
+speed.
 
-- **Contexts.** `context zone: text = "UTC"` declares a value that code reads
-  like a variable without being passed it. `with zone = req.zone { ... }`
-  sets it for everything the block does and calls, and every way out of the
-  block puts the old value back. It is a definition like any other: readers
-  depend on it, so `caudle find --reaches zone` lists them, and changing its
-  type rechecks them. It works the same interpreted, compiled and in a page.
-- **`caudle add-param`.** When the value should be a parameter, say so:
-  `caudle add-param 'zone: text' format_time --from Request.zone` adds the
-  parameter and walks up every chain of callers, passing `req.zone` where a
-  function is given a `Request` and adding the parameter where it is not. On
-  the 3,687-definition test system one command changed 821 functions and
-  1,703 calls in 0.2 s, as one checked write.
-- **`caudle replace OLD NEW`.** The same text edit in every definition that
-  has it, shown before it is made and checked like any write.
+- After an edit, `caudle run` runs the edited definition in an interpreter
+  and everything else as native code. Calls go through a table indexed by
+  definition id; an empty entry means "interpreted".
+- A background step then compiles the edit: each function is its own object
+  file, cached under a key made of its text and the interfaces it uses.
+- `caudle build` compiles the whole program through optimised C. On a compute
+  benchmark it runs within 10% of the same program hand-written in C.
+- Every operation with a tricky edge exists once, in a runtime shared by all
+  modes. The tests run every program interpreted, compiled, half and half
+  both ways round and as a release build, and require identical output,
+  faults and exit codes.
+
+## 5. One definition, three renderings
+
+![Short form, stored form and reading view](docs/img/renderings.svg)
+
+A person's language has one text that must serve the writer, the reader and
+the compiler. Caudle separates them.
+
+- **Short form** (`caudle show`): what a model reads and writes. Short,
+  because the model pays per token.
+- **Stored form** (`caudle show --stored`): every binding typed and every
+  built-in operation named (`@text_concat`, `@int_to_text`). A definition
+  that shadows a built-in later cannot change what stored code means.
+- **Reading view** (`caudle view`): a Python-like rendering for the person
+  reviewing the work. Output only.
+
+Formatting is not the author's job either: whatever layout a model submits,
+`show` prints one canonical form back.
+
+## 6. Every value is its own
+
+![Shared objects against values that are their own](docs/img/values.svg)
+
+A list, map or struct given another name, passed or stored is a separate
+value. Nothing changes behind a name.
+
+- **A call's effects are in its signature.** A function changes its caller's
+  value only through a parameter it declares `mut`. A model reading a call
+  does not have to work out what else might have been changed.
+- **No collector and no borrow checker.** A value cannot come to hold
+  itself, so reference counting frees everything, with no pauses, and there
+  are no lifetimes to satisfy.
+- **Copies are free until changed.** Another name for a list is the same
+  block with its count raised; it is copied only when changed while shared,
+  and changed in place otherwise.
+- There is no null (`option[T]`), no exceptions (`result[T]` and `?`), and
+  no shadowing.
+
+## 7. Wide changes are commands
+
+![add-param threads a parameter through every chain of callers](docs/img/addparam.svg)
+
+With no globals, a value needed deep in a program has to get there. In
+testing, every model given a free hand avoided threading one through
+hundreds of functions by hand. So the tool does it.
+
+- **`caudle add-param`** adds a parameter and walks up every chain of
+  callers, passing the value where a function has it and adding the
+  parameter where it does not. `add-field`, `rm-field` and `rm-param` do the
+  same for structs and removals.
+- **Contexts.** `context zone: text = "UTC"` declares a value code reads
+  without being passed it; `with zone = req.zone { ... }` sets it for
+  everything the block calls. Unlike a global it is a definition: its
+  readers are known, and changing it rechecks them.
+- **`caudle replace OLD NEW`** makes the same text edit in every definition
+  that has it, as one checked write.
+
+## 8. A reference and errors written for the reader
+
+- [SPEC.md](SPEC.md) is 25 KB: one statement per fact, no tutorial. A model
+  that has never seen Caudle reads it once and writes working programs.
+  Cutting it from 81 KB took a quarter off the time and tokens of small
+  tasks with no loss of correctness. Edge cases are in
+  `caudle help reference`, read only when needed.
+- An error says what to write instead:
+
+  ```
+  error in fn `main`: line 3: `+` cannot be applied to text and int; make the other side text first: `"n = " + str(n)`
+  error in fn `main`: line 4: `xs` was declared with `let`, so it never changes; declare it with `var`
+  ```
+
+- The standard library (`map`, `filter`, `group_by`, `sorted_by`, json, csv,
+  dates, ...) is ordinary Caudle in the scope `std`, so `caudle show
+  std::NAME` answers any question about it.
+- A definition can be a `rust fn` whose body is Rust, with crates from
+  crates.io, for anything the language lacks. See [Rust interop](#rust-interop).
+
+## Does it pay off?
+
+Measured with Claude Opus agents that had never seen Caudle, given only the
+binary and SPEC.md. Details and every unfavourable result are in
+[eval/RESULTS.md](eval/RESULTS.md).
+
+- **Small tasks: no.** On two tasks of about 200 lines, all three languages
+  passed every hidden test; Caudle took about 74 s against Rust's 56 and
+  Python's 54. A short task is the worst case: the model must first read
+  the reference, and a test suite that takes a second leaves nothing for
+  incremental testing to save.
+- **One wide change in a large codebase: level.** With `add-param` and
+  contexts, Caudle matched Rust on a change through a 3,687-definition
+  system, apart from the cost of reading the reference.
+- **A long job: yes, against Rust.** One agent per language built the same
+  product, [Depot](eval/depot/README.md), through 72 ordered tickets to
+  about 12,000 lines: Caudle 66 minutes, Rust 94, Python 61, with Caudle and
+  Rust equally correct. The gap to Rust widened as the program grew, from
+  19% over the first quarter of the tickets to 44% over the last. A second
+  product, [Quiver](eval/quiver/README.md), gave Caudle 53 minutes, Rust 64,
+  Python 53. A later Caudle re-run of each took 70 and 63 minutes, so Quiver
+  is within noise of Rust. One run per language each time.
+
+## Try it
+
+Needs `cargo` and a C compiler (`cc`). Tested on macOS arm64 only.
+
+```
+cargo build --release
+alias caudle=$PWD/target/release/caudle
+
+caudle put examples/shop.cdl      # load definitions; creates ./caudle.db
+caudle index                     # signatures: what a model reads instead of files
+caudle run --stats               # everything interpreted the first time
+caudle run --stats               # everything compiled (the first run compiled it in the background)
+
+# edit one body: checked alone, runs at once, the rest stays native
+printf 'fn discount(cents: int) -> int {\n  return cents / 4\n}\n' | caudle put
+caudle run --stats
+
+caudle show money                # the definition, ready to edit and put back
+caudle show --stored money       # the explicit form the database keeps
+caudle view money                # the reading view
+caudle mv line_cents line_price  # rename everywhere; nothing is recompiled
+caudle build -o shop && ./shop
+```
+
+Tests: `tests/run.sh` runs every test program in every mode and kills writes
+midway to check recovery. `tests/rust.sh` covers Rust interop (needs the
+network once), `tests/tracker.sh` the web application below, `tests/wasm.sh`
+and `tests/web.sh` the browser builds.
 
 ## Rust interop
 
@@ -259,9 +332,8 @@ how a callback gets its state.
   holds `&mut` to it. This is checked at run time and is a fault.
 - Callbacks from another thread are refused: the runtime is single-threaded.
 
-What it does not do: bind a crate's API without you naming the functions, give
-Rust a view inside Caudle structs, or let a callback capture variables (there
-are no closures; state is passed as an argument).
+What it does not do: bind a crate's API without you naming the functions,
+or give Rust a view inside Caudle structs.
 
 ### A game
 
@@ -413,55 +485,6 @@ chain under 1,000,000, 10 queens), best of 3:
 Rust: the first `put` of `examples/rust.cdl` took about 3 s with the `regex`
 crate already downloaded; a `put` of Rust functions with no crates took 0.3 s.
 
-## Can a model write it unseen?
-
-Six tasks, each given to a fresh Claude Opus 5.5 agent with only the binary,
-SPEC.md and the task, over four rounds with the language improved between
-them. In all 36 runs the agent's database passed every hidden test
-interpreted, compiled and as a release build, and from the second round on no
-write was rejected. A seventh task using the `regex` crate through Rust
-interop also passed. One of the three success conditions set beforehand, that
-no missing feature be named by two agents, was not met.
-See [eval/RESULTS.md](eval/RESULTS.md).
-
-Against other languages the picture is less kind. On the same six tasks in
-Python and Rust, all three languages passed everything, and Caudle cost about
-13,000 more tokens per task than Rust (well over half of it SPEC.md) for no gain. On a
-change touching 160 of 375 definitions in a generated codebase, Rust agents
-finished in two thirds of the time with half the tool calls, and when not
-told otherwise they avoided the wide change altogether with a thread-local.
-The database gave the model nothing a file tree does not, because the only
-structural command it offers is a rename.
-
-Scopes, `caudle index` and `caudle find` were added after that, and the change
-repeated on a system ten times larger (3,687 definitions). The agents used
-them and found everything, but Rust with `grep` was still cheaper: about
-78,500 tokens and 52 seconds against 96,700 and 66. Ten times the code cost
-both languages about the same as the small system.
-
-Two more rounds followed, each adding what the last one pointed at:
-`caudle add-param` (used unprompted by every agent; saved time, not tokens) and
-contexts (both agents chose one, changed nine definitions, and took 50
-seconds against Rust's 36 with a thread-local and 52 passing the argument).
-That leaves Caudle level with Rust on this task apart from reading the
-reference, about 16,000 tokens and 14 seconds, which is the cost of a
-language the model was not trained on. Nothing measured shows the database
-beating files on a single change.
-
-Over a whole job it did better. One agent per language built the same
-product, [Depot](eval/depot/README.md), through 72 ordered feature tickets,
-ending near 12,000 lines. Caudle took 66 minutes, Rust 94 and Python 61, with
-Caudle and Rust equally correct on hidden tests, and the gap between them
-widened as the program grew: 19% over the first quarter of the tickets, 44%
-over the last.
-
-A second product, [Quiver](eval/quiver/README.md), a graph database with a
-Cypher-like query language built over 55 tickets, gave the same direction on
-harder ground: Caudle 53 minutes, Rust 64, Python 53, with Caudle and Rust both
-perfect on the hidden tests. Rust's finished program is three times faster
-than Caudle's. One run per language on each product. All of it is in
-[eval/RESULTS.md](eval/RESULTS.md).
-
 ## How it works
 
 | Part | File |
@@ -598,7 +621,7 @@ same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see
 - `rust type` values are never freed, nor is any Caudle value handed to Rust as
   `caudle::Any`.
 - There is no concurrency. Functions take type parameters
-  (`fn last[T](xs: list[T]) -> T`); structs and enums do not.
+  (`fn last[T](xs: list[T]) -> T`), and so do structs and enums.
 - Tests are interpreted and each runs in its own process: quick to start,
   slower than compiled code for heavy computation. A test that reaches the
   outside world through Rust can be skipped when it should not be.
