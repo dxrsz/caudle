@@ -1347,6 +1347,21 @@ r4 'fn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {\n  var best
 reg $? "where inside a function written in place; compare for bool, float and tuples; to_text for text"
 "$T" --db "$W/r4.db" add-param 'limit: int' largest --default 0 > /dev/null 2>&1 && "$T" --db "$W/r4.db" show largest | grep -q "(xs: list\[T\], limit: int) -> T where compare" && [ "$("$T" --db "$W/r4.db" run 2>&1 | head -1)" = '[2, 5] [1, 4] <a> <5> true' ]
 reg $? "add-param puts the parameter before what where requires, in the function and its calls"
+load jump
+{ cat tests/jump.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check jump /dev/null "$W/want" "break and continue where a match or if arm's value was wanted"
+r4 'const primes: list[int] = [2, 3, 5, 7, 11, 13]\nfn nth(i: int) -> int {\n  return primes[i]\n}\nfn twice(f: fn()) {\n  f()\n  f()\n}\nfn main() {\n  let c: chan::Chan[int] = chan::new()\n  twice(|| chan::send(c, nth(3)))\n  chan::close(c)\n  print(chan::drain(c), proc::run_within(["sleep", "5"], "", 0.2), json::to_text(json::object([("a", json::null())])))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" warm 2>&1 | grep -q "compiled [0-9]* function" && [ "$("$T" --db "$W/r4.db" run 2>&1)" = '[7, 7] ok(proc::Output { code: 124, out: "", err: "" }) {"a":null}' ]
+reg $? "warm compiles a function that reads a constant list; run_within; a dropped result; json::object"
+r4 'fn main() {\n  let t = task::spawn(|| 41 + 1)\n  print(task::join(t))\n}\n' > /dev/null
+"$T" --db "$W/r4.db" run > /dev/null 2>&1; cp "$W/r4.db/cache/task-prog.key" "$W/key.was"; touch -t 200001010000 "$W/r4.db/cache/task-prog"
+[ "$("$T" --db "$W/r4.db" run 2>&1)" = 42 ] && [ "$(find "$W/r4.db/cache/task-prog" -newer "$W/key.was" | wc -l)" -eq 0 ]
+reg $? "caudle run does not build a task program again when nothing changed"
+r4 'fn main() {\n  let t = task::spawn(|| 41 + 2)\n  print(task::join(t))\n}\n' > /dev/null
+[ "$("$T" --db "$W/r4.db" run 2>&1)" = 43 ]
+reg $? "and builds it again when something did"
+r4 'fn f(r: result) -> int {\n  match r {\n    ok(_) { return 1 }\n    err(e) { return len(e) }\n  }\n}\n' 2>&1 | grep -q "the arm names nothing: .ok { ... }."
+reg $? "an arm that names what a plain result does not hold is told how to write it"
 r4 'fn pick(r: result[int]) -> int {\n  match r {\n    ok(v) { return v }\n    err(e) { return fault(e) }\n  }\n}\n' 2>&1 | grep -q "write .fault(...). without .return."
 reg $? "return fault(...) is refused with what to write"
 # Two tasks each feeding a program its input: neither holds the other's pipes open.

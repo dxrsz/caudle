@@ -14,6 +14,12 @@ fn run_with(args: list[text], input: text) -> result[Output] {
   return ok(Output { code: parse_int(parts[0]), out: parts[1], err: parts[2] })
 }
 
+// The same, for at most `seconds`: a program still running then is ended, and its code is 124 (what it wrote so far is kept).
+fn run_within(args: list[text], input: text, seconds: float) -> result[Output] {
+  let parts = run_process_within(args, input, seconds)?
+  return ok(Output { code: parse_int(parts[0]), out: parts[1], err: parts[2] })
+}
+
 // Runs a line of shell: `sh -c line`.
 fn shell(line: text) -> result[Output] {
   return run_with(["sh", "-c", line], "")

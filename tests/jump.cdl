@@ -1,0 +1,67 @@
+enum Ev { Started(name: text), Finished(code: int), Stop }
+
+fn pick(xs: list[option[text]]) -> list[text] {
+  var out: list[text] = []
+  for x in xs {
+    let label = "item " + str(len(out))
+    let t = match x {
+      some(v) { v }
+      none { continue }
+    }
+    push(out, label + ": " + t)
+  }
+  return out
+}
+
+fn until_stop(evs: list[Ev]) -> int {
+  var total = 0
+  var i = 0
+  while true {
+    let ev = evs[i]
+    i += 1
+    let code = match ev {
+      Started(n) {
+        let shown = "started " + n
+        print(shown)
+        continue
+      }
+      Finished(c) { c }
+      Stop { break }
+    }
+    total += code
+  }
+  return total
+}
+
+fn first_gap(m: map[int, list[text]]) -> text {
+  var at = 0
+  var seen: list[list[text]] = []
+  while at < 10 {
+    at += 1
+    let row = [str(at)] + match lookup(m, at) {
+      some(r) { r }
+      none { break }
+    }
+    push(seen, row)
+  }
+  return str(at) + " " + str(seen)
+}
+
+fn nested(xss: list[list[int]]) -> int {
+  var n = 0
+  for xs in xss {
+    for x in xs {
+      let y = if x < 0 { break } else { x }
+      n += if y % 2 == 0 { y } else { continue }
+    }
+    n += 1000
+  }
+  return n
+}
+
+fn main() {
+  print(pick([some("a"), none, some("b"), none]))
+  print(until_stop([Ev.Started("x"), Ev.Finished(3), Ev.Started("y"), Ev.Finished(4), Ev.Stop, Ev.Finished(100)]))
+  print(first_gap({1: ["a"], 2: ["b", "c"], 4: ["d"]}))
+  print(nested([[2, 3, 4, -1, 6], [8]]))
+}

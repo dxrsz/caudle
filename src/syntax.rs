@@ -196,6 +196,9 @@ pub enum EK {
     /// `match` or a branch of an `if` used as a value. It leaves the
     /// function, so it has no value of its own.
     Leave(Option<Box<Expr>>),
+    /// `break` (false) or `continue` (true) where a value was expected:
+    /// an arm of a `match` used as a value that leaves the loop's turn instead.
+    Jump(bool),
     /// `|a, b| expr`: a function written where it is used.
     Lambda(Box<Lambda>),
     /// The current value of a `context`: its name, id, and its default,
@@ -1413,6 +1416,12 @@ impl Parser {
     /// What an arm or branch used as a value holds: an expression, or a
     /// `return`, which leaves the function instead of producing one.
     fn arm_value(&mut self) -> R<Expr> {
+        if self.is_kw("break") || self.is_kw("continue") {
+            let go_on = self.is_kw("continue");
+            let line = self.line();
+            self.p += 1;
+            return Ok(ex(EK::Jump(go_on), line));
+        }
         if !self.is_kw("return") {
             return self.expr();
         }
@@ -1874,7 +1883,7 @@ impl Parser {
                             p.skip();
                             continue;
                         }
-                        for kw in ["if", "for", "while", "with", "break", "continue", "expect"] {
+                        for kw in ["if", "for", "while", "with", "expect"] {
                             if p.is_kw(kw) && kw != "if" {
                                 return Err(format!("line {line}: in an arm of a `match` used as a value, what comes before the value may be `let` lines and calls, not `{kw}`; do that work before the `match`, or in a function"));
                             }
@@ -2153,7 +2162,7 @@ pub fn has_call(e: &Expr) -> bool {
         EK::Variant(_, _, args, _) => args.iter().any(has_call),
         EK::StructLit(_, fields) => fields.iter().any(|f| has_call(&f.1)),
         EK::MapLit(entries) => entries.iter().any(|(k, v)| has_call(k) || has_call(v)),
-        EK::Try(_) | EK::Leave(_) | EK::Lambda(_) => true,
+        EK::Try(_) | EK::Leave(_) | EK::Jump(_) | EK::Lambda(_) => true,
         _ => false,
     }
 }

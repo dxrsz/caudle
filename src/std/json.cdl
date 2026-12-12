@@ -51,6 +51,17 @@ fn obj() -> Value {
   return Value.Object({}, [])
 }
 
+// A JSON object with these fields, in this order: `json::object([("id", json::Value.Int(7)), ("name", json::string("x"))])`. A name given twice keeps its last value.
+fn object(fields: list[(text, Value)]) -> Value {
+  var names: map[text, Value] = {}
+  var order: list[text] = []
+  for (key, value) in fields {
+    if !@has(names, key) { @push(order, key) }
+    names[key] = value
+  }
+  return Value.Object(names, order)
+}
+
 // Nothing: sets field `key` of object `v` (added at the end if new); `v` becomes an empty object first if it is not one.
 fn set(mut v: Value, key: text, value: Value) {
   var fields: map[text, Value] = {}

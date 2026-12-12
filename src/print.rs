@@ -455,6 +455,7 @@ impl<'a> Pr<'a> {
             EK::Try(v) => self.asked(v),
             EK::Leave(Some(v)) => format!("return {}", self.expr(v, 1)),
             EK::Leave(None) => "return".to_string(),
+            EK::Jump(go_on) => if *go_on { "continue" } else { "break" }.to_string(),
             EK::Lambda(l) => {
                 let params: Vec<String> = l
                     .params

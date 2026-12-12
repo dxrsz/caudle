@@ -269,6 +269,7 @@ pub const RT: &[(&str, usize)] = &[
     ("h_write", 2),
     ("h_close", 1),
     ("h_timeout", 2),
+    ("run_process_within", 3),
     ("h_seek", 2),
     ("h_sync", 1),
     ("truncate_file", 2),
@@ -770,7 +771,7 @@ pub fn free_names(e: &Expr, out: &mut Vec<String>) {
 /// where a value was expected, or a call to `fault`.
 pub fn diverges(x: &Expr) -> bool {
     match &x.kind {
-        EK::Leave(_) => true,
+        EK::Leave(_) | EK::Jump(_) => true,
         EK::Call(n, _, Callee::Rt(_)) => matches!(n.trim_start_matches('@'), "fault" | "exit"),
         _ => false,
     }
@@ -1606,8 +1607,22 @@ fn e<T>(line: u32, msg: String) -> R<T> {
 /// Whether a loop's body can leave the loop with `break` (one that belongs
 /// to this loop, not to a loop inside it).
 fn breaks(body: &[Stmt]) -> bool {
+    // (A `break` where a value was expected, in an arm of a `match`.)
+    fn inside(e: &Expr) -> bool {
+        match &e.kind {
+            EK::Jump(go_on) => !go_on,
+            EK::Match(st) => breaks(std::slice::from_ref(&**st)),
+            EK::Lambda(_) => false,
+            _ => kids(e).into_iter().any(inside),
+        }
+    }
     body.iter().any(|s| match &s.kind {
         SK::Break => true,
+        SK::Let { init: e, .. } | SK::LetTuple { init: e, .. } | SK::Return(Some(e)) | SK::Expr(e) => inside(e),
+        SK::Assign(a, b) => inside(a) || inside(b),
+        SK::If(c, a, b) if inside(c) || breaks(a) || breaks(b) => true,
+        SK::With { value, body, .. } if inside(value) || breaks(body) => true,
+        SK::Match { subject, arms, els, .. } if inside(subject) || arms.iter().any(|a| breaks(&a.body)) || els.as_ref().map_or(false, |e| breaks(e)) => true,
         SK::If(_, a, b) => breaks(a) || breaks(b),
         SK::With { body, .. } => breaks(body),
         SK::Match { arms, els, .. } => arms.iter().any(|a| breaks(&a.body)) || els.as_ref().map_or(false, |e| breaks(e)),
@@ -2310,6 +2325,9 @@ impl<'a> Ck<'a> {
         // What the body should give, where that is known: an empty `[]` or
         // an `err(...)` there takes its type from it.
         let gives = want.as_ref().map(|w| w.1.clone()).filter(|t| *t != Ty::Error && *t != Ty::Unit);
+        // (Where a function that gives nothing is wanted, a number or a
+        // bool the body gives is dropped: `task::start(|| chan::send(c, v))`.)
+        let wants_nothing = matches!(&want, Some((_, Ty::Unit)));
         let want = want.map(|w| w.0);
         if let Some(w) = &want {
             if w.len() != l.params.len() {
@@ -2409,7 +2427,7 @@ impl<'a> Ck<'a> {
         }
         self.lam_try = outer_try;
         l.nlocals = self.n;
-        let result = l.body.ty.clone();
+        let result = if wants_nothing && matches!(l.body.ty, Ty::Int | Ty::Bool | Ty::Float) { Ty::Unit } else { l.body.ty.clone() };
         // Inside, a type parameter is known by the slot of its copied flag.
         let at: Vec<usize> = l.captures[l.captures.len() - flags.len()..].iter().map(|c| c.2).collect();
         l.inner = tys.iter().cloned().chain(l.captures.iter().map(|c| c.1.ty.clone())).collect();
@@ -3056,6 +3074,15 @@ impl<'a> Ck<'a> {
                     let fields = &variants[tag].1;
                     if arms[i].binds.len() != fields.len() {
                         let want: Vec<&str> = fields.iter().map(|f| f.0.as_str()).collect();
+                        // (`ok`, `err`, `some` and `none` are written in small letters.)
+                        if matches!(subject.ty, Ty::Result(_) | Ty::Opt(_)) {
+                            let small = name.to_lowercase();
+                            return e(aline, match (fields.len(), small.as_str()) {
+                                (0, "ok") => "this result holds nothing when it is `ok`, so the arm names nothing: `ok { ... }`".to_string(),
+                                (0, _) => format!("`{small}` holds nothing, so the arm names nothing: `{small} {{ ... }}`"),
+                                _ => format!("`{small}` holds one value, so the arm names it: `{small}(x) {{ ... }}` (`_` if it is not needed)"),
+                            });
+                        }
                         return e(aline, format!(
                             "`{name}` has {} field(s), so write `{name}{}` (use `_` for one you do not need)",
                             fields.len(),
@@ -3959,7 +3986,7 @@ impl<'a> Ck<'a> {
                     if t == Ty::Unit {
                         return e(line, "the branches of an `if` used as a value must produce a value (or leave: `return ...`, `fault(...)`)".into());
                     }
-                    if matches!(b.kind, EK::Leave(_)) || matches!(&b.kind, EK::Call(n, _, _) if matches!(n.trim_start_matches('@'), "fault" | "exit")) {
+                    if matches!(b.kind, EK::Leave(_) | EK::Jump(_)) || matches!(&b.kind, EK::Call(n, _, _) if matches!(n.trim_start_matches('@'), "fault" | "exit")) {
                         self.expr(b, None)?;
                     } else {
                         self.want(b, &t, "the `else` branch")?;
@@ -3973,6 +4000,16 @@ impl<'a> Ck<'a> {
                     _ => None,
                 };
                 self.lambda(l, wanted, line)?
+            }
+            EK::Jump(go_on) => {
+                let kw = if *go_on { "continue" } else { "break" };
+                if self.lambdas > 0 {
+                    return e(line, format!("`{kw}` cannot be used inside `|...|`, whose body is one expression and is its value"));
+                }
+                if self.loops == 0 {
+                    return e(line, format!("`{kw}` outside a loop"));
+                }
+                Ty::Unit
             }
             EK::Leave(_) if self.lambdas > 0 => {
                 return e(line, "`return` cannot be used inside `|...|`, whose body is one expression and is its value".into());
@@ -4570,6 +4607,7 @@ impl<'a> Ck<'a> {
             ("tcp_peer", [Int]) => ("tcp_peer", Text),
             ("sleep", [Float]) => ("sleep", Unit),
             ("run_process", [List(t), Text]) if **t == Text => ("run_process", Result(Box::new(List(Box::new(Text))))),
+            ("run_process_within", [List(t), Text, Float]) if **t == Text => ("run_process_within", Result(Box::new(List(Box::new(Text))))),
             ("chan_new", [Int]) => ("chan_new", Int),
             ("chan_send", [Int, List(_)]) => ("chan_send", Bool),
             ("chan_recv", [Int, Float, List(t)]) => ("chan_recv", List(t.clone())),

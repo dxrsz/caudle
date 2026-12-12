@@ -84,6 +84,8 @@ pub struct Machine<'a> {
     /// local is dropped after the last statement of its block that names it).
     pub early: std::cell::RefCell<std::collections::HashMap<usize, Option<std::rc::Rc<Vec<Vec<usize>>>>, std::hash::BuildHasherDefault<ByAddress>>>,
     pub bail_value: std::cell::Cell<i64>,
+    /// 1 or 2 when what set `bail` was a `break` or a `continue`.
+    pub bail_jump: std::cell::Cell<u8>,
     /// The lowest address the stack may reach before a call is refused with a
     /// fault, or 0 for no check. Without it, recursion that is too deep ends
     /// the process with no explanation.
@@ -311,7 +313,7 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
 macro_rules! stop {
     ($s:expr) => {
         if let Some(r) = $s.bailed() {
-            return Flow::Ret(r);
+            return $s.flow(r);
         }
     };
 }
@@ -710,6 +712,18 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// How a statement ends once it has a value to leave with: the function
+    /// returns it, unless what stopped the statement was a `break` or a
+    /// `continue` written where a value was expected.
+    #[inline]
+    fn flow(&self, r: i64) -> Flow {
+        match self.bail_jump.replace(0) {
+            1 => Flow::Break,
+            2 => Flow::Continue,
+            _ => Flow::Ret(r),
+        }
+    }
+
     /// The error to return, if an `expr?` in the expression just evaluated met one.
     #[inline]
     fn bailed(&self) -> Option<i64> {
@@ -820,7 +834,7 @@ impl<'a> Machine<'a> {
             match &s.kind {
                 SK::Let { init, slot, .. } => match self.tried(init, f) {
                     Ok(v) => self.put(f, *slot, v, self.counted(&init.ty)),
-                    Err(e) => return Flow::Ret(e),
+                    Err(e) => return self.flow(e),
                 },
                 SK::LetTuple { names, init, .. } => match self.tried(init, f) {
                     Ok(v) => {
@@ -837,7 +851,7 @@ impl<'a> Machine<'a> {
                         }
                         self.drop(v);
                     }
-                    Err(e) => return Flow::Ret(e),
+                    Err(e) => return self.flow(e),
                 },
                 // Indexes and keys, then the value, then the way to where it goes.
                 // `s = s + more` on a text variable adds to it where it is,
@@ -847,7 +861,7 @@ impl<'a> Machine<'a> {
                 {
                     let more = self.eval(&args[1], f);
                     if let Some(r) = self.bailed() {
-                        return Flow::Ret(r);
+                        return self.flow(r);
                     }
                     static APPEND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
                     let append = *APPEND.get_or_init(|| crate::check::rt_id("text_append"));
@@ -869,13 +883,13 @@ impl<'a> Machine<'a> {
                     };
                     if let Some(r) = self.bailed() {
                         self.unkeys(keys);
-                        return Flow::Ret(r);
+                        return self.flow(r);
                     }
                     let v = match self.tried(value, f) {
                         Ok(v) => v,
                         Err(e) => {
                             self.unkeys(keys);
-                            return Flow::Ret(e);
+                            return self.flow(e);
                         }
                     };
                     let counted = self.counted(&value.ty);
@@ -1047,7 +1061,7 @@ impl<'a> Machine<'a> {
                     let held = self.peek(subject, f);
                     if let Some(r) = self.bailed() {
                         self.unpeek(held);
-                        return Flow::Ret(r);
+                        return self.flow(r);
                     }
                     let p = held.0 as *const i64;
                     let which = unsafe { *p } as usize;
@@ -1136,7 +1150,7 @@ impl<'a> Machine<'a> {
                 SK::Return(v) => {
                     let v = v.as_ref().map_or(0, |v| self.eval(v, f));
                     stop!(self);
-                    return Flow::Ret(v);
+                    return self.flow(v);
                 }
                 SK::Comment(_) => {}
                 SK::Break => return Flow::Break,
@@ -1164,7 +1178,7 @@ impl<'a> Machine<'a> {
                         Err(e) => {
                             self.unkeys(keys);
                             self.unpeek(k);
-                            return Flow::Ret(e);
+                            return self.flow(e);
                         }
                     }
                 }
@@ -1174,7 +1188,7 @@ impl<'a> Machine<'a> {
                             self.drop(v);
                         }
                     }
-                    Err(e) => return Flow::Ret(e),
+                    Err(e) => return self.flow(e),
                 },
             }
         }
@@ -1290,6 +1304,14 @@ impl<'a> Machine<'a> {
             // `return` where a value was expected: the function's result is
             // set, and everything on the way out lets go of what it holds,
             // as for an error met by `?`.
+            EK::Jump(go_on) => {
+                if !self.bail.get() {
+                    self.bail_value.set(0);
+                    self.bail_jump.set(1 + *go_on as u8);
+                    self.bail.set(true);
+                }
+                0
+            }
             EK::Leave(v) => {
                 let r = v.as_ref().map_or(0, |v| self.eval(v, f));
                 if !self.bail.get() {
@@ -1596,12 +1618,16 @@ impl<'a> Machine<'a> {
     /// (Apart, so that evaluating an expression needs no more stack.)
     #[inline(never)]
     fn arm_lines(&self, before: &[Stmt], f: &mut [i64]) -> bool {
-        if let Flow::Ret(r) = self.steps(before, f, self.cur_tag.get(), false) {
-            self.bail_value.set(r);
-            self.bail.set(true);
-            return true;
-        }
-        false
+        let (r, jump) = match self.steps(before, f, self.cur_tag.get(), false) {
+            Flow::Next => return false,
+            Flow::Ret(r) => (r, 0),
+            Flow::Break => (0, 1),
+            Flow::Continue => (0, 2),
+        };
+        self.bail_value.set(r);
+        self.bail_jump.set(jump);
+        self.bail.set(true);
+        true
     }
 
     /// A block just built, unless an `expr?` among its parts met an error:

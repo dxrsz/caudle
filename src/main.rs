@@ -396,7 +396,7 @@ fn run(db: &mut Db, interp_only: bool, stats: bool, warm_after: bool, mix: Optio
     let stack_floor = if cfg!(target_os = "macos") { (&marker as *const u8 as usize).saturating_sub(480 << 20) } else { 0 };
     let fault = check::rt_id("fault");
     let machine =
-        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, retain: check::rt_id("retain"), handles: handles(db), shapes: interp::shapes(db), muts: mut_params(db), cur: Default::default(), frame: std::cell::Cell::new(std::ptr::null()), slot_refs: Default::default(), fn_values: Default::default(), cur_id: Default::default(), cur_tag: Default::default(), lifted: Default::default(), closure: check::rt_id("closure"), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0), bail: std::cell::Cell::new(false), tables: Default::default(), early: Default::default(), bail_value: std::cell::Cell::new(0) };
+        interp::Machine { fns, native: native_fns, rt, at, push, list_len, map_set, sort_by, fault, retain: check::rt_id("retain"), handles: handles(db), shapes: interp::shapes(db), muts: mut_params(db), cur: Default::default(), frame: std::cell::Cell::new(std::ptr::null()), slot_refs: Default::default(), fn_values: Default::default(), cur_id: Default::default(), cur_tag: Default::default(), lifted: Default::default(), closure: check::rt_id("closure"), ctx: check::rt_id("ctx_push"), literal: |_| {}, stack_floor, max_depth: 0, depth: std::cell::Cell::new(0), bail: std::cell::Cell::new(false), tables: Default::default(), early: Default::default(), bail_value: std::cell::Cell::new(0), bail_jump: std::cell::Cell::new(0) };
     unsafe {
         *(native::sym(rt_lib, "tr_slots")? as *mut *const *mut c_void) = machine.native.as_ptr();
         *(native::sym(rt_lib, "tr_host")? as *mut usize) = interp::host_call as *const () as usize;
@@ -529,7 +529,7 @@ fn run_tests(db: &mut Db, which: &[usize], budget: Option<std::time::Duration>) 
         depth: std::cell::Cell::new(0),
         bail: std::cell::Cell::new(false),
         tables: Default::default(), early: Default::default(),
-        bail_value: std::cell::Cell::new(0),
+        bail_value: std::cell::Cell::new(0), bail_jump: std::cell::Cell::new(0),
     };
     let mut cover = vec![0u8; slots];
     let mut out = Vec::new();
@@ -2089,8 +2089,20 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
                 if let Ok(main) = main_id(db) {
                     let reach = tests::closure(db, main);
                     if ["std::task::spawn", "std::task::start"].iter().any(|n| db.names.get(*n).is_some_and(|id| reach.contains(id))) {
+                        // (Built again only when something it is made of changed.)
                         let prog = db.dir.join("cache").join("task-prog");
-                        build_at(db, &prog, main)?;
+                        let mut made_of = format!("{} {}\n", cgen::VERSION, db::hash(native::RUNTIME));
+                        for id in &reach {
+                            if let Some(d) = db.defs.get(id) {
+                                made_of.push_str(&format!("{id} {}\n", d.own));
+                            }
+                        }
+                        let key = prog.with_extension("key");
+                        if !(prog.exists() && std::fs::read_to_string(&key).is_ok_and(|k| k == made_of)) {
+                            let _ = std::fs::remove_file(&key);
+                            build_at(db, &prog, main)?;
+                            let _ = std::fs::write(&key, &made_of);
+                        }
                         db.unlock();
                         let status = std::process::Command::new(&prog).args(given).status().map_err(|e| format!("{}: {e}", prog.display()))?;
                         match status.code() {

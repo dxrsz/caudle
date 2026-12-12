@@ -4369,6 +4369,7 @@ API int64_t tr_tcp_port(int64_t h) { (void)h; return tr_no_io(); }
 API int64_t tr_tcp_peer(int64_t h) { (void)h; return tr_no_io(); }
 API int64_t tr_sleep(int64_t s) { (void)s; return tr_no_io(); }
 API int64_t tr_run_process(int64_t a, int64_t i) { (void)a; (void)i; return tr_no_io(); }
+API int64_t tr_run_process_within(int64_t a, int64_t i, int64_t s) { (void)a; (void)i; (void)s; return tr_no_io(); }
 #else
 #include <fcntl.h>
 #include <netdb.h>
@@ -4721,6 +4722,7 @@ API int64_t tr_tcp_accept(int64_t hn) {
   tr_handle *h = tr_handle_open(hn, "accept");
   if (!h->listening) tr_die("accept: not a listening socket");
   int fd;
+  fflush(stdout);
   do fd = accept(h->fd, 0, 0); while (fd < 0 && (errno == EINTR || errno == ECONNABORTED));
   if (fd < 0) return tr_io_err(errno == EAGAIN ? "timed out" : "cannot accept", errno == EAGAIN ? 0 : errno);
   fcntl(fd, F_SETFD, FD_CLOEXEC);
@@ -4767,6 +4769,8 @@ API int64_t tr_tcp_peer(int64_t hn) {
 API int64_t tr_sleep(int64_t sw) {
   double secs = tr_f(sw);
   if (!(secs > 0)) return 0;
+  /* (What was printed is seen before the wait, not after it.) */
+  if (secs >= 0.05) fflush(stdout);
   struct timespec ts;
   ts.tv_sec = (time_t)secs;
   ts.tv_nsec = (long)((secs - (double)ts.tv_sec) * 1e9);
@@ -4774,9 +4778,22 @@ API int64_t tr_sleep(int64_t sw) {
   return 0;
 }
 
+static double tr_mono(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+static int64_t tr_run_proc(int64_t argsw, int64_t inputw, double within);
+API int64_t tr_run_process(int64_t argsw, int64_t inputw) { return tr_run_proc(argsw, inputw, 0); }
+/* The same, ended (exit code 124) once it has run for `within` seconds. */
+API int64_t tr_run_process_within(int64_t argsw, int64_t inputw, int64_t sw) {
+  double secs = tr_f(sw);
+  return tr_run_proc(argsw, inputw, secs > 0 ? secs : 1e-9);
+}
+
 /* Runs a program (found on PATH) with these arguments, gives it `input` and
  * waits for it: [exit code, what it printed, what it wrote to stderr]. */
-API int64_t tr_run_process(int64_t argsw, int64_t inputw) {
+static int64_t tr_run_proc(int64_t argsw, int64_t inputw, double within) {
   tr_list *args = (tr_list *)argsw;
   tr_text *input = (tr_text *)inputw;
   if (args->len == 0) return tr_io_err("no program was named: the list of arguments is empty", 0);
@@ -4830,6 +4847,8 @@ API int64_t tr_run_process(int64_t argsw, int64_t inputw) {
     signal(SIGPIPE, SIG_IGN);
     quiet = 1;
   }
+  int late = 0;
+  double until = within > 0 ? tr_mono() + within : 0;
   char *got[2] = { 0, 0 };
   size_t len[2] = { 0, 0 }, cap[2] = { 0, 0 }, sent = 0;
   int fds[2] = { out[0], err[0] }, inw = in[1];
@@ -4851,8 +4870,20 @@ API int64_t tr_run_process(int64_t argsw, int64_t inputw) {
       p[n].events = POLLOUT;
       which[n++] = 2;
     }
-    if (poll(p, (nfds_t)n, -1) < 0) {
+    int wait_ms = -1;
+    if (within > 0) {
+      double left = until - tr_mono();
+      wait_ms = left <= 0 ? 0 : left > 2e6 ? 2000000000 : (int)(left * 1000) + 1;
+    }
+    int ready = poll(p, (nfds_t)n, wait_ms);
+    if (ready < 0) {
       if (errno == EINTR) continue;
+      break;
+    }
+    if (within > 0 && ready == 0 && tr_mono() >= until) {
+      /* Out of time: it is ended, and what it wrote so far is kept. */
+      kill(pid, SIGKILL);
+      late = 1;
       break;
     }
     for (int i = 0; i < n; i++) {
@@ -4880,11 +4911,14 @@ API int64_t tr_run_process(int64_t argsw, int64_t inputw) {
       }
     }
   }
+  for (int i = 0; i < 2; i++)
+    if (fds[i] >= 0) close(fds[i]);
+  if (inw >= 0) close(inw);
   int status = 0;
   while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
   char num[24];
   /* (Ended by a signal: 128 and its number, as a shell says it.) */
-  int n = snprintf(num, sizeof num, "%d", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
+  int n = snprintf(num, sizeof num, "%d", late ? 124 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
   int64_t parts = tr_ref_list(3);
   tr_push_own(parts, tr_text_new((int64_t)num, n));
   tr_push_own(parts, tr_text_new((int64_t)(got[0] ? got[0] : ""), (int64_t)len[0]));

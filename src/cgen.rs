@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-75";
+pub const VERSION: &str = "cgen-76";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1582,6 +1582,15 @@ impl<'a> Gen<'a> {
             }
             // `return` where a value was expected. What the expression
             // around it has in hand goes, as for an error met by `?`.
+            EK::Jump(go_on) => {
+                for (x, xr) in self.live.clone() {
+                    self.line(&format!("{};", xr.free(&x)));
+                }
+                self.free_scopes(*self.loop_scopes.last().unwrap_or(&0), None);
+                self.leave(*self.loops.last().unwrap_or(&0));
+                self.line(if *go_on { "continue;" } else { "break;" });
+                Val { c: "0".into(), r: Repr::W, owned: false }
+            }
             EK::Leave(v) => {
                 if let Some(v) = v {
                     let x = self.val(v);
@@ -2535,7 +2544,7 @@ impl<'a> Gen<'a> {
             body,
             &mut |e| match &e.kind {
                 EK::Index(l, i) if counter(i) => by.extend(path_of(l)),
-                EK::Try(_) | EK::Leave(_) => early.set(true),
+                EK::Try(_) | EK::Leave(_) | EK::Jump(_) => early.set(true),
                 // (A function written in place is written once in C.)
                 EK::Lambda(_) => apart.set(true),
                 _ => {}
@@ -3361,7 +3370,7 @@ pub fn dev_unit(db: &Db, id: usize) -> String {
     // (Only a program that is all compiled code holds an enum's value in
     // its word: here each is a block.)
     c.push_str("#define TR_TAG(w) (((int64_t *)(w))[0])\n#define TR_PART(w, i) (((int64_t *)(w))[i])\n");
-    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_closure(int64_t, int64_t, int64_t, int64_t);\nextern int64_t tr_list_at(int64_t, int64_t);\nextern int64_t tr_map_at(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
+    c.push_str("extern int64_t tr_call(int64_t, int64_t *, int64_t);\nextern int64_t tr_push_own(int64_t, int64_t);\nextern int64_t tr_const_set(int64_t *, int64_t);\nextern int64_t tr_closure(int64_t, int64_t, int64_t, int64_t);\nextern int64_t tr_list_at(int64_t, int64_t);\nextern int64_t tr_map_at(int64_t, int64_t);\nextern int64_t tr_retain_if(int64_t, int64_t);\nextern int64_t tr_drop_if(int64_t, int64_t);\n");
     c.push_str(&rt_protos());
     c.push_str(&call_helpers(false));
     c.push_str(&g.statics);

@@ -140,6 +140,7 @@ pub fn load(bundle: &str, expect: &[(&str, &str)]) -> Result<usize, String> {
         bail: Cell::new(false),
         tables: Default::default(), early: Default::default(),
         bail_value: Cell::new(0),
+        bail_jump: Cell::new(0),
         literal: |on| KEEP.with(|k| k.set(on)),
     };
     let program: &'static Program = Box::leak(Box::new(Program { machine, items, names }));

@@ -134,7 +134,7 @@ let _ = f()                  // discard
 - `[]`, `{}`, `none`, `err(..)` take their type from a typed `let`, an argument, a `return`, a field, an assignment, or a sibling value (`[none, some(1)]`).
 - Parameters and loop variables cannot be reassigned.
 - `x += e` with a call on the left is refused: `let i = next(c); xs[i] += 5`.
-- `if` as a value: `let s = if n > 9 { "big" } else { "small" }` (one expression per branch; a branch may instead `return` or `fault`). No `? :`.
+- `if` as a value: `let s = if n > 9 { "big" } else { "small" }` (one expression per branch; a branch may instead `return`, `fault`, or in a loop `break` or `continue`). No `? :`.
 - Very deep recursion faults ("recursion is too deep"); the depth differs between interpreter and native.
 
 ## Expressions
@@ -219,7 +219,7 @@ let e = Shape.Empty
 - Fields are read only through `match`. Arm names are copies and cannot be assigned.
 - `match mut x { Node(kids) { push(kids, k) } ... }` changes fields in place (`x` must be mutable). Inside such an arm, change `x` only through the arm's names; an arm that binds no field may replace `x` whole.
 - An enum may hold itself (`Neg(inner: Expr)`). In a scope, a variant is `geo::Shape.Rect(2, 3)`.
-- As a value, each arm ends in an expression, optionally after `let` lines and calls; an arm may instead `return` or `fault`:
+- As a value, each arm ends in an expression, optionally after `let` lines and calls; an arm may instead `return`, `fault`, or in a loop `break` or `continue` (`let job = match chan::recv(c) { some(j) { j } none { break } }`):
   `let n = match r { ok(v) { v } err(e) { return err("bad: " + e) } }`
 - On ints, text, bools, characters or constants: arms are values, several per arm allowed, `else` for the rest (required when used as a value). The subject must not contain a call.
 
@@ -252,7 +252,7 @@ var s: Slot[int] = Slot { label: "n", held: none }
 
 - A lambda is `|params| expression` (the body may be an `if` or `match` value). No `return` inside, no `mut` parameters; `?` returns from the lambda itself.
 - A lambda copies the variables it uses when it is made: later changes are not seen and it cannot change them.
-- Call a function value where it is: `f(x)`, `rule.test(x)`, `table[k](x)`, `adder(2)(40)`. Function values cannot be compared.
+- Call a function value where it is: `f(x)`, `rule.test(x)`, `table[k](x)`, `adder(2)(40)`. Function values cannot be compared. Where `fn()` is wanted, a `|| ...` giving an int, bool or float is accepted and the value dropped.
 - `mut` is part of the type: `fn(mut Game, int)`.
 - Type parameters are inferred from arguments, or from where the result is used (`let a: list[int] = empty()`). A `T` value can only be stored, passed, returned and compared with `==`; pass a function for anything else.
 - `where` names functions a type must come with: `fn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int { ... compare(a, b) ... }`. Several: `where compare: fn(K, K) -> int, to_text: fn(K) -> text`.
@@ -390,7 +390,7 @@ All of the above are plain names. Larger modules are called with their scope. `c
 
 | Module | Contents |
 |---|---|
-| `json::` | `Value` enum (`Null Bool Int Float Text Array Object`); `parse(t) -> result[Value]`, `to_text(v)`, `pretty(v, indent)`; `get(v, key)`, `item(v, i)`, `at(v, "a.b[2].c")` (results); `as_int as_float as_text as_bool as_list`; `has keys length kind`; build with `obj() arr() num(n) decimal(x) string(t) boolean(b) null() array(items)`, `set(mut v, key, value)`, `push(mut v, item)`; `equal(a, b)`. |
+| `json::` | `Value` enum (`Null Bool Int Float Text Array Object`); `parse(t) -> result[Value]`, `to_text(v)`, `pretty(v, indent)`; `get(v, key)`, `item(v, i)`, `at(v, "a.b[2].c")` (results); `as_int as_float as_text as_bool as_list`; `has keys length kind`; build with `object([("id", json::num(7)), ...])` `obj() arr() num(n) decimal(x) string(t) boolean(b) null() array(items)`, `set(mut v, key, value)`, `push(mut v, item)`; `equal(a, b)`. |
 | `csv::` | `parse(t) -> result[list[list[text]]]`, `parse_with(t, sep)`, `records(t) -> result[list[map[text, text]]]`, `to_text(rows)`, `line(fields)`. |
 | `date::` | `Date`, `DateTime` (no zones). `date(y, m, d) -> result[Date]`, `parse(t)`, `iso(d)`, `format(d, pattern)`, `year month day weekday`, `add_days add_months add_years days_between compare`, `datetime(...)`, `from_unix`, `unix`, `add_seconds`, `iso_datetime`, `parse_datetime`. |
 | `fmt::` | `fixed(x, places)`, `percent`, `grouped(n)`, `money(cents, symbol)`, `hex(n, width)`, `bin`, `ordinal`; `ljust rjust center` (t, width), `count(t, part)`, `replace_first`, `repeat_text(t, n)`, `reverse_text`, `capitalize`, `title`, `strip_prefix`, `strip_suffix`, `is_blank`, `truncate`, `wrap(t, width)`, `table(header, rows)`, `fill("Hi {name}", values)`. |
@@ -399,7 +399,7 @@ All of the above are plain names. Larger modules are called with their scope. `c
 | `sorted_text::` | The same with text keys (byte order). |
 | `ordered::` | The same with any key: `ordered::Map[K, V]`, functions `where compare: fn(K, K) -> int` (found for the key type, or given last: `ordered::set(m, k, v, by_name)`). Keys are the same when `compare` gives 0. As fast as `sorted::`. |
 | `fs::` | Files a piece at a time: `open(p)`, `create(p)`, `append(p)` → `result[File]`; `read(f, n)` → `result[text]` ("" at end), `read_line(f)` → `result[option[text]]`, `write(f, t)`, `seek(f, at)`, `seek_end(f)` → length, `sync(f)` (on disk), `close(f)`; `each_line(p, |l| keep_going)`; `walk(dir)` → all files below; `copy(a, b)`, `remove_tree(dir)`; `join(dir, name)`, `base_name`, `dir_name`, `extension`. |
-| `proc::` | `run(args)`, `run_with(args, stdin)`, `shell(line)` → `result[Output]` (`code`, `out`, `err`); `output(args)` → `result[text]` (error unless exit 0). No shell unless `shell`. |
+| `proc::` | `run(args)`, `run_with(args, stdin)`, `run_within(args, stdin, seconds)` (ended at the limit: code 124), `shell(line)` → `result[Output]` (`code`, `out`, `err`); `output(args)` → `result[text]` (error unless exit 0). No shell unless `shell`. |
 | `net::` | TCP: `connect(host, port)` → `result[Conn]`; `listen(host, port)` → `result[Listener]` (host `""` all addresses, port 0 any: `port(l)`), `accept(l)`; `read(c, n)` ("" when closed), `read_exact(c, n)`, `read_line(c)` → `result[option[text]]`, `read_all(c)`, `write(c, t)`, `close(c)`, `close_listener(l)`, `set_timeout(c, secs)`, `peer(c)`. |
 | `task::` | Threads: `let t = task::spawn(|| work(x))` → `Task[T]`, `join(t)` → `T` (once), `join_all(ts)`, `is_done(t)`; `task::start(|| serve(c))` for one nobody joins. A task has its own copy of everything it changes and sees contexts as at its start; share through channels. A fault in any task ends the program; `main` returning ends it too. Only in a built program (`caudle run` builds one when `main` reaches these); a `test` cannot start tasks. |
 | `chan::` | `let c: Chan[T] = chan::new()` (or `bounded(n)`: senders wait when full); `send(c, v)` → `bool` (false if closed), `recv(c)` → `option[T]` (waits; `none` once closed and empty), `recv_within(c, secs)`, `close(c)`, `is_closed(c)`, `waiting(c)`, `drain(c)` → `list[T]`. Many senders and receivers; to wait on several things, have each send into one channel. |
