@@ -1,0 +1,285 @@
+scope std::ordered
+
+// A map whose keys, of any type, are kept in order: `keys`, `entries` and `range` come out sorted, and the smallest,
+// the largest and the nearest key to a given one are found by a search. The order is that of `compare(a, b)` (below 0:
+// `a` first; 0: the same key), found by name from the key type (built in for int, bool, text, float and tuples of them;
+// for a struct or enum, the `compare` in its scope) or given as a last argument to each call. Use one order per map.
+// Made with `new()`; changed with `set` and `remove`. It is held in pieces, so a copy kept elsewhere costs little
+// when this one is then changed.
+struct Map[K, V] { firsts: list[K], ks: list[list[K]], vs: list[list[V]], n: int }
+
+// An empty map. Its types come from where it is used: `var m: ordered::Map[text, int] = ordered::new()`.
+fn new[K, V]() -> Map[K, V] {
+  return Map { firsts: [], ks: [], vs: [], n: 0 }
+}
+
+// The piece that holds `k`, or would: the last whose first key is not after it.
+fn _piece[K](firsts: list[K], k: K) -> int where compare: fn(K, K) -> int {
+  var lo = 0
+  var hi = len(firsts)
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if compare(firsts[mid], k) <= 0 { lo = mid + 1 } else { hi = mid }
+  }
+  if lo == 0 { return 0 }
+  return lo - 1
+}
+
+// Where `k` is in a piece's keys, or would go.
+fn _at[K](ks: list[K], k: K) -> int where compare: fn(K, K) -> int {
+  var lo = 0
+  var hi = len(ks)
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if compare(ks[mid], k) < 0 { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+// How long a piece may grow: about twice the square root of the number of keys.
+fn _room(n: int) -> int {
+  var room = 32
+  while room * room < 4 * n { room *= 2 }
+  return room
+}
+
+// Sets the value for `k`, adding the key if it is new.
+fn set[K, V](mut m: Map[K, V], k: K, v: V) where compare: fn(K, K) -> int {
+  if len(m.firsts) == 0 {
+    m.firsts = [k]
+    m.ks = [[k]]
+    m.vs = [[v]]
+    m.n = 1
+    return
+  }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i < len(m.ks[c]) && compare(m.ks[c][i], k) == 0 {
+    m.vs[c][i] = v
+    return
+  }
+  insert(m.ks[c], i, k)
+  insert(m.vs[c], i, v)
+  m.n += 1
+  if i == 0 { m.firsts[c] = k }
+  let size = len(m.ks[c])
+  if size > _room(m.n) {
+    let h = size / 2
+    let k2 = slice(m.ks[c], h, size)
+    let v2 = slice(m.vs[c], h, size)
+    truncate(m.ks[c], h)
+    truncate(m.vs[c], h)
+    insert(m.firsts, c + 1, k2[0])
+    insert(m.ks, c + 1, k2)
+    insert(m.vs, c + 1, v2)
+  }
+}
+
+// Removes `k` and its value; nothing happens if the map does not have it.
+fn remove[K, V](mut m: Map[K, V], k: K) where compare: fn(K, K) -> int {
+  if len(m.firsts) == 0 { return }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i >= len(m.ks[c]) || compare(m.ks[c][i], k) != 0 { return }
+  let _ = remove_at(m.ks[c], i)
+  let _ = remove_at(m.vs[c], i)
+  m.n -= 1
+  let size = len(m.ks[c])
+  if size == 0 {
+    let _ = remove_at(m.firsts, c)
+    let _ = remove_at(m.ks, c)
+    let _ = remove_at(m.vs, c)
+    return
+  }
+  if i == 0 { m.firsts[c] = m.ks[c][0] }
+  // A piece grown short joins the next one.
+  if c + 1 < len(m.firsts) && size * 4 < _room(m.n) && size + len(m.ks[c + 1]) <= _room(m.n) {
+    let k2 = remove_at(m.ks, c + 1)
+    let v2 = remove_at(m.vs, c + 1)
+    let _ = remove_at(m.firsts, c + 1)
+    extend(m.ks[c], k2)
+    extend(m.vs[c], v2)
+  }
+}
+
+// Whether the map has `k`.
+fn has[K, V](m: Map[K, V], k: K) -> bool where compare: fn(K, K) -> int {
+  if len(m.firsts) == 0 { return false }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  return i < len(m.ks[c]) && compare(m.ks[c][i], k) == 0
+}
+
+// The value for `k`, or `default` if the map does not have it.
+fn get[K, V](m: Map[K, V], k: K, default: V) -> V where compare: fn(K, K) -> int {
+  if len(m.firsts) == 0 { return default }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i < len(m.ks[c]) && compare(m.ks[c][i], k) == 0 { return m.vs[c][i] }
+  return default
+}
+
+// Puts `v` for `k` and gives back the value that was there; `k` must be in the map. For changing a value
+// that holds a list or a map without copying it: take it out with a small stand-in, change it, and put it back
+// (`var lv = ordered::put(m, k, empty)`, `push(lv.ids, id)`, `ordered::put(m, k, lv)`: the second call's result is the stand-in).
+fn put[K, V](mut m: Map[K, V], k: K, v: V) -> V where compare: fn(K, K) -> int {
+  if len(m.firsts) == 0 { fault("ordered put: the map does not have the key") }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i >= len(m.ks[c]) || compare(m.ks[c][i], k) != 0 { fault("ordered put: the map does not have the key") }
+  let old = m.vs[c][i]
+  m.vs[c][i] = v
+  return old
+}
+
+// The value for `k`, or `none`.
+fn find[K, V](m: Map[K, V], k: K) -> option[V] where compare: fn(K, K) -> int {
+  if len(m.firsts) == 0 { return none }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i < len(m.ks[c]) && compare(m.ks[c][i], k) == 0 { return some(m.vs[c][i]) }
+  return none
+}
+
+// How many keys the map has.
+fn size[K, V](m: Map[K, V]) -> int {
+  return m.n
+}
+
+// The keys, smallest first.
+fn keys[K, V](m: Map[K, V]) -> list[K] {
+  var out: list[K] = []
+  reserve(out, m.n)
+  for ks in m.ks { extend(out, ks) }
+  return out
+}
+
+// The values, in the order of their keys.
+fn values[K, V](m: Map[K, V]) -> list[V] {
+  var out: list[V] = []
+  reserve(out, m.n)
+  for vs in m.vs { extend(out, vs) }
+  return out
+}
+
+// The keys and values as pairs, smallest key first.
+fn entries[K, V](m: Map[K, V]) -> list[(K, V)] {
+  var out: list[(K, V)] = []
+  reserve(out, m.n)
+  for c in 0..len(m.ks) {
+    for i in 0..len(m.ks[c]) { push(out, (m.ks[c][i], m.vs[c][i])) }
+  }
+  return out
+}
+
+// The pairs whose keys are at or after `from` and before `to`, in order.
+fn range[K, V](m: Map[K, V], from: K, to: K) -> list[(K, V)] where compare: fn(K, K) -> int {
+  var out: list[(K, V)] = []
+  if len(m.firsts) == 0 { return out }
+  var c = _piece(m.firsts, from)
+  var i = _at(m.ks[c], from)
+  while c < len(m.ks) {
+    while i < len(m.ks[c]) {
+      if compare(m.ks[c][i], to) >= 0 { return out }
+      push(out, (m.ks[c][i], m.vs[c][i]))
+      i += 1
+    }
+    c += 1
+    i = 0
+  }
+  return out
+}
+
+// The smallest key and its value, or `none` for an empty map.
+fn first[K, V](m: Map[K, V]) -> option[(K, V)] {
+  if m.n == 0 { return none }
+  return some((m.ks[0][0], m.vs[0][0]))
+}
+
+// The largest key and its value, or `none` for an empty map.
+fn last[K, V](m: Map[K, V]) -> option[(K, V)] {
+  if m.n == 0 { return none }
+  let c = len(m.ks) - 1
+  let i = len(m.ks[c]) - 1
+  return some((m.ks[c][i], m.vs[c][i]))
+}
+
+// The smallest key that is `k` or after it, with its value, or `none`.
+fn at_or_after[K, V](m: Map[K, V], k: K) -> option[(K, V)] where compare: fn(K, K) -> int {
+  if m.n == 0 { return none }
+  var c = _piece(m.firsts, k)
+  var i = _at(m.ks[c], k)
+  if i == len(m.ks[c]) {
+    c += 1
+    i = 0
+  }
+  if c == len(m.ks) { return none }
+  return some((m.ks[c][i], m.vs[c][i]))
+}
+
+// The largest key that is `k` or before it, with its value, or `none`.
+fn at_or_before[K, V](m: Map[K, V], k: K) -> option[(K, V)] where compare: fn(K, K) -> int {
+  if m.n == 0 { return none }
+  let c = _piece(m.firsts, k)
+  var i = _at(m.ks[c], k)
+  if i < len(m.ks[c]) && compare(m.ks[c][i], k) == 0 { return some((m.ks[c][i], m.vs[c][i])) }
+  if i == 0 { return none }
+  i -= 1
+  return some((m.ks[c][i], m.vs[c][i]))
+}
+
+// A place in a map, for walking it in key order without making a list:
+// `var p = ordered::seek(m, from)`, then `while ordered::more(m, p) { ... ordered::key(m, p) ... ordered::step(m, p) }`.
+// It is for a map that does not change during the walk.
+struct Pos { piece: int, at: int }
+
+// The place of the smallest key.
+fn start[K, V](m: Map[K, V]) -> Pos {
+  return Pos { piece: 0, at: 0 }
+}
+
+// The place of the smallest key that is `k` or after it.
+fn seek[K, V](m: Map[K, V], k: K) -> Pos where compare: fn(K, K) -> int {
+  if len(m.firsts) == 0 { return Pos { piece: 0, at: 0 } }
+  let c = _piece(m.firsts, k)
+  let i = _at(m.ks[c], k)
+  if i == len(m.ks[c]) { return Pos { piece: c + 1, at: 0 } }
+  return Pos { piece: c, at: i }
+}
+
+// Whether the place is at a key (false once the walk has passed the last).
+fn more[K, V](m: Map[K, V], p: Pos) -> bool {
+  return p.piece < len(m.ks)
+}
+
+// The key at a place.
+fn key[K, V](m: Map[K, V], p: Pos) -> K {
+  return m.ks[p.piece][p.at]
+}
+
+// The value at a place.
+fn value[K, V](m: Map[K, V], p: Pos) -> V {
+  return m.vs[p.piece][p.at]
+}
+
+// Moves a place on to the next key.
+fn step[K, V](m: Map[K, V], mut p: Pos) {
+  p.at += 1
+  if p.at >= len(m.ks[p.piece]) {
+    p.piece += 1
+    p.at = 0
+  }
+}
+
+// Whether two maps hold the same keys (by `compare`) with equal values. (Do not use `==` on maps:
+// two that hold the same may be cut into pieces differently.)
+fn same[K, V](a: Map[K, V], b: Map[K, V]) -> bool where compare: fn(K, K) -> int {
+  if a.n != b.n { return false }
+  if values(a) != values(b) { return false }
+  let ka = keys(a)
+  let kb = keys(b)
+  for i in 0..len(ka) {
+    if compare(ka[i], kb[i]) != 0 { return false }
+  }
+  return true
+}

@@ -2140,7 +2140,14 @@ impl<'a> Ck<'a> {
         }
         // (`compare` for what `<` orders; `to_text` for anything, as `str` writes it.)
         let builtin = match need {
-            "compare" if ps.len() == 2 && ps[0] == ps[1] && (ordered(&ps[0]) || ps[0] == Ty::Float) => Some("|a, b| std::order_of(a < b, a > b)"),
+            "compare" if ps.len() == 2 && ps[0] == ps[1] => match &ps[0] {
+                Ty::Bool => Some("|a, b| std::order_of(!a && b, a && !b)"),
+                // (A float that is not a number goes after every number, and is the same as itself.)
+                Ty::Float => Some("|a, b| std::order_of(a < b || (a == a && b != b), a > b || (a != a && b == b))"),
+                t if ordered(t) => Some("|a, b| std::order_of(a < b, a > b)"),
+                _ => None,
+            },
+            "to_text" if ps.len() == 1 && ps[0] == Ty::Text => Some("|a| a"),
             "to_text" if ps.len() == 1 => Some("|a| @str(a)"),
             _ => None,
         };
@@ -2332,6 +2339,14 @@ impl<'a> Ck<'a> {
         // What the body names of the function around it.
         let mut names = Vec::new();
         free_names(&l.body, &mut names);
+        // (And what the functions it calls require with `where`: a call
+        // that leaves that out takes this function's own of the name.)
+        let needed: Vec<String> = names.iter().filter_map(|n| self.env.needs.get(n.trim_start_matches("::"))).flatten().cloned().collect();
+        for n in needed {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
         l.captures.clear();
         for name in names {
             if l.params.iter().any(|p| p.0 == name) || self.lookup(&name).is_none() {
@@ -2618,7 +2633,7 @@ impl<'a> Ck<'a> {
             Ty::List(t) | Ty::Result(t) | Ty::Opt(t) => self.key_fault(t, seen),
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.key_fault(t, seen)),
             Ty::Of(n, args) => {
-                if n == "std::sorted::Map" || n == "std::sorted_text::Map" {
+                if n == "std::sorted::Map" || n == "std::sorted_text::Map" || n == "std::ordered::Map" {
                     return Some("a sorted map");
                 }
                 if seen.contains(n) {
@@ -2663,7 +2678,7 @@ impl<'a> Ck<'a> {
             // (Two sorted maps that hold the same things may be cut into
             // pieces differently, so their fields do not say whether they
             // are equal.)
-            Ty::Of(n, _) if n == "std::sorted::Map" || n == "std::sorted_text::Map" => {
+            Ty::Of(n, _) if n == "std::sorted::Map" || n == "std::sorted_text::Map" || n == "std::ordered::Map" => {
                 Some("a sorted map, whose pieces depend on the order it was filled in (`sorted::same(a, b)` says whether two hold the same)")
             }
             Ty::Of(n, args) => {

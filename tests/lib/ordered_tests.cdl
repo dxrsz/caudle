@@ -1,0 +1,395 @@
+scope ordered_tests::geo
+
+// A point, ordered by x then y; its `compare` is found from the type when a map is keyed by it.
+struct Point { x: int, y: int }
+
+// Orders points by x, then y.
+fn compare(a: Point, b: Point) -> int {
+  if a.x != b.x { return if a.x < b.x { -1 } else { 1 } }
+  if a.y != b.y { return if a.y < b.y { -1 } else { 1 } }
+  return 0
+}
+
+scope ordered_tests::cards
+
+// A playing-card rank; ordered by `compare` below (Joker after every number).
+enum Rank { Num(n: int), Joker }
+
+// The position of a rank in the order.
+fn _rank_pos(r: Rank) -> int {
+  return match r {
+    Num(n) { n }
+    Joker { 1000 }
+  }
+}
+
+// Orders ranks by position.
+fn compare(a: Rank, b: Rank) -> int {
+  let pa = _rank_pos(a)
+  let pb = _rank_pos(b)
+  if pa < pb { return -1 }
+  if pa > pb { return 1 }
+  return 0
+}
+
+scope ordered_tests
+
+// A deterministic random number generator (xorshift64*), state passed by `mut`.
+fn next(mut s: int) -> int {
+  s = s ^ (s << 13)
+  s = s ^ ushift_right(s, 7)
+  s = s ^ (s << 17)
+  let r = ushift_right(s * 2685821657736338717, 1)
+  return r
+}
+
+// A random number from 0 to n - 1.
+fn below(mut s: int, n: int) -> int {
+  return next(s) % n
+}
+
+// Keys of a built-in map sorted by `compare`.
+fn sorted_keys[K](ref: map[K, int]) -> list[K] where compare: fn(K, K) -> int {
+  return sorted_by(keys(ref), |a, b| compare(a, b) < 0)
+}
+
+// Whether an ordered map agrees with a built-in map in every way that can be asked, probing at `probes`.
+fn agrees[K](m: ordered::Map[K, int], ref: map[K, int], probes: list[K]) -> text where compare: fn(K, K) -> int {
+  let ks = sorted_keys(ref)
+  if ordered::size(m) != len(ref) { return "size" }
+  if ordered::keys(m) != ks { return "keys" }
+  var vs: list[int] = []
+  for k in ks { push(vs, ref[k]) }
+  if ordered::values(m) != vs { return "values" }
+  if ordered::entries(m) != zip(ks, vs) { return "entries" }
+  // A walk with a place.
+  var walked: list[K] = []
+  var p = ordered::start(m)
+  while ordered::more(m, p) {
+    push(walked, ordered::key(m, p))
+    if ordered::value(m, p) != ref[ordered::key(m, p)] { return "walk value" }
+    ordered::step(m, p)
+  }
+  if walked != ks { return "walk" }
+  if len(ks) > 0 {
+    if ordered::first(m) != some((ks[0], ref[ks[0]])) { return "first" }
+    let lk = ks[len(ks) - 1]
+    if ordered::last(m) != some((lk, ref[lk])) { return "last" }
+  } else {
+    if ordered::first(m) != none || ordered::last(m) != none { return "first/last of empty" }
+  }
+  for q in probes {
+    if ordered::has(m, q) != has(ref, q) { return "has" }
+    if ordered::get(m, q, -1) != get(ref, q, -1) { return "get" }
+    if ordered::find(m, q) != lookup(ref, q) { return "find" }
+    // Brute force nearest keys.
+    var after: option[(K, int)] = none
+    var before: option[(K, int)] = none
+    for k in ks {
+      if compare(k, q) >= 0 && after == none { after = some((k, ref[k])) }
+      if compare(k, q) <= 0 { before = some((k, ref[k])) }
+    }
+    if ordered::at_or_after(m, q) != after { return "at_or_after" }
+    if ordered::at_or_before(m, q) != before { return "at_or_before" }
+    var sk: list[K] = []
+    var p2 = ordered::seek(m, q)
+    while ordered::more(m, p2) {
+      push(sk, ordered::key(m, p2))
+      ordered::step(m, p2)
+    }
+    if sk != filter(ks, |k| compare(k, q) >= 0) { return "seek" }
+  }
+  // Ranges between successive probes.
+  for i in 0..len(probes) - 1 {
+    let lo = probes[i]
+    let hi = probes[i + 1]
+    var want: list[(K, int)] = []
+    for k in ks { if compare(k, lo) >= 0 && compare(k, hi) < 0 { push(want, (k, ref[k])) } }
+    if ordered::range(m, lo, hi) != want { return "range" }
+  }
+  return ""
+}
+
+// Runs `ops` random sets and removes over keys made by `make` from 0 to `spread` - 1, checking against
+// a built-in map every `every` operations. Gives "" or what disagreed first.
+fn churn[K](seed: int, ops: int, spread: int, every: int, make: fn(int) -> K) -> text where compare: fn(K, K) -> int {
+  var s = seed
+  var m: ordered::Map[K, int] = ordered::new()
+  var ref: map[K, int] = {}
+  for step in 0..ops {
+    let k = make(below(s, spread))
+    let r = below(s, 10)
+    if r < 6 {
+      let v = below(s, 1000000)
+      ordered::set(m, k, v)
+      ref[k] = v
+    } else if r < 9 {
+      ordered::remove(m, k)
+      remove(ref, k)
+    } else {
+      if has(ref, k) {
+        let v = below(s, 1000000)
+        let old = ordered::put(m, k, v)
+        if old != ref[k] { return "put gave " + str(old) + " at step " + str(step) }
+        ref[k] = v
+      }
+    }
+    if step % every == every - 1 {
+      var probes: list[K] = []
+      for _ in 0..12 { push(probes, make(below(s, spread + 2) - 1)) }
+      let why = agrees(m, ref, sorted_by(probes, |a, b| compare(a, b) < 0))
+      if why != "" { return why + " at step " + str(step) }
+    }
+  }
+  // Empty it again.
+  for k in keys(ref) { ordered::remove(m, k) }
+  if ordered::size(m) != 0 || ordered::keys(m) != [] { return "not empty at the end" }
+  return ""
+}
+
+// An int key from a number.
+fn int_key(i: int) -> int { return i * 7 - 300 }
+
+// A text key from a number, so that text order differs from number order.
+fn text_key(i: int) -> text { return "k" + str(i) }
+
+// A tuple key from a number.
+fn tuple_key(i: int) -> (int, text) { return (i % 13, "t" + str(i)) }
+
+// A point key from a number.
+fn point_key(i: int) -> geo::Point { return geo::Point { x: i % 17, y: i / 17 - 20 } }
+
+// A rank key from a number.
+fn rank_key(i: int) -> cards::Rank {
+  if i % 50 == 0 { return cards::Rank.Joker }
+  return cards::Rank.Num(i)
+}
+
+// The distinct items of a list, smallest first, through an ordered map: generic code on top of the map.
+fn distinct[K](xs: list[K]) -> list[K] where compare: fn(K, K) -> int {
+  var m: ordered::Map[K, bool] = ordered::new()
+  for x in xs { ordered::set(m, x, true) }
+  return ordered::keys(m)
+}
+
+// The most common item (the smallest of those tied), counted in an ordered map.
+fn mode[K](xs: list[K]) -> option[K] where compare: fn(K, K) -> int {
+  var counts: ordered::Map[K, int] = ordered::new()
+  for x in xs { ordered::set(counts, x, ordered::get(counts, x, 0) + 1) }
+  var best: option[(K, int)] = none
+  for (k, n) in ordered::entries(counts) {
+    match best {
+      some(b) { if n > b.1 { best = some((k, n)) } }
+      none { best = some((k, n)) }
+    }
+  }
+  return match best {
+    some(b) { some(b.0) }
+    none { none }
+  }
+}
+
+// An index from keys to the ids filed under them, holding an ordered map inside.
+struct Index[K] { by: ordered::Map[K, list[int]], total: int }
+
+// An empty index.
+fn index_new[K]() -> Index[K] {
+  return Index { by: ordered::new(), total: 0 }
+}
+
+// Files `id` under `k`, changing the list in place (taken out with a stand-in, so it is not copied).
+fn index_add[K](mut ix: Index[K], k: K, id: int) where compare: fn(K, K) -> int {
+  if !ordered::has(ix.by, k) { ordered::set(ix.by, k, []) }
+  var ids = ordered::put(ix.by, k, [])
+  push(ids, id)
+  let _ = ordered::put(ix.by, k, ids)
+  ix.total += 1
+}
+
+// The ids filed under keys from `lo` up to before `hi`, in key order.
+fn index_between[K](ix: Index[K], lo: K, hi: K) -> list[int] where compare: fn(K, K) -> int {
+  var out: list[int] = []
+  for (_, ids) in ordered::range(ix.by, lo, hi) { extend(out, ids) }
+  return out
+}
+
+// Points in reverse order: the comparison given as the last argument of every call.
+fn reverse_points(ps: list[geo::Point]) -> list[geo::Point] {
+  var m: ordered::Map[geo::Point, int] = ordered::new()
+  let rev = |a: geo::Point, b: geo::Point| geo::compare(b, a)
+  for p in ps { ordered::set(m, p, 1, rev) }
+  return ordered::keys(m)
+}
+
+test int_keys_basic {
+  var m: ordered::Map[int, text] = ordered::new()
+  ordered::set(m, 5, "five")
+  ordered::set(m, -2, "minus two")
+  ordered::set(m, 9, "nine")
+  ordered::set(m, 5, "FIVE")
+  expect ordered::size(m) == 3
+  expect ordered::keys(m) == [-2, 5, 9]
+  expect ordered::values(m) == ["minus two", "FIVE", "nine"]
+  expect ordered::get(m, 5, "") == "FIVE"
+  expect ordered::find(m, 6) == none
+  expect ordered::at_or_after(m, 6) == some((9, "nine"))
+  expect ordered::at_or_before(m, 6) == some((5, "FIVE"))
+  expect ordered::at_or_after(m, 10) == none
+  expect ordered::at_or_before(m, -3) == none
+  expect ordered::range(m, -2, 9) == [(-2, "minus two"), (5, "FIVE")]
+  ordered::remove(m, 5)
+  ordered::remove(m, 100)
+  expect ordered::keys(m) == [-2, 9]
+}
+
+test empty_map {
+  let m: ordered::Map[text, int] = ordered::new()
+  expect ordered::size(m) == 0
+  expect ordered::first(m) == none
+  expect ordered::last(m) == none
+  expect ordered::at_or_after(m, "a") == none
+  expect ordered::at_or_before(m, "a") == none
+  expect ordered::range(m, "a", "z") == []
+  expect !ordered::more(m, ordered::seek(m, "a"))
+  expect !ordered::more(m, ordered::start(m))
+}
+
+test text_keys_basic {
+  var m: ordered::Map[text, int] = ordered::new()
+  for w in words("the quick brown fox jumps over the lazy dog") { ordered::set(m, w, ordered::get(m, w, 0) + 1) }
+  expect ordered::keys(m) == ["brown", "dog", "fox", "jumps", "lazy", "over", "quick", "the"]
+  expect ordered::get(m, "the", 0) == 2
+  expect ordered::range(m, "e", "p") == [("fox", 1), ("jumps", 1), ("lazy", 1), ("over", 1)]
+}
+
+test tuple_keys_basic {
+  var m: ordered::Map[(int, text), int] = ordered::new()
+  ordered::set(m, (2, "a"), 1)
+  ordered::set(m, (1, "z"), 2)
+  ordered::set(m, (1, "b"), 3)
+  expect ordered::keys(m) == [(1, "b"), (1, "z"), (2, "a")]
+  expect ordered::at_or_after(m, (1, "c")) == some(((1, "z"), 2))
+}
+
+test struct_key_found_in_its_scope {
+  var m: ordered::Map[geo::Point, text] = ordered::new()
+  ordered::set(m, geo::Point { x: 2, y: 0 }, "c")
+  ordered::set(m, geo::Point { x: 1, y: 5 }, "b")
+  ordered::set(m, geo::Point { x: 1, y: -5 }, "a")
+  expect ordered::values(m) == ["a", "b", "c"]
+  expect ordered::has(m, geo::Point { x: 1, y: 5 })
+  expect !ordered::has(m, geo::Point { x: 1, y: 4 })
+}
+
+test struct_key_reversed_explicitly {
+  let ps = [geo::Point { x: 1, y: 1 }, geo::Point { x: 3, y: 0 }, geo::Point { x: 2, y: 9 }, geo::Point { x: 3, y: 0 }]
+  expect reverse_points(ps) == [geo::Point { x: 3, y: 0 }, geo::Point { x: 2, y: 9 }, geo::Point { x: 1, y: 1 }]
+  var m: ordered::Map[geo::Point, int] = ordered::new()
+  let rev = |a: geo::Point, b: geo::Point| geo::compare(b, a)
+  for p in ps { ordered::set(m, p, p.x, rev) }
+  expect ordered::at_or_after(m, geo::Point { x: 2, y: 100 }, rev) == some((geo::Point { x: 2, y: 9 }, 2))
+  expect ordered::range(m, geo::Point { x: 9, y: 0 }, geo::Point { x: 2, y: 0 }, rev) == [(geo::Point { x: 3, y: 0 }, 3), (geo::Point { x: 2, y: 9 }, 2)]
+}
+
+test int_keys_reversed_explicitly {
+  var m: ordered::Map[int, int] = ordered::new()
+  for i in 0..100 { ordered::set(m, i, i * i, |a, b| b - a) }
+  expect ordered::first(m) == some((99, 9801))
+  expect ordered::find(m, 7, |a, b| b - a) == some(49)
+}
+
+test enum_keys_basic {
+  var m: ordered::Map[cards::Rank, text] = ordered::new()
+  ordered::set(m, cards::Rank.Joker, "joker")
+  ordered::set(m, cards::Rank.Num(10), "ten")
+  ordered::set(m, cards::Rank.Num(2), "two")
+  expect ordered::values(m) == ["two", "ten", "joker"]
+  expect ordered::at_or_after(m, cards::Rank.Num(11)) == some((cards::Rank.Joker, "joker"))
+}
+
+test generic_layered {
+  expect distinct([3, 1, 3, 2, 1]) == [1, 2, 3]
+  expect distinct(["b", "a", "b"]) == ["a", "b"]
+  expect distinct([geo::Point { x: 1, y: 0 }, geo::Point { x: 0, y: 0 }, geo::Point { x: 1, y: 0 }]) == [geo::Point { x: 0, y: 0 }, geo::Point { x: 1, y: 0 }]
+  expect mode([5, 3, 5, 3, 1]) == some(3)
+  expect mode(["x", "y", "y"]) == some("y")
+  let none_int: list[int] = []
+  expect mode(none_int) == none
+  expect distinct([4, 1, 9], |a, b| b - a) == [9, 4, 1]
+}
+
+test struct_holding_a_map {
+  var ix: Index[text] = index_new()
+  index_add(ix, "pear", 1)
+  index_add(ix, "apple", 2)
+  index_add(ix, "pear", 3)
+  index_add(ix, "fig", 4)
+  expect ix.total == 4
+  expect index_between(ix, "b", "q") == [4, 1, 3]
+  var pi: Index[geo::Point] = index_new()
+  index_add(pi, geo::Point { x: 1, y: 1 }, 7)
+  index_add(pi, geo::Point { x: 0, y: 1 }, 8)
+  expect index_between(pi, geo::Point { x: 0, y: 0 }, geo::Point { x: 9, y: 9 }) == [8, 7]
+}
+
+test same_ignores_pieces {
+  var a: ordered::Map[int, int] = ordered::new()
+  var b: ordered::Map[int, int] = ordered::new()
+  for i in 0..500 { ordered::set(a, i, i) }
+  for i in 0..500 { ordered::set(b, 499 - i, 499 - i) }
+  for i in 500..800 { ordered::set(b, i, i) }
+  for i in 500..800 { ordered::remove(b, i) }
+  expect ordered::same(a, b)
+  ordered::set(b, 3, 4)
+  expect !ordered::same(a, b)
+}
+
+test snapshot_unchanged {
+  var m: ordered::Map[text, int] = ordered::new()
+  for i in 0..300 { ordered::set(m, text_key(i), i) }
+  let before = m
+  ordered::set(m, "k5", -1)
+  ordered::remove(m, "k7")
+  expect ordered::get(before, "k5", 0) == 5
+  expect ordered::has(before, "k7")
+  expect ordered::size(before) == 300
+  expect ordered::size(m) == 299
+}
+
+test put_swaps_value {
+  var m: ordered::Map[(int, text), list[int]] = ordered::new()
+  ordered::set(m, (1, "a"), [1])
+  var lv = ordered::put(m, (1, "a"), [])
+  push(lv, 2)
+  expect ordered::put(m, (1, "a"), lv) == []
+  expect ordered::get(m, (1, "a"), []) == [1, 2]
+}
+
+test churn_int { expect churn(1, 4000, 600, 97, int_key) == "" }
+
+test churn_int_dense { expect churn(2, 6000, 3000, 499, int_key) == "" }
+
+test churn_text { expect churn(3, 4000, 600, 97, text_key) == "" }
+
+test churn_tuple { expect churn(4, 4000, 600, 97, tuple_key) == "" }
+
+test churn_point { expect churn(5, 4000, 600, 97, point_key) == "" }
+
+test churn_rank { expect churn(6, 3000, 400, 97, rank_key) == "" }
+
+test churn_reversed { expect churn(7, 3000, 500, 97, int_key, |a, b| b - a) == "" }
+
+scope
+
+// A run of the random check over every key kind, for comparing the ways of running.
+fn main() {
+  print("int", ordered_tests::churn(11, 3000, 500, 199, ordered_tests::int_key))
+  print("text", ordered_tests::churn(12, 3000, 500, 199, ordered_tests::text_key))
+  print("tuple", ordered_tests::churn(13, 3000, 500, 199, ordered_tests::tuple_key))
+  print("point", ordered_tests::churn(14, 3000, 500, 199, ordered_tests::point_key))
+  print("rank", ordered_tests::churn(15, 3000, 500, 199, ordered_tests::rank_key))
+  var m: ordered::Map[text, int] = ordered::new()
+  for i in 0..2000 { ordered::set(m, ordered_tests::text_key(i * 37 % 2000), i) }
+  print(ordered::size(m), ordered::first(m), ordered::last(m), ordered::range(m, "k1990", "k1993"))
+  print(ordered_tests::distinct([ordered_tests::geo::Point { x: 2, y: 1 }, ordered_tests::geo::Point { x: 1, y: 2 }]), ordered_tests::mode([ordered_tests::cards::Rank.Joker, ordered_tests::cards::Rank.Num(3), ordered_tests::cards::Rank.Joker]))
+}

@@ -28,6 +28,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("hash", include_str!("std/hash.cdl")),
     ("regex", include_str!("std/regex.cdl")),
     ("tz", include_str!("std/tz.cdl")),
+    ("ordered", include_str!("std/ordered.cdl")),
     ("kv", include_str!("std/kv.cdl")),
     ("http", include_str!("std/http.cdl")),
 ];

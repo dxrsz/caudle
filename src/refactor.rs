@@ -382,6 +382,15 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
     changed.extend(supply.keys().cloned());
     let ids: Vec<usize> = changed.iter().map(|n| db.names[n]).collect();
     db.load(&ids)?;
+    // For each function that gains the parameter: how many of its
+    // parameters are requirements, and how many it has as written.
+    let shape: std::collections::HashMap<String, (usize, usize)> = gain
+        .iter()
+        .filter_map(|n| match &db.defs[&db.names[n]].item.kind {
+            ItemKind::Fn(f) => Some((n.clone(), (f.needs, f.declared().count()))),
+            _ => None,
+        })
+        .collect();
     let mut text = String::new();
     let mut calls = 0;
     for name in &changed {
@@ -397,14 +406,19 @@ pub fn add_param(db: &mut Db, param: &Param, targets: &[String], from: Option<&s
             each_expr(&mut f.body, &mut |e| {
                 if let EK::Call(n, args, _) = &mut e.kind {
                     if gain.contains(n.as_str()) && !locals.iter().any(|l| l == n) {
-                        args.push(value.clone());
+                        // (Before what the function requires with `where`,
+                        // when the call has those written.)
+                        let (needs, total) = shape.get(n.as_str()).copied().unwrap_or((0, 0));
+                        let at = if needs > 0 && args.len() == total { args.len() - needs } else { args.len() };
+                        args.insert(at, value.clone());
                         calls += 1;
                     }
                 }
             });
         }
         if gain.contains(name) {
-            f.params.push(param.clone());
+            let at = f.params.len() - f.needs.min(f.params.len());
+            f.params.insert(at, param.clone());
         }
         let item = relative(&all, &item);
         let scope = scope_of(&item.name).to_string();
