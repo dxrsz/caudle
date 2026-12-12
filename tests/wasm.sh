@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 cargo build --release --quiet || exit 1
 T="$PWD/target/release/caudle"
 W=$(mktemp -d); fail=0
-NAMES="shout checked_ratio factorial_text describe pairs boom say depth"
+NAMES="shout checked_ratio factorial_text describe pairs boom say depth tally_new tally_add tally_show"
 "$T" --db "$W/w.db" put tests/wasm.cdl > /dev/null || exit 1
 "$T" --db "$W/w.db" build --wasm "$W/app" $NAMES > /dev/null || { echo "FAIL build --wasm"; exit 1; }
 "$T" --db "$W/w.db" bundle -o "$W/app/bundle.txt" $NAMES > /dev/null || { echo "FAIL bundle"; exit 1; }
@@ -40,9 +40,10 @@ cmp -s "$W/a" "$W/b" && echo "ok   compiled and interpreted agree" || { echo "FA
 printf 'rust fn host() -> int {\n    1\n}\nfn uses_host() -> int {\n  return host()\n}\n' | "$T" --db "$W/w.db" put > /dev/null 2>&1
 "$T" --db "$W/w.db" build --wasm "$W/app2" uses_host 2>&1 | grep -q 'is Rust and is not part of a browser build' \
   && echo "ok   a function that needs Rust is refused for the browser" || { echo "FAIL rust closure check"; fail=1; }
-printf 'struct P { x: int }\nfn takes(p: P) -> int {\n  return p.x\n}\n' | "$T" --db "$W/w.db" put > /dev/null
-"$T" --db "$W/w.db" build --wasm "$W/app2" takes 2>&1 | grep -q 'cannot be called from the browser' \
-  && echo "ok   only data may cross into a browser build" || { echo "FAIL signature check"; fail=1; }
+printf 'struct P { x: int }\nfn takes(mut p: P) -> int {\n  p.x += 1\n  return p.x\n}\nfn each(f: fn(int) -> int) -> int {\n  return f(1)\n}\n' | "$T" --db "$W/w.db" put > /dev/null
+"$T" --db "$W/w.db" build --wasm "$W/app2" takes 2>&1 | grep -q 'Take it plain and return the new value' \
+  && "$T" --db "$W/w.db" build --wasm "$W/app2" each 2>&1 | grep -q 'cannot be called from the browser: a parameter is' \
+  && echo "ok   a mut parameter and a function parameter are refused for a browser build, with what to write" || { echo "FAIL signature check"; fail=1; }
 # The typing game's page: built, then played without a browser.
 sh examples/typer-web/build.sh > /dev/null 2>&1 && [ "$(node examples/typer-web/check.mjs examples/typer-web/site/glyphfall.wasm)" = ok ] \
   && echo "ok   the typing game builds for a page and plays two rounds" || { echo "FAIL typing game page"; fail=1; }

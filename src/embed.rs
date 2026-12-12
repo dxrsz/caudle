@@ -204,10 +204,83 @@ pub unsafe fn reset(mark: usize) {
     if let Some(program) = PROGRAM.with(|p| p.get()) {
         program.machine.tables.borrow_mut().clear();
     }
+    empty(mark);
+}
+
+thread_local! {
+    // The values the page holds between calls (0: a free place), and,
+    // while a call's memory is emptied, the blocks those need.
+    static HELD: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+    static NEEDED: RefCell<std::collections::HashSet<usize>> = RefCell::new(std::collections::HashSet::new());
+}
+
+/// A Caudle value the page holds between calls: a struct, an enum, a map,
+/// anything that does not cross as data. It is what a function gave
+/// back, and can only be given to a function again. It lasts until it is
+/// dropped.
+pub struct Kept(usize);
+
+impl Kept {
+    /// (For the generated bindings.)
+    pub fn hold(w: i64) -> Kept {
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            match h.iter().position(|x| *x == 0) {
+                Some(i) => {
+                    h[i] = w;
+                    Kept(i)
+                }
+                None => {
+                    h.push(w);
+                    Kept(h.len() - 1)
+                }
+            }
+        })
+    }
+
+    /// (For the generated bindings.)
+    pub fn word(&self) -> i64 {
+        HELD.with(|h| h.borrow()[self.0])
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        HELD.with(|h| h.borrow_mut()[self.0] = 0);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tr_host_keep(block: *mut u8) -> i32 {
+    NEEDED.with(|n| n.borrow_mut().insert(block as usize)) as i32
+}
+
+/// Frees the blocks made since `mark`, apart from those a held value needs.
+unsafe fn empty(mark: usize) {
+    extern "C" {
+        fn tr_keep(w: i64) -> i64;
+    }
+    let held: Vec<i64> = HELD.with(|h| h.borrow().iter().copied().filter(|w| *w != 0).collect());
+    NEEDED.with(|n| n.borrow_mut().clear());
+    for w in held {
+        tr_keep(w);
+    }
     ARENA.with(|a| {
-        for (p, size) in a.borrow_mut().drain(mark..) {
-            dealloc(p, Layout::from_size_align_unchecked(size, 16));
+        let mut a = a.borrow_mut();
+        if mark >= a.len() {
+            return;
         }
+        let made = a.split_off(mark);
+        NEEDED.with(|n| {
+            let n = n.borrow();
+            for (p, size) in made {
+                if n.contains(&(p.add(HEAD) as usize)) {
+                    a.push((p, size));
+                } else {
+                    dealloc(p, Layout::from_size_align_unchecked(size, 16));
+                }
+            }
+        });
     });
 }
 

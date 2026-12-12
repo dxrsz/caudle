@@ -60,3 +60,25 @@ fn depth(n: int) -> int {
     return util::deeper(n) - 7
   }
 }
+
+// A value a page holds between calls: it is not data, so the page cannot
+// look inside, only hand it back.
+struct Tally { counts: map[text, int], order: list[text], total: int }
+
+fn tally_new() -> Tally {
+  return Tally { counts: {}, order: [], total: 0 }
+}
+
+fn tally_add(t: Tally, word: text) -> Tally {
+  var next = t
+  if !has(next.counts, word) { push(next.order, word) }
+  next.counts[word] = get(next.counts, word, 0) + 1
+  next.total += 1
+  return next
+}
+
+fn tally_show(t: Tally) -> (int, text) {
+  var parts: list[text] = []
+  for w in t.order { push(parts, w + "=" + str(t.counts[w])) }
+  return (t.total, join(parts, " "))
+}

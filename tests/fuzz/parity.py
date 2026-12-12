@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs random programs every way Caudle runs a program and compares.
 
-    parity.py CAUDLE FIRST LAST [--jobs N] [--keep DIR]
+    parity.py CAUDLE FIRST LAST [--jobs N] [--keep DIR] [--wasm]
 
 For each seed from FIRST to LAST, gen.py writes a program (every third one
 with tasks). It must be accepted, and then print the same, end with the same
@@ -10,7 +10,10 @@ exit code and fault with the same words when it is
   compiled a function at a time caudle run --no-warm
   half and half                 caudle run --mix 0, --mix 1
   built                         caudle build, then the program
-and leave no block unfreed in any of them. A seed that fails is kept under
+and leave no block unfreed in any of them. With --wasm (which needs the
+wasm32-unknown-unknown Rust target, a clang that targets wasm32, and node), a
+program without tasks is also built for a page and called twice there: both
+calls must print what the others did. A seed that fails is kept under
 DIR (default: a fuzz-failures directory beside the working directory's
 temporary files) with the program and what each way printed.
 """
@@ -20,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WAYS = [
@@ -50,7 +54,27 @@ def seen(code, out, err):
     return {"out": out, "code": code, "fault": fault[:1], "leaks": rc}
 
 
-def one(caudle, seed):
+PAGE_TARGETS = {}
+
+
+def page(caudle, db, work):
+    """Builds `main` for a page and calls it twice under node."""
+    app = os.path.join(work, "app")
+    code, out, err = run([caudle, "--db", db, "build", "--wasm", app, "main"], work)
+    if code != 0:
+        return None, "the page build failed:\n" + (out + err)[-1500:]
+    # (One target directory to a worker: only the program is linked anew.)
+    target = PAGE_TARGETS.setdefault(threading.get_ident(), tempfile.mkdtemp(prefix="caudle-fuzz-page-"))
+    crate = os.path.join(HERE, "wasm")
+    code, out, err = run(["cargo", "build", "--release", "--quiet", "--target", "wasm32-unknown-unknown"], crate, {"CAUDLE_APP_DIR": app, "CARGO_TARGET_DIR": target}, limit=600)
+    if code != 0:
+        return None, "the page did not link:\n" + (out + err)[-1500:]
+    module = os.path.join(work, "page.wasm")
+    shutil.copy(os.path.join(target, "wasm32-unknown-unknown", "release", "caudle_fuzz_page.wasm"), module)
+    return run(["node", os.path.join(crate, "run.mjs"), module], work), None
+
+
+def one(caudle, seed, wasm=False):
     work = tempfile.mkdtemp(prefix=f"caudle-fuzz-{seed}-")
     src = os.path.join(work, "prog.cdl")
     kind = ["tasks"] if seed % 3 == 0 else []
@@ -74,6 +98,17 @@ def one(caudle, seed):
         with open(os.path.join(work, name + ".txt"), "w") as f:
             f.write(f"exit {got[0]}\n--- out\n{got[1]}--- err\n{got[2]}")
         results[name] = seen(*got)
+    if wasm and not kind:
+        got, why = page(caudle, db, work)
+        if why:
+            return seed, work, why
+        with open(os.path.join(work, "page.txt"), "w") as f:
+            f.write(f"exit {got[0]}\n--- out\n{got[1]}--- err\n{got[2]}")
+        if "the second call differs" in got[2]:
+            return seed, work, "in a page, the second call differs from the first"
+        results["page"] = seen(*got)
+        # (A page frees a call's memory all at once: nothing to count.)
+        results["page"]["leaks"] = ["0 never freed"]
     first = results["interp"]
     for name, r in results.items():
         for what in ("out", "code", "fault"):
@@ -90,6 +125,9 @@ def one(caudle, seed):
 def main():
     args = sys.argv[1:]
     jobs, keep = 2, None
+    wasm = "--wasm" in args
+    if wasm:
+        args.remove("--wasm")
     if "--jobs" in args:
         i = args.index("--jobs")
         jobs = int(args[i + 1])
@@ -101,7 +139,7 @@ def main():
     caudle, first, last = os.path.abspath(args[0]), int(args[1]), int(args[2])
     bad, faults, n = [], 0, 0
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        for seed, work, verdict in pool.map(lambda s: one(caudle, s), range(first, last + 1)):
+        for seed, work, verdict in pool.map(lambda s: one(caudle, s, wasm), range(first, last + 1)):
             n += 1
             if work is None:
                 faults += verdict == "fault"
@@ -115,6 +153,8 @@ def main():
             bad.append(seed)
             print(f"FAIL seed {seed}: {verdict}\n  kept in {where}", flush=True)
     print(f"{n} programs, {n - len(bad)} the same every way ({faults} of them ending in a fault), {len(bad)} failed" + (f": seeds {bad}" if bad else ""))
+    for target in PAGE_TARGETS.values():
+        shutil.rmtree(target, ignore_errors=True)
     sys.exit(1 if bad else 0)
 
 

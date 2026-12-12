@@ -56,6 +56,28 @@ pub extern "C" fn run() {
     note(&format!("{:?}", caudle_app::describe(6.25, true)));
     note(&format!("{:?}", caudle_app::pairs(3)));
     note(&format!("{:?}", caudle_app::pairs(4)));
+    // A struct held between calls, with other calls (each of which empties
+    // its memory) in between; an older one stays as it was.
+    let mut tally = caudle_app::tally_new();
+    let empty = caudle_app::tally_new();
+    for (i, word) in ["pear", "fig", "pear", "plum", "pear", "fig"].iter().enumerate() {
+        tally = caudle_app::tally_add(&tally, *word);
+        if i == 2 {
+            note(&format!("{:?}", caudle_app::tally_show(&tally)));
+        }
+        let _ = caudle_app::shout(vec!["between", "calls"]);
+    }
+    note(&format!("{:?} {:?}", caudle_app::tally_show(&tally), caudle_app::tally_show(&empty)));
+    // Held values that are let go are freed: many of them must not grow memory.
+    for i in 0..if caudle_app::HOT { 3000 } else { 30000 } {
+        let mut t = caudle_app::tally_new();
+        for w in ["a", "b", "c", "a"] {
+            t = caudle_app::tally_add(&t, w);
+        }
+        if i == 2999 {
+            note(&format!("{:?}", caudle_app::tally_show(&t)));
+        }
+    }
     caudle_app::say("hi");
     // Deep recursion must work in a page too (interpreted, up to 700 calls).
     note(&format!("{}", caudle_app::depth(600)));

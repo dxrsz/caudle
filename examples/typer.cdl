@@ -963,187 +963,30 @@ fn draw(mut g: Game) -> list[int] {
   return v.cmds
 }
 
-// In a browser nothing is kept between calls, so the page holds the game as
-// a list of numbers and hands it back for each frame.
-struct Reader { data: list[int], at: int }
-
-fn take(mut r: Reader) -> int {
-  r.at += 1
-  return r.data[r.at - 1]
+// For a page: it holds the game between frames. A new game:
+fn web_new(seed: int) -> Game {
+  return new_game(seed)
 }
 
-fn take_float(mut r: Reader) -> float {
-  return bits_float(take(r))
-}
-
-fn take_text(mut r: Reader) -> text {
-  var t = ""
-  for i in 0..take(r) {
-    t += chr(take(r))
-  }
-  return t
-}
-
-fn give_float(mut out: list[int], x: float) {
-  push(out, float_bits(x))
-}
-
-fn give_text(mut out: list[int], t: text) {
-  push(out, len(t))
-  for i in 0..len(t) {
-    push(out, ord(t, i))
-  }
-}
-
-fn encode(g: Game) -> list[int] {
-  var out: list[int] = [g.rng.s0, g.rng.s1, g.rng.s2, g.rng.s3]
-  let phase = match g.phase {
-    Title { 0 }
-    Play { 1 }
-    Over { 2 }
-  }
-  for n in [phase, g.target, g.score, g.combo, g.best_combo, g.lives, g.level, g.cleared, g.hits, g.misses, g.flash_color, g.freeze, g.frame, g.play_frames] {
-    push(out, n)
-  }
-  for x in [g.shown_score, g.spawn_in, g.shake, g.flash, g.pulse, g.recoil, g.aim, g.meteor.x, g.meteor.y, g.meteor.life] {
-    give_float(out, x)
-  }
-  push(out, len(g.words))
-  for w in g.words {
-    give_text(out, w.text)
-    for x in [w.x, w.y, w.speed] { give_float(out, x) }
-    for n in [w.typed, w.color, w.born, w.slips] { push(out, n) }
-  }
-  push(out, len(g.sparks))
-  for s in g.sparks {
-    for x in [s.x, s.y, s.vx, s.vy, s.life, s.span] { give_float(out, x) }
-    push(out, s.color)
-    push(out, s.size)
-  }
-  push(out, len(g.popups))
-  for p in g.popups {
-    give_text(out, p.text)
-    for x in [p.x, p.y, p.life] { give_float(out, x) }
-    push(out, p.color)
-    push(out, p.size)
-  }
-  push(out, len(g.beams))
-  for b in g.beams {
-    for x in [b.x, b.y, b.life] { give_float(out, x) }
-    push(out, b.color)
-  }
-  push(out, len(g.rings))
-  for r in g.rings {
-    for x in [r.x, r.y, r.r, r.life] { give_float(out, x) }
-    push(out, r.color)
-  }
-  push(out, len(g.stars))
-  for s in g.stars {
-    for x in [s.x, s.y, s.phase] { give_float(out, x) }
-    push(out, s.depth)
-  }
-  push(out, len(g.skyline))
-  for h in g.skyline { push(out, h) }
-  return out
-}
-
-fn decode(data: list[int]) -> Game {
-  var r = Reader { data: data, at: 0 }
-  var g = new_game(0)
-  g.rng = random::Rng { s0: take(r), s1: take(r), s2: take(r), s3: take(r) }
-  let phase = take(r)
-  g.phase = if phase == 0 { Phase.Title } else if phase == 1 { Phase.Play } else { Phase.Over }
-  g.target = take(r)
-  g.score = take(r)
-  g.combo = take(r)
-  g.best_combo = take(r)
-  g.lives = take(r)
-  g.level = take(r)
-  g.cleared = take(r)
-  g.hits = take(r)
-  g.misses = take(r)
-  g.flash_color = take(r)
-  g.freeze = take(r)
-  g.frame = take(r)
-  g.play_frames = take(r)
-  g.shown_score = take_float(r)
-  g.spawn_in = take_float(r)
-  g.shake = take_float(r)
-  g.flash = take_float(r)
-  g.pulse = take_float(r)
-  g.recoil = take_float(r)
-  g.aim = take_float(r)
-  g.meteor = Meteor { x: take_float(r), y: take_float(r), life: take_float(r) }
-  g.words = []
-  for i in 0..take(r) {
-    push(g.words, Word { text: take_text(r), x: take_float(r), y: take_float(r), speed: take_float(r), typed: take(r), color: take(r), born: take(r), slips: take(r) })
-  }
-  g.sparks = []
-  for i in 0..take(r) {
-    push(g.sparks, Spark { x: take_float(r), y: take_float(r), vx: take_float(r), vy: take_float(r), life: take_float(r), span: take_float(r), color: take(r), size: take(r) })
-  }
-  g.popups = []
-  for i in 0..take(r) {
-    push(g.popups, Popup { text: take_text(r), x: take_float(r), y: take_float(r), life: take_float(r), color: take(r), size: take(r) })
-  }
-  g.beams = []
-  for i in 0..take(r) {
-    push(g.beams, Beam { x: take_float(r), y: take_float(r), life: take_float(r), color: take(r) })
-  }
-  g.rings = []
-  for i in 0..take(r) {
-    push(g.rings, Ring { x: take_float(r), y: take_float(r), r: take_float(r), life: take_float(r), color: take(r) })
-  }
-  g.stars = []
-  for i in 0..take(r) {
-    push(g.stars, Star { x: take_float(r), y: take_float(r), phase: take_float(r), depth: take(r) })
-  }
-  g.skyline = []
-  for i in 0..take(r) {
-    push(g.skyline, take(r))
-  }
-  return g
-}
-
-// One frame for a page: the game it holds (empty at first) and the keys
-// typed since the last frame go in; the game to hold next and the shapes
-// to paint come out.
-fn web_frame(state: list[int], keys: text, seed: int) -> (list[int], list[int]) {
-  var g = if len(state) == 0 { new_game(seed) } else { decode(state) }
-  step(g, keys)
-  let shapes = draw(g)
-  return (encode(g), shapes)
-}
-
-test a_game_survives_being_numbers {
-  var g = new_game(11)
-  start(g)
-  for f in 0..900 {
-    step(g, if f % 9 == 0 { auto_key(g) } else { "" })
-  }
-  expect len(g.words) > 0 && len(g.sparks) > 0 && g.score > 0
-  let again = decode(encode(g))
-  expect encode(again) == encode(g)
-  // And it plays on the same from there.
-  var a = g
-  var b = again
-  for f in 0..300 {
-    step(a, if f % 9 == 0 { auto_key(a) } else { "" })
-    step(b, if f % 9 == 0 { auto_key(b) } else { "" })
-  }
-  expect a.score == b.score && draw(a) == draw(b)
+// One frame: the game the page holds and the keys typed since the last
+// frame go in; the game to hold next and the shapes to paint come out.
+fn web_frame(g: Game, keys: text) -> (Game, list[int]) {
+  var next = g
+  step(next, keys)
+  let shapes = draw(next)
+  return (next, shapes)
 }
 
 test a_page_can_play {
-  var state: list[int] = []
+  var g = web_new(5)
   var painted = 0
   for f in 0..200 {
-    let (next, shapes) = web_frame(state, if f == 3 { "\n" } else { "" }, 5)
-    state = next
+    let (next, shapes) = web_frame(g, if f == 3 { "\n" } else { "" })
+    g = next
     painted = len(shapes)
   }
   expect painted % 7 == 0 && painted > 700
-  expect decode(state).frame == 200
+  expect g.frame == 200
 }
 
 fn main() {

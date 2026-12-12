@@ -9,7 +9,8 @@ mod caudle_app {
 const W: usize = 480;
 const H: usize = 300;
 
-static mut STATE: Vec<i64> = Vec::new();
+// The game, as Caudle made it: held here between frames.
+static mut GAME: Option<caudle_app::caudle_host::Kept> = None;
 static mut KEYS: [u8; 64] = [0; 64];
 static mut FRAME: [u32; W * H] = [0; W * H];
 // What the canvas takes: red, green, blue, opacity for each pixel.
@@ -80,9 +81,10 @@ pub extern "C" fn frame(typed: usize, seed: f64) {
     unsafe {
         let waiting: &[u8; 64] = &*(&raw const KEYS);
         let keys = std::str::from_utf8(&waiting[..typed.min(64)]).unwrap_or("");
-        let state = std::mem::take(&mut *(&raw mut STATE));
-        let (next, shapes) = caudle_app::web_frame(state, keys, seed as i64);
-        *(&raw mut STATE) = next;
+        let held = &mut *(&raw mut GAME);
+        let game = held.take().unwrap_or_else(|| caudle_app::web_new(seed as i64));
+        let (next, shapes) = caudle_app::web_frame(&game, keys);
+        *held = Some(next);
         let frame = &mut *(&raw mut FRAME);
         paint(frame, &shapes);
         let out = &mut *(&raw mut RGBA);

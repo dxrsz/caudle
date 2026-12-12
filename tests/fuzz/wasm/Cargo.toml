@@ -1,0 +1,9 @@
+[package]
+name = "caudle_fuzz_page"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]

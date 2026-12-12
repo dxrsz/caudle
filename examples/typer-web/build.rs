@@ -1,5 +1,5 @@
 fn main() {
-    // Where `caudle build --wasm DIR web_frame` wrote the game.
+    // Where `caudle build --wasm DIR web_new web_frame` wrote the game.
     let dir = std::env::var("CAUDLE_APP_DIR").expect("CAUDLE_APP_DIR");
     println!("cargo:rustc-link-arg={dir}/caudle_app.o");
     println!("cargo:rustc-link-arg=-zstack-size=8388608");

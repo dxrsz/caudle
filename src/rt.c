@@ -4375,6 +4375,67 @@ static void tr_share(int64_t first) {
   if (todo != small) free(todo);
 }
 
+#ifdef __wasm__
+/* A page may hold a value between calls. When a call's memory is emptied,
+ * the page names each value it holds, and this tells it (tr_host_keep)
+ * every block that value needs: its own, the blocks its lists and maps keep
+ * their items in, and all it refers to. tr_host_keep says whether the
+ * block is newly named, so that nothing is walked twice. */
+extern int tr_host_keep(void *block);
+API int64_t tr_keep(int64_t first) {
+  int64_t small[64], *todo = small;
+  size_t n = 0, cap = 64;
+#define TR_TODO(x) do { \
+    int64_t x_ = (x); \
+    if (x_ && !TR_SMALL(x_) && tr_host_keep(TR_H(x_))) { \
+      if (n == cap) { \
+        int64_t *g = malloc(cap * 2 * sizeof *g); \
+        if (!g) tr_die("out of memory"); \
+        memcpy(g, todo, n * sizeof *g); \
+        todo = g; \
+        cap *= 2; \
+      } \
+      todo[n++] = x_; \
+    } \
+  } while (0)
+  TR_TODO(first);
+  while (n) {
+    int64_t w = todo[--n];
+    tr_head *h = TR_H(w);
+    if (h->kind == TR_REC) {
+      int64_t *p = (int64_t *)w;
+      uint64_t m = h->mask;
+      for (int i = 0; m; i++, m >>= 1)
+        if (m & 1) TR_TODO(p[i]);
+    } else if (h->kind == TR_LIST) {
+      tr_list *l = (tr_list *)w;
+      if (l->d != tr_list_own(l)) tr_host_keep(TR_H(l->d - l->off));
+      if (h->refs)
+        for (int64_t i = 0; i < l->len; i++) TR_TODO(l->d[i]);
+      if (h->words && TR_WM(w))
+        for (int64_t i = 0; i < l->len; i++) {
+          uint64_t m = TR_WM(w);
+          for (int j = 0; m; j++, m >>= 1)
+            if (m & 1) TR_TODO(l->d[i * h->words + j]);
+        }
+    } else if (h->kind == TR_MAP) {
+      tr_map *m = (tr_map *)w;
+      if (m->e != (tr_ent *)(m + 1)) tr_host_keep(TR_H(m->e));
+      if (m->idx) tr_host_keep(TR_H(m->idx));
+      if (h->refs)
+        for (int64_t i = 0; i < m->used; i++)
+          if (TR_EL(m->e[i])) {
+            if (h->refs & TR_KEYS) TR_TODO(m->e[i].key);
+            if ((h->refs & TR_VALUES) && (TR_EL(m->e[i]) & 1)) TR_TODO(m->e[i].val);
+          }
+      if (m->base) TR_TODO((int64_t)m->base);
+    }
+  }
+#undef TR_TODO
+  return 0;
+}
+#endif
+
 /* Every context that has a value is frozen for the length of a job; `was`
  * keeps what each was, to put back. */
 static char *tr_ctx_freeze(void) {
