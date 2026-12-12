@@ -197,7 +197,8 @@ test mix_ends {
 }
 
 // A falling word. `typed` letters of it are done.
-struct Word { text: text, x: float, y: float, speed: float, typed: int, color: int, born: int }
+// `slips` wrong keys were pressed while it was aimed at.
+struct Word { text: text, x: float, y: float, speed: float, typed: int, color: int, born: int, slips: int }
 
 // A spark: it flies, slows, falls and fades.
 struct Spark { x: float, y: float, vx: float, vy: float, life: float, span: float, color: int, size: int }
@@ -212,6 +213,9 @@ struct Beam { x: float, y: float, life: float, color: int }
 struct Ring { x: float, y: float, r: float, life: float, color: int }
 
 struct Star { x: float, y: float, depth: int, phase: float }
+
+// A shooting star: now and then one crosses the sky.
+struct Meteor { x: float, y: float, life: float }
 
 enum Phase {
   Title,
@@ -228,6 +232,7 @@ struct Game {
   beams: list[Beam],
   rings: list[Ring],
   stars: list[Star],
+  meteor: Meteor,
   skyline: list[int],
   target: int,
   score: int,
@@ -291,7 +296,7 @@ fn new_game(seed: int) -> Game {
     push(skyline, random::randint(rng, 6, 30))
   }
   return Game {
-    rng: rng, phase: Phase.Title, words: [], sparks: [], popups: [], beams: [], rings: [], stars: stars, skyline: skyline,
+    rng: rng, phase: Phase.Title, words: [], sparks: [], popups: [], beams: [], rings: [], stars: stars, meteor: Meteor { x: 0.0, y: 0.0, life: 0.0 }, skyline: skyline,
     target: -1, score: 0, shown_score: 0.0, combo: 0, best_combo: 0, lives: 3, level: 1, cleared: 0, hits: 0, misses: 0,
     spawn_in: 0.5, shake: 0.0, flash: 0.0, flash_color: 0xffffff, pulse: 0.0, recoil: 0.0, freeze: 0, aim: 0.0,
     frame: 0, play_frames: 0,
@@ -381,7 +386,7 @@ fn spawn(mut g: Game) {
   let width = float(len(t) * 12)
   let x = random::uniform(g.rng, 12.0, float(screen_w()) - width - 12.0)
   let speed = (19.0 + float(g.level) * 3.5) * random::uniform(g.rng, 0.8, 1.25) * if len(t) > 6 { 0.75 } else { 1.0 }
-  push(g.words, Word { text: t, x: x, y: -16.0, speed: speed, typed: 0, color: word_colors[random::below(g.rng, len(word_colors))], born: g.frame })
+  push(g.words, Word { text: t, x: x, y: -16.0, speed: speed, typed: 0, color: word_colors[random::below(g.rng, len(word_colors))], born: g.frame, slips: 0 })
 }
 
 // The word a first letter means: the lowest one that starts with it.
@@ -409,7 +414,9 @@ fn clear_word(mut g: Game, i: int) {
   g.combo += 1
   g.best_combo = max(g.best_combo, g.combo)
   let m = multiplier(g.combo)
-  let gain = len(w.text) * 10 * m
+  // A word of five letters or more with no wrong key is worth half again.
+  let perfect = w.slips == 0 && len(w.text) >= 5
+  let gain = len(w.text) * 10 * m * if perfect { 3 } else { 2 } / 2
   g.score += gain
   g.cleared += 1
   for k in 0..len(w.text) {
@@ -418,6 +425,10 @@ fn clear_word(mut g: Game, i: int) {
   let mid = w.x + float(len(w.text) * 6)
   push(g.rings, Ring { x: mid, y: w.y + 7.0, r: 4.0, life: 1.0, color: w.color })
   popup(g, "+" + str(gain), mid - float(len(str(gain)) * 6), w.y - 6.0, 0xffffff, 2)
+  if perfect {
+    popup(g, "perfect", mid - 42.0, w.y + 12.0, 0x9dff7a, 2)
+    burst(g, mid, w.y + 7.0, 16, 220.0, 0x9dff7a)
+  }
   if g.combo % 4 == 0 && m > 1 {
     popup(g, "x" + str(m) + "!", mid - 12.0, w.y - 26.0, 0xffc857, 3)
     flash(g, 0xffc857, 0.25)
@@ -453,6 +464,7 @@ fn press(mut g: Game, c: int) {
       return
     }
   } else if ord(g.words[g.target].text, g.words[g.target].typed) != c {
+    g.words[g.target].slips += 1
     miss(g)
     return
   }
@@ -535,6 +547,13 @@ fn step_effects(mut g: Game, dt: float) {
   g.pulse *= 0.9
   g.recoil *= 0.8
   g.shown_score += (float(g.score) - g.shown_score) * 0.18
+  if g.meteor.life > 0.0 {
+    g.meteor.life -= dt * 1.4
+    g.meteor.x -= 260.0 * dt
+    g.meteor.y += 90.0 * dt
+  } else if random::chance(g.rng, 0.004) {
+    g.meteor = Meteor { x: random::uniform(g.rng, 160.0, float(screen_w())), y: random::uniform(g.rng, 10.0, 90.0), life: 1.0 }
+  }
   for k in 0..len(g.stars) {
     g.stars[k].x -= float(g.stars[k].depth) * 2.5 * dt
     if g.stars[k].x < 0.0 { g.stars[k].x += float(screen_w()) }
@@ -599,7 +618,7 @@ fn test_game(words: list[text]) -> Game {
   var g = new_game(7)
   start(g)
   for i in 0..len(words) {
-    push(g.words, Word { text: words[i], x: 40.0, y: 50.0 + float(i) * 30.0, speed: 0.0, typed: 0, color: 0xffffff, born: 0 })
+    push(g.words, Word { text: words[i], x: 40.0, y: 50.0 + float(i) * 30.0, speed: 0.0, typed: 0, color: 0xffffff, born: 0, slips: 0 })
   }
   return g
 }
@@ -635,6 +654,14 @@ test a_wrong_key_drops_the_combo_and_keeps_the_aim {
   expect g.misses == 2
 }
 
+test a_long_word_without_a_slip_is_worth_half_again {
+  var g = test_game(["amber", "ember"])
+  type_all(g, "amber")
+  expect g.score == 75
+  type_all(g, "emxber")
+  expect g.score == 75 + 50
+}
+
 test the_multiplier_grows_and_stops {
   expect multiplier(0) == 1 && multiplier(3) == 1 && multiplier(4) == 2 && multiplier(400) == 8
 }
@@ -647,7 +674,7 @@ test a_landed_word_costs_a_life_and_the_third_ends_the_round {
   for f in 0..5 { step(g, "") }
   expect g.lives == 2 && len(g.words) == 0 && g.target == -1
   g.lives = 1
-  push(g.words, Word { text: "elm", x: 40.0, y: ground_y(), speed: 1.0, typed: 0, color: 0, born: 0 })
+  push(g.words, Word { text: "elm", x: 40.0, y: ground_y(), speed: 1.0, typed: 0, color: 0, born: 0, slips: 0 })
   step(g, "")
   match g.phase {
     Over { expect g.lives == 0 }
@@ -718,6 +745,12 @@ fn draw_sky(v: View, g: Game) {
     // (Its dark side: a second circle, a little to the right.)
     let cut = int(sqrt(float(max(0, 169 - (row + 3) * (row + 3)))))
     if cut > 0 { blend_rect(v.screen, mx + 5 - cut, my + row, min(cut * 2, half + cut - 5), 1, mix(top, bottom, 0.3), 215) }
+  }
+  if g.meteor.life > 0.0 {
+    for k in 0..14 {
+      let fade = int(g.meteor.life * float(230 - k * 16))
+      glow_rect(v.screen, int(g.meteor.x) + k * 4, int(g.meteor.y) - k * 4 * 90 / 260, 2, 2, 0xdfe8ff, fade)
+    }
   }
   for band in 0..6 {
     glow_rect(v.screen, 0, int(ground_y()) - 70 + band * 12 + v.oy, screen_w(), 12, mix(rgb(255, 120, 90), rgb(120, 80, 255), depth), band * 5 + int(g.pulse * 6.0))
