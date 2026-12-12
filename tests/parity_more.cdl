@@ -1,0 +1,123 @@
+// Built-ins the other programs run every way did not reach (see
+// tests/parity_lint.py): each is used here once, with a result printed.
+fn bigs() {
+  let a = big(9007199254740993) * big(1000000007)
+  let b = parse_big("123456789012345678901234567890")
+  print(a + b, b - a, a * b, b / a, b % a, -a, abs(-a), big_pow(big(3), 70))
+  print(a < b, a <= b, a > b, a >= b, a != b, a == a, to_int(b / a))
+}
+
+fn bits() {
+  let x = 0x5a5a
+  let y = 255
+  print(x & y, x | y, x ^ y, x << 3, x >> 2, -x >> 2, ushift_right(-x, 60), rotate_left(x, 8))
+}
+
+fn floats() {
+  let x = 2.5
+  let y = -0.75
+  print(x < y, x != y, x % 2.0, min(x, y), sqrt(x), int(x), float_bits(x), bits_float(float_bits(y)))
+  print(sorted([x, y, 1.0]), parse_float("1.5e3"), is_float("1e9"), is_float("x"))
+}
+
+fn texts() {
+  let t = "  padded  "
+  print(trim_left(t) + "|", trim_right(t) + "|", pad_right("ab", 5, ".") + "|")
+  print(is_alpha('a'), is_digit('7'), is_alpha('7'), find("a-b-c", "-", 2), fields("a,b;c", ",;"))
+  var (n, name) = (1, "one")
+  n += 1
+  name = name + "!"
+  let yes = true
+  let no = n > 5
+  print(n, name, yes != no)
+  var xs: list[int] = []
+  reserve(xs, 100)
+  push(xs, 3)
+  print(xs)
+}
+
+fn values() {
+  let fs = [|a: int, b: int, c: int| a + b * c]
+  let gs = [|a: int, b: int, c: int, d: int| a + b * c - d]
+  let hs = [|a: int, b: int, c: int, d: int, e: int| a + b * c - d * e]
+  let ks = [|a: int, b: int, c: int, d: int, e: int, f: int| a + b * c - d * e + f]
+  print(fs[0](1, 2, 3), gs[0](1, 2, 3, 4), hs[0](1, 2, 3, 4, 5), ks[0](1, 2, 3, 4, 5, 6))
+  let xs = [1, 2, 3]
+  var ys = copy(xs)
+  push(ys, 4)
+  print(xs, ys, copy(7), starts_with("abcdef", "cd", 2), starts_with("abcdef", "cd", 3))
+}
+
+fn must(r: result[int]) -> int {
+  match r {
+    ok(n) { return n }
+    err(e) { fault(e) }
+  }
+}
+
+fn files() -> result {
+  let dir = "parity_more_dir"
+  let made = make_dir(dir)
+  print(is_dir(dir), is_dir(dir + "/none"), file_exists(dir + "/a.txt"))
+  write_file(dir + "/a.txt", "0123456789\nsecond line\n")?
+  print(file_size(dir + "/a.txt"), file_modified(dir + "/a.txt")? > 1000000000)
+  rename_file(dir + "/a.txt", dir + "/b.txt")?
+  let f = fs::open(dir + "/b.txt")?
+  print(fs::seek(f, 4), fs::read(f, 3), fs::seek_end(f))
+  fs::close(f)?
+  let g = fs::append(dir + "/b.txt")?
+  fs::write(g, "third\n")?
+  fs::sync(g)?
+  fs::close(g)?
+  print(fs::copy(dir + "/b.txt", dir + "/c.txt"), read_file(dir + "/c.txt"))
+  truncate_file(dir + "/c.txt", 4)?
+  print(read_file(dir + "/c.txt"), sorted(list_dir(dir)?))
+  fs::remove_tree(dir)?
+  print(is_dir(dir))
+  return ok()
+}
+
+fn processes() -> result {
+  let out = proc::run(["echo", "hello"])?
+  print(out.code, out.out)
+  let failed = proc::run_within(["sh", "-c", "echo oops 1>&2; exit 3"], "", 20.0)?
+  print(failed.code, failed.err)
+  let fed = proc::run_with(["cat"], "through cat")?
+  print(fed.out)
+  return ok()
+}
+
+fn sockets() -> result {
+  let l = net::listen("127.0.0.1", 0)?
+  let c = net::connect("127.0.0.1", net::port(l))?
+  let s = net::accept(l)?
+  net::set_timeout(s, 0.05)
+  print(len(net::peer(s)) > 0, net::read(s, 4))
+  net::write(c, "ping\n")?
+  print(net::read_line(s))
+  net::close(c)?
+  net::close(s)?
+  net::close_listener(l)?
+  let ch: chan::Chan[int] = chan::new()
+  let sent = chan::send(ch, 1)
+  chan::close(ch)
+  print(chan::is_closed(ch), chan::recv(ch), chan::is_closed(ch))
+  return ok()
+}
+
+fn main() {
+  bigs()
+  bits()
+  floats()
+  texts()
+  values()
+  print(files())
+  print(processes())
+  print(sockets())
+  print(has_line(), read_line())
+  print(has_line(), read_all())
+  write("no line break")
+  flush()
+  print("")
+  exit(0)
+}

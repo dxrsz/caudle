@@ -8,6 +8,7 @@ with tasks). It must be accepted, and then print the same, end with the same
 exit code and fault with the same words when it is
   interpreted                   caudle run --interp --no-warm
   compiled a function at a time caudle run --no-warm
+  half and half                 caudle run --mix 0, --mix 1
   built                         caudle build, then the program
 and leave no block unfreed in any of them. A seed that fails is kept under
 DIR (default: a fuzz-failures directory beside the working directory's
@@ -21,7 +22,15 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WAYS = [("interp", ["run", "--interp", "--no-warm"]), ("compiled", ["run", "--no-warm"]), ("built", None)]
+WAYS = [
+    ("interp", ["run", "--interp", "--no-warm"]),
+    ("compiled", ["run", "--no-warm"]),
+    # (Every other function interpreted, the rest compiled, both ways round:
+    # calls cross between the two at every step.)
+    ("mix0", ["run", "--mix", "0"]),
+    ("mix1", ["run", "--mix", "1"]),
+    ("built", None),
+]
 
 
 def run(cmd, cwd, env=None, limit=120):

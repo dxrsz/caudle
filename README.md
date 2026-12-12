@@ -308,7 +308,9 @@ caudle build -o shop && ./shop
 Tests: `tests/run.sh` runs every test program in every mode and kills writes
 midway to check recovery. `tests/rust.sh` covers Rust interop (needs the
 network once), `tests/tracker.sh` the web application below, `tests/wasm.sh`
-and `tests/web.sh` the browser builds.
+and `tests/web.sh` the browser builds. `tests/parity.sh` checks that no
+feature is left to one way of running: a lint over every feature, and random
+programs run every way. GitHub Actions runs all of them.
 
 ## Rust interop
 

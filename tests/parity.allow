@@ -1,0 +1,8 @@
+# Messages that refuse something in one way of running, and why each stays.
+# A line of tests/parity_lint.py's findings passes if it contains one of these.
+files, sockets, processes and tasks are not available in a page   # a browser has none of them
+there are no tasks in a browser   # nor threads
+interpreted in a browser   # the depth a page allows
+cannot be called from the browser   # what JavaScript can pass
+is not part of a browser build   # Rust definitions are native code
+files, the environment and the clock are not available in a page   # a browser has none of them

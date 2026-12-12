@@ -48,9 +48,11 @@ caudle --db p.db build -o prog    # native binary
 | `replace OLD NEW [OLD2 NEW2...]` | Text replace across definitions as `show` prints them; one checked write. `--in`, `--name`, `--dry-run`. |
 | `add-param 'N: T' FN...`, `rm-param FN N`, `add-field STRUCT 'N: T' --default EXPR`, `rm-field STRUCT N` | Change a signature or struct and every caller or literal in one write. See `caudle help refactor`. |
 | `test [NAME...]` | Run tests whose result could have changed (every write does this). `--all`, `--list`, `--uncovered`. |
-| `run [-- ARG...]` | Run `main`. `--limit SECS` faults after that long. `--lines` profiles (`caudle help perf`). |
+| `run [-- ARG...]` | Run `main`, no build needed. `--limit SECS` faults after that long. `--built`: build first (tasks then run in parallel). `--lines` profiles (`caudle help perf`). |
 | `warm` | Compile everything now. `run` interprets definitions changed since the last compile, then compiles them afterwards (`--no-warm`: never); before timing a run, `warm` or `build`. |
 | `build -o FILE` | Native program. `--quick`: built about 3x sooner (unchanged parts are reused), code usually as fast, sometimes much slower: use while iterating, not to measure. |
+
+Develop with `put`, `test` and `run`; `build` once, when done. `put` checks and runs the affected tests; `run` needs no build and runs every program a build does (tasks, sockets, files), with the same results. Build earlier only to measure speed or to hand over a binary.
 
 `put`:
 - Same name replaces; new name adds. Identical text is a no-op, so re-putting a whole file is safe.

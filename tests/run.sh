@@ -1377,6 +1377,9 @@ CAUDLE_RC_CHECK=1 check lend /dev/null "$W/want" "what a function was lent outli
 load jump
 { cat tests/jump.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check jump /dev/null "$W/want" "break and continue where a match or if arm's value was wanted"
+load parity_more
+{ cat tests/parity_more.out; echo "exit 0"; } > "$W/want"
+check parity_more tests/parity_more.in "$W/want" "built-ins no other program reached: bigs, bits, files, processes, sockets, input"
 load gen41
 { cat tests/gen41.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check gen41 /dev/null "$W/want" "a function called through a match mut name; a requirement behind a variable of its name; a written struct beside a lambda"

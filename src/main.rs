@@ -1,4 +1,4 @@
-use caudle::{cgen, check, db, interp, native, print, refactor, rust, syntax, tests, wasm};
+use caudle::{cgen, check, db, features, interp, native, print, refactor, rust, syntax, tests, wasm};
 
 use db::Db;
 use std::collections::HashMap;
@@ -1417,7 +1417,7 @@ fn real_main() -> R<()> {
     }
     const COMMANDS: &[&str] = &[
         "put", "rm", "mv", "add-param", "rm-param", "add-field", "rm-field", "replace", "index", "find", "ls", "show", "view", "deps", "users", "check", "reindex", "test",
-        "run", "warm", "build", "bundle", "status", "watch", "help", "--help", "-h",
+        "run", "warm", "build", "bundle", "status", "features", "watch", "help", "--help", "-h",
     ];
     // Checked before the database is opened, which would create it.
     if !COMMANDS.contains(&cmd.as_str()) {
@@ -2060,6 +2060,14 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             let ids: Vec<usize> = db.defs.keys().copied().collect();
             db.resolve(&ids)?;
             println!("ok: all {} definitions check", ids.len());
+        }
+        // (For tests/parity_lint.py: what the program `main` reaches is
+        // made of, or with `--all` everything a program can be made of.)
+        "features" => {
+            let lines = if rest.iter().any(|a| a == "--all") { features::all() } else { features::of(db, main_id(db)?)? };
+            for l in lines {
+                println!("{l}");
+            }
         }
         "status" => {
             let ids = db.fn_ids();

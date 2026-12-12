@@ -1,0 +1,44 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  suites:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - name: Every program, every way of running it
+        run: sh tests/run.sh
+      - name: Parity lint and random programs
+        run: sh tests/parity.sh 60
+      - name: Rust definitions
+        run: sh tests/rust.sh
+      - name: The tracker server
+        run: sh tests/tracker.sh
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - run: cargo build --release
+      - name: WebAssembly under Node
+        run: sh tests/wasm.sh
+      - name: The web app
+        run: sh tests/web.sh

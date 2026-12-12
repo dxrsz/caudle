@@ -1,0 +1,9 @@
+# Features no program in the parity corpus uses yet (see tests/parity_lint.py).
+# This list may only shrink.
+item:Crate
+item:RustFn
+item:RustType
+item:Test
+rt:map_plain
+rt:printed
+stmt:Expect

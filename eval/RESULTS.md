@@ -2975,3 +2975,34 @@ output. What cost it time, all since changed:
 
 A fault in a built program now also names the functions it was in, read
 from the call stack when it happens (macOS), at no cost while running.
+
+## Tasks without a build, and parity between the ways of running
+
+Agents built mid-session mostly because a program with tasks could only run
+built. Now `caudle run` and `caudle test` run tasks themselves: each task is
+a thread, but they take turns, one running until it waits (channel, join,
+I/O, sleep). `run --built` builds first, for tasks in parallel. Tasks that
+all wait on each other are a fault instead of a hang. The four task
+programs in the suite print the same interpreted, compiled a function at a
+time, and built.
+
+Two checks keep the ways of running from drifting apart, both in
+`tests/parity.sh` and in GitHub Actions:
+
+- A lint. `caudle features --all` lists what a program can be made of (kinds
+  of statement, expression and definition, operators, every callable
+  built-in: 292 in all); the lint requires each to be used by a program the
+  suite runs every way, and no message in the source to refuse something in
+  one way. It began with 72 of 286 unused; a new program
+  (`tests/parity_more.cdl`) covers 65 of them. The 7 left are Rust
+  definitions (native by nature, `tests/rust.sh`) and tests (`caudle test`),
+  plus one built-in.
+- Random programs (`tests/fuzz`): typed programs over the core language, a
+  third with tasks and channels, each run five ways and compared on output,
+  exit code, fault and leaks. 900 programs: no difference in the language.
+  (The one early failure was the generator's: tasks that print.)
+
+How much the random programs can see, measured by planting bugs in the
+interpreter: `<` made `<=` was caught by 10 of 30 programs; two bugs that
+need a particular value (`7 * b`, `a - 1` for a > 40) were caught by none of
+30. So it finds an operation that is wrong, not one wrong for rare inputs.
