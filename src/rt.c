@@ -5383,7 +5383,8 @@ static int64_t tr_run_proc(int64_t argsw, int64_t inputw, double within) {
       if (errno == EINTR) continue;
       break;
     }
-    if (within > 0 && ready == 0 && tr_mono() >= until) {
+    /* (Whether or not it is still writing: one that never stops must end too.) */
+    if (within > 0 && tr_mono() >= until) {
       /* Out of time: it is ended, and what it wrote so far is kept. */
       kill(-pid, SIGKILL);
       kill(pid, SIGKILL);

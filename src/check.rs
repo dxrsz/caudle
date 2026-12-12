@@ -4436,7 +4436,7 @@ impl<'a> Ck<'a> {
             // may be one, when nothing else mentions `T`.)
             let plain = |i: usize| matches!(ret, Ty::Result(t, _) if matches!(&**t, Ty::Var(_, k) if *k == i)) && !params.iter().any(|p| mentions(p, i));
             if let Some(i) = chosen.iter().position(|c| matches!(c, Some(Ty::Unit))).filter(|i| !plain(*i)) {
-                return e(line, format!("`{name}` needs a value for `{}`, and what it is given here gives nothing (a function that returns no value){}", names.unwrap()[i], if name.ends_with("spawn") { "; `task::start` runs a task that gives nothing" } else { "" }));
+                return e(line, format!("`{name}` needs a value for `{}`, and what it is given here gives nothing (a function that returns no value){}", names.unwrap()[i], if name.ends_with("spawn") { "; for a task that gives nothing, `task::run` (which can be joined) or `task::start` (which cannot)" } else { "" }));
             }
             let ret = &subst(ret, &chosen);
             // (An error is kept as a counted word: see `ty`.)

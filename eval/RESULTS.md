@@ -3113,5 +3113,7 @@ crate. One run of each says little.
 
 Not changed, on purpose: a `mut` parameter still does not take a fresh
 value (the change would be lost, and the message says so); a `|...|` is
-still one expression. `task::spawn` of a function that gives nothing: see
-below.
+still one expression. Changed: `task::run(f)` starts a function that gives
+nothing as a task that can be joined, and the `spawn` message names it;
+`proc::run_within` now ends a process that never stops writing (it checked
+the time only when the process was quiet).

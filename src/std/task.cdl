@@ -25,6 +25,16 @@ fn start(f: fn()) {
   task_spawn(|| _run(f), false)
 }
 
+// Starts f, which gives nothing, as a task that can be waited for: `let t = task::run(|| drain(queue))`, then `task::join(t)` (which gives true).
+fn run(f: fn()) -> Task[bool] {
+  return spawn(|| _ran(f))
+}
+
+fn _ran(f: fn()) -> bool {
+  f()
+  return true
+}
+
 fn _run(f: fn()) -> list[int] {
   f()
   return []
