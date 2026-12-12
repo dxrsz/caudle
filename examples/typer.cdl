@@ -14,43 +14,34 @@ rust fn open_screen(title: text, w: int, h: int) -> Screen {
     Ok::<_, minifb::Error>((win, vec![0u32; (w * h) as usize], w as usize, h as usize))
 }
 
-// Fills the frame with a colour that runs from `top` to `bottom`.
-rust fn gradient(s: Screen, top: int, bottom: int) {
-    let (_, pixels, w, h) = s;
-    for y in 0..*h {
-        let t = y as i64 * 256 / *h as i64;
-        let mix = |sh: i64| (((top >> sh) & 255) * (256 - t) + ((bottom >> sh) & 255) * t) >> 8;
-        let c = (mix(16) << 16 | mix(8) << 8 | mix(0)) as u32;
-        pixels[y * *w..(y + 1) * *w].fill(c);
-    }
-}
-
-// Mixes a colour into a rectangle: `alpha` 0 leaves the frame, 255 covers it.
-rust fn blend_rect(s: Screen, x: int, y: int, w: int, h: int, color: int, alpha: int) {
+// Paints a frame from the list `draw` makes: seven numbers to a shape (see
+// `rect`). The game decides every pixel; this only fills them in.
+rust fn paint(s: Screen, cmds: list[int]) {
     let (_, pixels, sw, sh) = s;
     let (sw, sh) = (*sw as i64, *sh as i64);
-    let a = alpha.clamp(0, 255);
-    for yy in y.max(0)..(y + h).min(sh) {
-        for xx in x.max(0)..(x + w).min(sw) {
-            let p = &mut pixels[(yy * sw + xx) as usize];
-            let old = *p as i64;
-            let mix = |sh: i64| (((old >> sh) & 255) * (255 - a) + ((color >> sh) & 255) * a) / 255;
-            *p = (mix(16) << 16 | mix(8) << 8 | mix(0)) as u32;
+    for c in cmds.chunks_exact(7) {
+        let (kind, x, y, w, h, color, a) = (c[0], c[1], c[2], c[3], c[4], c[5], c[6].clamp(0, 255));
+        if kind == 0 {
+            // (For this one the last two are the colours of the top and bottom.)
+            let (top, bottom) = (c[5], c[6]);
+            for yy in 0..sh {
+                let t = yy * 256 / sh;
+                let mix = |sh: i64| (((top >> sh) & 255) * (256 - t) + ((bottom >> sh) & 255) * t) >> 8;
+                let c = (mix(16) << 16 | mix(8) << 8 | mix(0)) as u32;
+                pixels[(yy * sw) as usize..((yy + 1) * sw) as usize].fill(c);
+            }
+            continue;
         }
-    }
-}
-
-// Adds a colour's light to a rectangle, for glows: bright stays bright.
-rust fn glow_rect(s: Screen, x: int, y: int, w: int, h: int, color: int, alpha: int) {
-    let (_, pixels, sw, sh) = s;
-    let (sw, sh) = (*sw as i64, *sh as i64);
-    let a = alpha.clamp(0, 255);
-    for yy in y.max(0)..(y + h).min(sh) {
-        for xx in x.max(0)..(x + w).min(sw) {
-            let p = &mut pixels[(yy * sw + xx) as usize];
-            let old = *p as i64;
-            let add = |sh: i64| (((old >> sh) & 255) + ((color >> sh) & 255) * a / 255).min(255);
-            *p = (add(16) << 16 | add(8) << 8 | add(0)) as u32;
+        for yy in y.max(0)..(y + h).min(sh) {
+            for xx in x.max(0)..(x + w).min(sw) {
+                let p = &mut pixels[(yy * sw + xx) as usize];
+                let old = *p as i64;
+                let part = |sh: i64| {
+                    let (was, new) = ((old >> sh) & 255, (color >> sh) & 255);
+                    if kind == 1 { (was * (255 - a) + new * a) / 255 } else { (was + new * a / 255).min(255) }
+                };
+                *p = (part(16) << 16 | part(8) << 8 | part(0)) as u32;
+            }
         }
     }
 }
@@ -140,8 +131,28 @@ const font: list[int] = [
   18834663985, 18834657412, 33321787935, 0, 0, 0, 0, 0,
 ]
 
-// Where everything is drawn: the screen, moved by the shake of the moment.
-struct View { screen: Screen, ox: int, oy: int }
+// What a frame is made of, in order, and the shake of the moment that moves
+// it all. The shapes are numbers so that anything can paint them: a window
+// here, a canvas in a browser.
+struct View { cmds: list[int], ox: int, oy: int }
+
+// Adds a shape. Kind 1 mixes `color` into a rectangle (`alpha` 255 covers
+// what is there); kind 2 adds its light, for glows.
+fn rect(mut v: View, kind: int, x: int, y: int, w: int, h: int, color: int, alpha: int) {
+  if alpha <= 0 || w <= 0 || h <= 0 { return }
+  push(v.cmds, kind)
+  push(v.cmds, v.ox + x)
+  push(v.cmds, v.oy + y)
+  push(v.cmds, w)
+  push(v.cmds, h)
+  push(v.cmds, color)
+  push(v.cmds, alpha)
+}
+
+// Fills the frame with a colour that runs from `top` to `bottom`.
+fn backdrop(mut v: View, top: int, bottom: int) {
+  for n in [0, 0, 0, 0, 0, top, bottom] { push(v.cmds, n) }
+}
 
 fn glyph(c: int) -> int {
   if c < 32 || c > 127 { return 0 }
@@ -154,7 +165,7 @@ fn text_width(t: text, size: int) -> int {
 }
 
 // Draws one character with its top left corner at (x, y).
-fn draw_char(v: View, c: int, x: int, y: int, size: int, color: int, alpha: int) {
+fn draw_char(mut v: View, c: int, x: int, y: int, size: int, color: int, alpha: int) {
   let bits = glyph(c)
   if bits == 0 { return }
   for row in 0..7 {
@@ -162,25 +173,25 @@ fn draw_char(v: View, c: int, x: int, y: int, size: int, color: int, alpha: int)
     if line == 0 { continue }
     for col in 0..5 {
       if line >> (4 - col) & 1 == 1 {
-        blend_rect(v.screen, v.ox + x + col * size, v.oy + y + row * size, size, size, color, alpha)
+        rect(v, 1, x + col * size, y + row * size, size, size, color, alpha)
       }
     }
   }
 }
 
-fn draw_text(v: View, t: text, x: int, y: int, size: int, color: int, alpha: int) {
+fn draw_text(mut v: View, t: text, x: int, y: int, size: int, color: int, alpha: int) {
   for i in 0..len(t) {
     draw_char(v, ord(t, i), x + i * 6 * size, y, size, color, alpha)
   }
 }
 
 // Text with a dark copy under it, so that it reads over anything.
-fn draw_label(v: View, t: text, x: int, y: int, size: int, color: int) {
+fn draw_label(mut v: View, t: text, x: int, y: int, size: int, color: int) {
   draw_text(v, t, x + size, y + size, size, 0, 150)
   draw_text(v, t, x, y, size, color, 255)
 }
 
-fn draw_centered(v: View, t: text, y: int, size: int, color: int) {
+fn draw_centered(mut v: View, t: text, y: int, size: int, color: int) {
   draw_label(v, t, (screen_w() - text_width(t, size)) / 2, y, size, color)
 }
 
@@ -701,28 +712,28 @@ test the_perfect_player_survives_and_scores {
 }
 
 // A line of light from one point to another, brightest in the middle.
-fn draw_beam(v: View, x0: float, y0: float, x1: float, y1: float, color: int, alpha: int) {
+fn draw_beam(mut v: View, x0: float, y0: float, x1: float, y1: float, color: int, alpha: int) {
   let steps = int(max(abs(x1 - x0), abs(y1 - y0)) / 2.0) + 1
   for i in 0..steps {
     let t = float(i) / float(steps)
     let x = int(x0 + (x1 - x0) * t)
     let y = int(y0 + (y1 - y0) * t)
-    glow_rect(v.screen, v.ox + x - 1, v.oy + y - 1, 4, 4, color, alpha / 5)
-    glow_rect(v.screen, v.ox + x, v.oy + y, 2, 2, mix(color, 0xffffff, 0.6), alpha * 2 / 3)
+    rect(v, 2, x - 1, y - 1, 4, 4, color, alpha / 5)
+    rect(v, 2, x, y, 2, 2, mix(color, 0xffffff, 0.6), alpha * 2 / 3)
   }
 }
 
-fn draw_ring(v: View, ring: Ring) {
+fn draw_ring(mut v: View, ring: Ring) {
   let alpha = int(ring.life * 200.0)
   let n = 10 + int(ring.r / 2.0)
   for i in 0..n {
     let a = float(i) * 6.2832 / float(n)
-    glow_rect(v.screen, v.ox + int(ring.x + cos(a) * ring.r), v.oy + int(ring.y + sin(a) * ring.r * 0.6), 2, 2, ring.color, alpha)
+    rect(v, 2, int(ring.x + cos(a) * ring.r), int(ring.y + sin(a) * ring.r * 0.6), 2, 2, ring.color, alpha)
   }
 }
 
 // The sky: darker with each level, redder as lives go, brighter on a hit.
-fn draw_sky(v: View, g: Game) {
+fn draw_sky(mut v: View, g: Game) {
   let depth = min(float(g.level - 1) / 8.0, 1.0)
   var top = mix(rgb(10, 12, 38), rgb(26, 6, 40), depth)
   var bottom = mix(rgb(44, 30, 92), rgb(110, 30, 70), depth)
@@ -731,72 +742,72 @@ fn draw_sky(v: View, g: Game) {
     bottom = mix(bottom, rgb(170, 20, 40), throb)
   }
   top = mix(top, rgb(40, 50, 110), g.pulse * 0.25)
-  gradient(v.screen, top, bottom)
+  backdrop(v, top, bottom)
   // A moon with a halo, and the glow of the town on the horizon.
-  let mx = 392 + v.ox / 4
-  let my = 78 + v.oy / 4
+  let mx = 392 - v.ox * 3 / 4
+  let my = 78 - v.oy * 3 / 4
   for r in 0..4 {
     let half = 34 - r * 5
-    glow_rect(v.screen, mx - half, my - half, half * 2, half * 2, rgb(70, 80, 150), 10)
+    rect(v, 2, mx - half, my - half, half * 2, half * 2, rgb(70, 80, 150), 10)
   }
   for row in -15..16 {
     let half = int(sqrt(float(225 - row * row)))
-    blend_rect(v.screen, mx - half, my + row, half * 2, 1, rgb(232, 236, 255), 235)
+    rect(v, 1, mx - half, my + row, half * 2, 1, rgb(232, 236, 255), 235)
     // (Its dark side: a second circle, a little to the right.)
     let cut = int(sqrt(float(max(0, 169 - (row + 3) * (row + 3)))))
-    if cut > 0 { blend_rect(v.screen, mx + 5 - cut, my + row, min(cut * 2, half + cut - 5), 1, mix(top, bottom, 0.3), 215) }
+    if cut > 0 { rect(v, 1, mx + 5 - cut, my + row, min(cut * 2, half + cut - 5), 1, mix(top, bottom, 0.3), 215) }
   }
   if g.meteor.life > 0.0 {
     for k in 0..14 {
       let fade = int(g.meteor.life * float(230 - k * 16))
-      glow_rect(v.screen, int(g.meteor.x) + k * 4, int(g.meteor.y) - k * 4 * 90 / 260, 2, 2, 0xdfe8ff, fade)
+      rect(v, 2, int(g.meteor.x) + k * 4, int(g.meteor.y) - k * 4 * 90 / 260, 2, 2, 0xdfe8ff, fade)
     }
   }
   for band in 0..6 {
-    glow_rect(v.screen, 0, int(ground_y()) - 70 + band * 12 + v.oy, screen_w(), 12, mix(rgb(255, 120, 90), rgb(120, 80, 255), depth), band * 5 + int(g.pulse * 6.0))
+    rect(v, 2, 0, int(ground_y()) - 70 + band * 12, screen_w(), 12, mix(rgb(255, 120, 90), rgb(120, 80, 255), depth), band * 5 + int(g.pulse * 6.0))
   }
   for s in g.stars {
     let twinkle = 0.55 + 0.45 * sin(float(g.frame) * 0.05 * float(s.depth) + s.phase)
     let alpha = int(twinkle * float(50 + s.depth * 60))
     let size = if s.depth == 3 { 2 } else { 1 }
-    glow_rect(v.screen, v.ox / (4 - s.depth) + int(s.x), v.oy / (4 - s.depth) + int(s.y), size, size, 0xcfe0ff, alpha)
+    rect(v, 2, int(s.x) - v.ox * (3 - s.depth) / 3, int(s.y) - v.oy * (3 - s.depth) / 3, size, size, 0xcfe0ff, alpha)
   }
 }
 
 // The town the words fall on, and the ground it stands on.
-fn draw_ground(v: View, g: Game) {
+fn draw_ground(mut v: View, g: Game) {
   let base = int(ground_y())
   for i in 0..len(g.skyline) {
     let h = g.skyline[i]
     let x = i * 12
-    blend_rect(v.screen, v.ox + x, v.oy + base - h, 11, h, rgb(14, 12, 34), 255)
+    rect(v, 1, x, base - h, 11, h, rgb(14, 12, 34), 255)
     // Windows, some of them lit, a few flickering.
     for row in 0..h / 6 {
       let lit = (i * 7 + row * 13) % 5
       if lit < 2 {
         let flicker = if lit == 0 && (g.frame / 30 + i + row) % 9 == 0 { 60 } else { 190 }
-        blend_rect(v.screen, v.ox + x + 2 + lit * 4, v.oy + base - h + 2 + row * 6, 2, 3, 0xffd98a, flicker)
+        rect(v, 1, x + 2 + lit * 4, base - h + 2 + row * 6, 2, 3, 0xffd98a, flicker)
       }
     }
   }
-  blend_rect(v.screen, 0, v.oy + base, screen_w(), screen_h() - base + 8, rgb(10, 8, 24), 255)
+  rect(v, 1, 0, base, screen_w(), screen_h() - base + 8, rgb(10, 8, 24), 255)
   let line = mix(0x5fd4ff, 0xff3040, if g.lives == 1 { 0.8 } else { 0.0 })
-  glow_rect(v.screen, 0, v.oy + base - 1, screen_w(), 3, line, 60 + int(g.pulse * 120.0))
-  glow_rect(v.screen, 0, v.oy + base, screen_w(), 1, 0xffffff, 120)
+  rect(v, 2, 0, base - 1, screen_w(), 3, line, 60 + int(g.pulse * 120.0))
+  rect(v, 2, 0, base, screen_w(), 1, 0xffffff, 120)
 }
 
 // The cannon: it leans towards its target and kicks back when it fires.
-fn draw_cannon(v: View, g: Game) {
+fn draw_cannon(mut v: View, g: Game) {
   let x = int(cannon_x())
   let y = int(cannon_y() + g.recoil * 4.0)
   let lean = int(max(-10.0, min(g.aim / 14.0, 10.0)))
-  blend_rect(v.screen, v.ox + x - 14, v.oy + y + 6, 28, 8, rgb(60, 70, 120), 255)
-  blend_rect(v.screen, v.ox + x - 9, v.oy + y, 18, 8, rgb(110, 130, 200), 255)
-  blend_rect(v.screen, v.ox + x - 3 + lean, v.oy + y - 10, 6, 12, rgb(200, 220, 255), 255)
-  glow_rect(v.screen, v.ox + x - 6 + lean, v.oy + y - 14, 12, 8, 0x5fd4ff, 40 + int(g.recoil * 215.0))
+  rect(v, 1, x - 14, y + 6, 28, 8, rgb(60, 70, 120), 255)
+  rect(v, 1, x - 9, y, 18, 8, rgb(110, 130, 200), 255)
+  rect(v, 1, x - 3 + lean, y - 10, 6, 12, rgb(200, 220, 255), 255)
+  rect(v, 2, x - 6 + lean, y - 14, 12, 8, 0x5fd4ff, 40 + int(g.recoil * 215.0))
 }
 
-fn draw_word(v: View, g: Game, i: int) {
+fn draw_word(mut v: View, g: Game, i: int) {
   let w = g.words[i]
   let aimed = i == g.target
   let age = float(g.frame - w.born)
@@ -806,14 +817,14 @@ fn draw_word(v: View, g: Game, i: int) {
   let y = int(w.y)
   // A trail above, as of something falling fast.
   for k in 1..5 {
-    glow_rect(v.screen, v.ox + x + 2, v.oy + y - k * 5, width - 6, 2, w.color, 34 - k * 6)
+    rect(v, 2, x + 2, y - k * 5, width - 6, 2, w.color, 34 - k * 6)
   }
   if aimed {
     let breath = 50 + int(30.0 * sin(float(g.frame) * 0.3))
-    glow_rect(v.screen, v.ox + x - 5, v.oy + y - 4, width + 8, 22, w.color, breath)
-    blend_rect(v.screen, v.ox + x - 5, v.oy + y + 18, width + 8, 1, 0xffffff, 200)
+    rect(v, 2, x - 5, y - 4, width + 8, 22, w.color, breath)
+    rect(v, 1, x - 5, y + 18, width + 8, 1, 0xffffff, 200)
   } else {
-    glow_rect(v.screen, v.ox + x - 3, v.oy + y - 2, width + 4, 18, w.color, 22)
+    rect(v, 2, x - 3, y - 2, width + 4, 18, w.color, 22)
   }
   for k in 0..len(w.text) {
     // Each letter bobs a little out of step with the next; near the ground
@@ -832,14 +843,14 @@ fn draw_word(v: View, g: Game, i: int) {
   }
   if aimed && w.typed < len(w.text) {
     let cx = x + w.typed * 12
-    glow_rect(v.screen, v.ox + cx - 1, v.oy + y + 15, 12, 2, 0xffffff, 150 + int(100.0 * sin(float(g.frame) * 0.4)))
+    rect(v, 2, cx - 1, y + 15, 12, 2, 0xffffff, 150 + int(100.0 * sin(float(g.frame) * 0.4)))
   }
 }
 
-fn draw_effects(v: View, g: Game) {
+fn draw_effects(mut v: View, g: Game) {
   for b in g.beams {
     draw_beam(v, cannon_x() + g.aim / 14.0, cannon_y() - 12.0, b.x, b.y, b.color, int(b.life * 255.0))
-    glow_rect(v.screen, v.ox + int(b.x) - 7, v.oy + int(b.y) - 7, 14, 14, b.color, int(b.life * 160.0))
+    rect(v, 2, int(b.x) - 7, int(b.y) - 7, 14, 14, b.color, int(b.life * 160.0))
   }
   for r in g.rings {
     draw_ring(v, r)
@@ -847,8 +858,8 @@ fn draw_effects(v: View, g: Game) {
   for s in g.sparks {
     let fade = s.life / s.span
     let alpha = int(fade * 255.0)
-    glow_rect(v.screen, v.ox + int(s.x) - 1, v.oy + int(s.y) - 1, s.size + 2, s.size + 2, s.color, alpha / 4)
-    glow_rect(v.screen, v.ox + int(s.x), v.oy + int(s.y), s.size, s.size, s.color, alpha)
+    rect(v, 2, int(s.x) - 1, int(s.y) - 1, s.size + 2, s.size + 2, s.color, alpha / 4)
+    rect(v, 2, int(s.x), int(s.y), s.size, s.size, s.color, alpha)
   }
   for p in g.popups {
     // It jumps up in size as it appears, then settles and fades.
@@ -859,39 +870,43 @@ fn draw_effects(v: View, g: Game) {
 }
 
 // Score, combo, lives, level: steady while the world behind shakes.
-fn draw_hud(v: View, g: Game) {
-  let still = View { screen: v.screen, ox: 0, oy: 0 }
+fn draw_hud(mut v: View, g: Game) {
+  let (ox, oy) = (v.ox, v.oy)
+  v.ox = 0
+  v.oy = 0
   let score = str(int(g.shown_score + 0.5))
   let bump = if float(g.score) - g.shown_score > 5.0 { 3 } else { 2 }
-  draw_label(still, score, 10, 8, bump, 0xffffff)
+  draw_label(v, score, 10, 8, bump, 0xffffff)
   let m = multiplier(g.combo)
   if g.combo > 0 {
     let hot = mix(0x5fd4ff, 0xffc857, float(m - 1) / 7.0)
-    draw_label(still, "x" + str(m), 10, 32, 2, hot)
+    draw_label(v, "x" + str(m), 10, 32, 2, hot)
     // How far the combo is towards the next multiplier.
-    blend_rect(v.screen, 40, 36, 60, 6, 0, 120)
+    rect(v, 1, 40, 36, 60, 6, 0, 120)
     let part = if m == 8 { 60 } else { (g.combo % 4 + 1) * 15 }
-    glow_rect(v.screen, 40, 36, part, 6, hot, 220)
-    draw_text(still, str(g.combo) + " in a row", 108, 36, 1, hot, 220)
+    rect(v, 2, 40, 36, part, 6, hot, 220)
+    draw_text(v, str(g.combo) + " in a row", 108, 36, 1, hot, 220)
   }
   for i in 0..3 {
     let x = screen_w() - 22 - i * 18
     if i < g.lives {
       let beat = if g.lives == 1 { int(1.5 + 1.5 * sin(float(g.frame) * 0.3)) } else { 0 }
-      glow_rect(v.screen, x - 2 - beat, 6 - beat, 16 + beat * 2, 16 + beat * 2, 0xff5c6c, 70)
-      blend_rect(v.screen, x, 8, 12, 12, 0xff5c6c, 255)
-      blend_rect(v.screen, x + 2, 10, 4, 4, 0xffc0c8, 255)
+      rect(v, 2, x - 2 - beat, 6 - beat, 16 + beat * 2, 16 + beat * 2, 0xff5c6c, 70)
+      rect(v, 1, x, 8, 12, 12, 0xff5c6c, 255)
+      rect(v, 1, x + 2, 10, 4, 4, 0xffc0c8, 255)
     } else {
-      blend_rect(v.screen, x, 8, 12, 12, rgb(60, 40, 70), 200)
+      rect(v, 1, x, 8, 12, 12, rgb(60, 40, 70), 200)
     }
   }
   let level = "level " + str(g.level)
-  draw_text(still, level, screen_w() - 10 - text_width(level, 1), 28, 1, 0xcfe0ff, 220)
+  draw_text(v, level, screen_w() - 10 - text_width(level, 1), 28, 1, 0xcfe0ff, 220)
   let speed = str(wpm(g)) + " wpm  " + str(accuracy(g)) + "%"
-  draw_text(still, speed, screen_w() - 10 - text_width(speed, 1), 40, 1, 0xcfe0ff, 160)
+  draw_text(v, speed, screen_w() - 10 - text_width(speed, 1), 40, 1, 0xcfe0ff, 160)
+  v.ox = ox
+  v.oy = oy
 }
 
-fn draw_title(v: View, g: Game) {
+fn draw_title(mut v: View, g: Game) {
   let name = "GLYPHFALL"
   let x0 = (screen_w() - text_width(name, 5)) / 2
   for i in 0..len(name) {
@@ -904,8 +919,8 @@ fn draw_title(v: View, g: Game) {
   if g.frame / 30 % 2 == 0 { draw_centered(v, "press return", 180, 2, 0xffffff) }
 }
 
-fn draw_over(v: View, g: Game) {
-  blend_rect(v.screen, 0, 0, screen_w(), screen_h(), rgb(8, 4, 20), 150)
+fn draw_over(mut v: View, g: Game) {
+  rect(v, 1, 0, 0, screen_w(), screen_h(), rgb(8, 4, 20), 150)
   draw_centered(v, "the town went dark", 50, 3, 0xff5c6c)
   draw_centered(v, "score " + str(g.score), 100, 3, 0xffffff)
   draw_centered(v, str(g.cleared) + " words   best run " + str(g.best_combo), 140, 2, 0xffc857)
@@ -913,15 +928,17 @@ fn draw_over(v: View, g: Game) {
   if g.frame / 30 % 2 == 0 { draw_centered(v, "return to play again", 215, 2, 0xffffff) }
 }
 
-fn draw(s: Screen, mut g: Game) {
+// The whole frame, as shapes to paint.
+fn draw(mut g: Game) -> list[int] {
   // The shake of this frame: a jolt in a random direction, as big as the
   // shake that is left.
   let reach = min(g.shake, 9.0)
-  let v = View {
-    screen: s,
+  var v = View {
+    cmds: [],
     ox: int(random::uniform(g.rng, -reach, reach)),
     oy: int(random::uniform(g.rng, -reach, reach)),
   }
+  reserve(v.cmds, 30000)
   draw_sky(v, g)
   draw_ground(v, g)
   for i in 0..len(g.words) {
@@ -938,9 +955,195 @@ fn draw(s: Screen, mut g: Game) {
       draw_over(v, g)
     }
   }
+  v.ox = 0
+  v.oy = 0
   if g.flash > 0.02 {
-    glow_rect(s, 0, 0, screen_w(), screen_h(), g.flash_color, int(g.flash * 150.0))
+    rect(v, 2, 0, 0, screen_w(), screen_h(), g.flash_color, int(g.flash * 150.0))
   }
+  return v.cmds
+}
+
+// In a browser nothing is kept between calls, so the page holds the game as
+// a list of numbers and hands it back for each frame.
+struct Reader { data: list[int], at: int }
+
+fn take(mut r: Reader) -> int {
+  r.at += 1
+  return r.data[r.at - 1]
+}
+
+fn take_float(mut r: Reader) -> float {
+  return bits_float(take(r))
+}
+
+fn take_text(mut r: Reader) -> text {
+  var t = ""
+  for i in 0..take(r) {
+    t += chr(take(r))
+  }
+  return t
+}
+
+fn give_float(mut out: list[int], x: float) {
+  push(out, float_bits(x))
+}
+
+fn give_text(mut out: list[int], t: text) {
+  push(out, len(t))
+  for i in 0..len(t) {
+    push(out, ord(t, i))
+  }
+}
+
+fn encode(g: Game) -> list[int] {
+  var out: list[int] = [g.rng.s0, g.rng.s1, g.rng.s2, g.rng.s3]
+  let phase = match g.phase {
+    Title { 0 }
+    Play { 1 }
+    Over { 2 }
+  }
+  for n in [phase, g.target, g.score, g.combo, g.best_combo, g.lives, g.level, g.cleared, g.hits, g.misses, g.flash_color, g.freeze, g.frame, g.play_frames] {
+    push(out, n)
+  }
+  for x in [g.shown_score, g.spawn_in, g.shake, g.flash, g.pulse, g.recoil, g.aim, g.meteor.x, g.meteor.y, g.meteor.life] {
+    give_float(out, x)
+  }
+  push(out, len(g.words))
+  for w in g.words {
+    give_text(out, w.text)
+    for x in [w.x, w.y, w.speed] { give_float(out, x) }
+    for n in [w.typed, w.color, w.born, w.slips] { push(out, n) }
+  }
+  push(out, len(g.sparks))
+  for s in g.sparks {
+    for x in [s.x, s.y, s.vx, s.vy, s.life, s.span] { give_float(out, x) }
+    push(out, s.color)
+    push(out, s.size)
+  }
+  push(out, len(g.popups))
+  for p in g.popups {
+    give_text(out, p.text)
+    for x in [p.x, p.y, p.life] { give_float(out, x) }
+    push(out, p.color)
+    push(out, p.size)
+  }
+  push(out, len(g.beams))
+  for b in g.beams {
+    for x in [b.x, b.y, b.life] { give_float(out, x) }
+    push(out, b.color)
+  }
+  push(out, len(g.rings))
+  for r in g.rings {
+    for x in [r.x, r.y, r.r, r.life] { give_float(out, x) }
+    push(out, r.color)
+  }
+  push(out, len(g.stars))
+  for s in g.stars {
+    for x in [s.x, s.y, s.phase] { give_float(out, x) }
+    push(out, s.depth)
+  }
+  push(out, len(g.skyline))
+  for h in g.skyline { push(out, h) }
+  return out
+}
+
+fn decode(data: list[int]) -> Game {
+  var r = Reader { data: data, at: 0 }
+  var g = new_game(0)
+  g.rng = random::Rng { s0: take(r), s1: take(r), s2: take(r), s3: take(r) }
+  let phase = take(r)
+  g.phase = if phase == 0 { Phase.Title } else if phase == 1 { Phase.Play } else { Phase.Over }
+  g.target = take(r)
+  g.score = take(r)
+  g.combo = take(r)
+  g.best_combo = take(r)
+  g.lives = take(r)
+  g.level = take(r)
+  g.cleared = take(r)
+  g.hits = take(r)
+  g.misses = take(r)
+  g.flash_color = take(r)
+  g.freeze = take(r)
+  g.frame = take(r)
+  g.play_frames = take(r)
+  g.shown_score = take_float(r)
+  g.spawn_in = take_float(r)
+  g.shake = take_float(r)
+  g.flash = take_float(r)
+  g.pulse = take_float(r)
+  g.recoil = take_float(r)
+  g.aim = take_float(r)
+  g.meteor = Meteor { x: take_float(r), y: take_float(r), life: take_float(r) }
+  g.words = []
+  for i in 0..take(r) {
+    push(g.words, Word { text: take_text(r), x: take_float(r), y: take_float(r), speed: take_float(r), typed: take(r), color: take(r), born: take(r), slips: take(r) })
+  }
+  g.sparks = []
+  for i in 0..take(r) {
+    push(g.sparks, Spark { x: take_float(r), y: take_float(r), vx: take_float(r), vy: take_float(r), life: take_float(r), span: take_float(r), color: take(r), size: take(r) })
+  }
+  g.popups = []
+  for i in 0..take(r) {
+    push(g.popups, Popup { text: take_text(r), x: take_float(r), y: take_float(r), life: take_float(r), color: take(r), size: take(r) })
+  }
+  g.beams = []
+  for i in 0..take(r) {
+    push(g.beams, Beam { x: take_float(r), y: take_float(r), life: take_float(r), color: take(r) })
+  }
+  g.rings = []
+  for i in 0..take(r) {
+    push(g.rings, Ring { x: take_float(r), y: take_float(r), r: take_float(r), life: take_float(r), color: take(r) })
+  }
+  g.stars = []
+  for i in 0..take(r) {
+    push(g.stars, Star { x: take_float(r), y: take_float(r), phase: take_float(r), depth: take(r) })
+  }
+  g.skyline = []
+  for i in 0..take(r) {
+    push(g.skyline, take(r))
+  }
+  return g
+}
+
+// One frame for a page: the game it holds (empty at first) and the keys
+// typed since the last frame go in; the game to hold next and the shapes
+// to paint come out.
+fn web_frame(state: list[int], keys: text, seed: int) -> (list[int], list[int]) {
+  var g = if len(state) == 0 { new_game(seed) } else { decode(state) }
+  step(g, keys)
+  let shapes = draw(g)
+  return (encode(g), shapes)
+}
+
+test a_game_survives_being_numbers {
+  var g = new_game(11)
+  start(g)
+  for f in 0..900 {
+    step(g, if f % 9 == 0 { auto_key(g) } else { "" })
+  }
+  expect len(g.words) > 0 && len(g.sparks) > 0 && g.score > 0
+  let again = decode(encode(g))
+  expect encode(again) == encode(g)
+  // And it plays on the same from there.
+  var a = g
+  var b = again
+  for f in 0..300 {
+    step(a, if f % 9 == 0 { auto_key(a) } else { "" })
+    step(b, if f % 9 == 0 { auto_key(b) } else { "" })
+  }
+  expect a.score == b.score && draw(a) == draw(b)
+}
+
+test a_page_can_play {
+  var state: list[int] = []
+  var painted = 0
+  for f in 0..200 {
+    let (next, shapes) = web_frame(state, if f == 3 { "\n" } else { "" }, 5)
+    state = next
+    painted = len(shapes)
+  }
+  expect painted % 7 == 0 && painted > 700
+  expect decode(state).frame == 200
 }
 
 fn main() {
@@ -953,7 +1156,7 @@ fn main() {
     // (A machine that plays: a key every `auto` frames, always the right one.)
     let keys = if auto > 0 { if g.frame % auto == 0 { auto_key(g) } else { "" } } else { typed(s) }
     step(g, keys)
-    draw(s, g)
+    paint(s, draw(g))
     if !present(s) { break }
     if limit > 0 && g.frame >= limit { break }
   }

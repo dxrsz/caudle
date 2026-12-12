@@ -55,6 +55,7 @@ pub extern "C" fn run() {
     note(&caudle_app::factorial_text(30));
     note(&format!("{:?}", caudle_app::describe(6.25, true)));
     note(&format!("{:?}", caudle_app::pairs(3)));
+    note(&format!("{:?}", caudle_app::pairs(4)));
     caudle_app::say("hi");
     // Deep recursion must work in a page too (interpreted, up to 700 calls).
     note(&format!("{}", caudle_app::depth(600)));

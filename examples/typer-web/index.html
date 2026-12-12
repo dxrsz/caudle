@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glyphfall, a typing game written in Caudle</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07061a; color: #cfe0ff; font: 15px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  main { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; box-sizing: border-box; }
+  canvas { width: min(960px, 100%); aspect-ratio: 480 / 300; image-rendering: pixelated; border-radius: 6px; box-shadow: 0 0 60px #5fd4ff33, 0 0 0 1px #2a2850; outline: none; }
+  p { margin: 0; max-width: 960px; text-align: center; opacity: .8; }
+  a { color: #5fd4ff; }
+  input { position: absolute; opacity: 0; pointer-events: none; }
+</style>
+<main>
+  <canvas id="screen" width="480" height="300" tabindex="0"></canvas>
+  <input id="pad" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="type here">
+  <p>Return starts a round; then type the words before they land. Tap the game on a phone to bring up its keyboard.</p>
+  <p>The whole game is <a href="https://github.com/dxrsz/caudle/blob/main/examples/typer.cdl">one Caudle file</a>, compiled to WebAssembly. <a href="https://github.com/dxrsz/caudle">About Caudle</a></p>
+</main>
+<script type="module">
+const canvas = document.getElementById("screen");
+const pad = document.getElementById("pad");
+const ctx = canvas.getContext("2d");
+const { instance } = await WebAssembly.instantiateStreaming(fetch("glyphfall.wasm"), {});
+const game = instance.exports;
+const image = ctx.createImageData(480, 300);
+let waiting = "";
+
+const key = (k) => {
+  if (k === "Enter") waiting += "\n";
+  else if (/^[a-zA-Z]$/.test(k)) waiting += k.toLowerCase();
+};
+addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  // (A phone's keyboard reports through the hidden field instead.)
+  if (e.target === pad && e.key !== "Enter") return;
+  key(e.key);
+  if (e.key === " " || e.key === "Enter") e.preventDefault();
+});
+pad.addEventListener("input", () => { for (const c of pad.value) key(c); pad.value = ""; });
+canvas.addEventListener("pointerdown", () => { if (matchMedia("(pointer: coarse)").matches) { pad.focus(); waiting += "\n"; } });
+
+const seed = Date.now() % 1e9;
+const step = () => {
+  const keys = new TextEncoder().encode(waiting.slice(0, 64));
+  waiting = "";
+  new Uint8Array(game.memory.buffer, game.keys(), 64).set(keys);
+  try {
+    game.frame(keys.length, seed);
+  } catch (e) {
+    // A fault in the game is a bug: say what it was.
+    console.error(new TextDecoder().decode(new Uint8Array(game.memory.buffer, game.said_ptr(), game.said_len())));
+    throw e;
+  }
+};
+// The game counts in sixtieths of a second, whatever the screen's rate.
+let last = performance.now(), owed = 0;
+const tick = (now) => {
+  owed = Math.min(owed + (now - last) * 0.06, 4);
+  last = now;
+  let ran = false;
+  while (owed >= 1) { step(); owed -= 1; ran = true; }
+  if (ran) {
+    image.data.set(new Uint8ClampedArray(game.memory.buffer, game.pixels(), 480 * 300 * 4));
+    ctx.putImageData(image, 0, 0);
+  }
+  requestAnimationFrame(tick);
+};
+requestAnimationFrame(tick);
+</script>
+</html>

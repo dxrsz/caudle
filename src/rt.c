@@ -1116,7 +1116,18 @@ API int64_t tr_ctx_pop(void) {
 
 /* Forgets every `with`. In a page, a call that faulted never ran its pops,
  * and the memory these tables were in has been taken back. */
+#ifdef __wasm__
+/* In a page everything a call made is freed when it ends, the constants it
+ * made too: each is forgotten then, and made again by the call that next
+ * uses it. (Past this many, a constant is made at every use.) */
+static int64_t *tr_const_made[1024];
+static int tr_const_count;
+#endif
 API int64_t tr_ctx_reset(void) {
+#ifdef __wasm__
+  for (int i = 0; i < tr_const_count; i++) *tr_const_made[i] = 0;
+  tr_const_count = 0;
+#endif
   tr_ctxs = 0;
   tr_ctx_stack = 0;
   tr_nctxs = tr_nsaved = tr_cap_saved = 0;
@@ -4289,6 +4300,10 @@ API int64_t tr_closure(int64_t kind, int64_t target, int64_t extra, int64_t mask
 /* Keeps a constant made at its first use: the first one made, if two threads
  * made it at once (the other's stays, unused). */
 API int64_t tr_const_set(int64_t *at, int64_t v) {
+#ifdef __wasm__
+  if (tr_const_count == 1024) return v;
+  tr_const_made[tr_const_count++] = at;
+#endif
   int64_t none = 0;
   return __atomic_compare_exchange_n(at, &none, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? v : none;
 }

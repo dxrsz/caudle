@@ -43,5 +43,8 @@ printf 'rust fn host() -> int {\n    1\n}\nfn uses_host() -> int {\n  return hos
 printf 'struct P { x: int }\nfn takes(p: P) -> int {\n  return p.x\n}\n' | "$T" --db "$W/w.db" put > /dev/null
 "$T" --db "$W/w.db" build --wasm "$W/app2" takes 2>&1 | grep -q 'cannot be called from the browser' \
   && echo "ok   only data may cross into a browser build" || { echo "FAIL signature check"; fail=1; }
+# The typing game's page: built, then played without a browser.
+sh examples/typer-web/build.sh > /dev/null 2>&1 && [ "$(node examples/typer-web/check.mjs examples/typer-web/site/glyphfall.wasm)" = ok ] \
+  && echo "ok   the typing game builds for a page and plays two rounds" || { echo "FAIL typing game page"; fail=1; }
 rm -rf "$W"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }

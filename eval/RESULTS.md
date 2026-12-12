@@ -3032,3 +3032,20 @@ The first GitHub Actions run failed three ways, none seen on the machine
 this was developed on: on Linux the runtime library did not name the
 maths library; a newer Rust compiler types a body that never returns as
 `!`, which had no conversion; the web suite's server did not start there.
+
+## A game for a window and a page, and a constant lost between a page's calls
+
+`examples/typer.cdl` (Glyphfall, about 1,100 lines) runs natively and, as
+WebAssembly, in a page. Its drawing makes a list of shapes, so the same
+Caudle decides every pixel in both; a page keeps the game between frames as
+a list of numbers (`encode`/`decode`, tested by a round trip).
+
+The page found a compiler bug: in a WebAssembly build a constant list was
+made by the call that first used it, freed with the rest of that call's
+memory, and still believed made by the next call (a constant list of words
+came back empty, then faulted). Both page builds, compiled and interpreted,
+now forget their constants when a call ends. `tests/wasm.sh` calls a
+function that reads a constant twice, and builds and plays the game's page.
+
+Open: a note on a test claims a copy "is not used after" its changes when
+a later `expect` reads it.

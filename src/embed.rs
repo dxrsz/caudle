@@ -199,6 +199,11 @@ pub unsafe fn reset(mark: usize) {
     tr_ctx_reset();
     // A literal being made when a fault struck would leave this set.
     KEEP.with(|k| k.set(false));
+    // The constants a call made are freed with the rest: the next call
+    // that uses one makes it again.
+    if let Some(program) = PROGRAM.with(|p| p.get()) {
+        program.machine.tables.borrow_mut().clear();
+    }
     ARENA.with(|a| {
         for (p, size) in a.borrow_mut().drain(mark..) {
             dealloc(p, Layout::from_size_align_unchecked(size, 16));

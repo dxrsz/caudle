@@ -28,9 +28,13 @@ fn describe(x: float, flag: bool) -> list[text] {
   return [str(x), str(sqrt(x)), str(pow(x, 2.5)), str(round(x)), str(flag), str(7.5 % 2.0), pad_left(str(int(x)), 5, "0")]
 }
 
+// (A constant is made by the call that first uses it, and each call's memory
+// is freed when it ends: the next call must find it whole.)
+const letters: list[text] = ["a", "b", "c", "d"]
+
 fn pairs(n: int) -> list[(int, text)] {
   var out: list[(int, text)] = []
-  for i in 0..n { push(out, (i * i, chr('a' + i))) }
+  for i in 0..n { push(out, (i * i, letters[i])) }
   return out
 }
 

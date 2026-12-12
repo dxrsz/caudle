@@ -52,6 +52,8 @@ printf 'rust fn hypot(p: (float, float)) -> float {\n    p.0.hypot(p.1)\n}\nrust
 
 # The Breakout example (minifb): with no window, the game plays itself to the
 # same result however it is run, including linked into a release executable.
+# The typing game: its rules are tested without a window.
+"$T" --db "$W/ty.db" put examples/typer.cdl 2>&1 | grep -q '1[0-9] rerun in .*: 1[0-9] pass$' && echo "ok   the typing game is accepted and its tests pass" || { echo "FAIL typing game"; fail=1; }
 "$T" --db "$W/bo.db" put examples/breakout.cdl > /dev/null 2>&1 || { echo "FAIL breakout put"; fail=1; }
 "$T" --db "$W/bo.db" warm > /dev/null; "$T" --db "$W/bo.db" build -o "$W/bo" > /dev/null 2>&1
 want="frames 7633 score 600 lives 3 bricks 0 phase won"

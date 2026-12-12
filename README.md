@@ -29,6 +29,30 @@ atomically and followed by exactly the tests it could have affected.
 [SPEC.md](SPEC.md) is the reference a model is handed. [eval/](eval/README.md)
 measures whether any of this pays off, including where it does not.
 
+## An example: Glyphfall
+
+[examples/typer.cdl](examples/typer.cdl) is a typing game in about 1,100 lines
+of Caudle: words fall on a town at night and are typed away.
+
+![Glyphfall](examples/typer.png)
+
+- The rules (aiming by first letter, combo and multiplier, levels, lives) are
+  plain functions on a `Game` struct, with a dozen tests that run without a
+  window, one of them a perfect player playing for a minute.
+- `draw` turns a game into a list of shapes: the bitmap font, sparks, beams,
+  rings, screen shake and flashes are all decided in Caudle. A window
+  (through the Rust crate `minifb`) or a browser canvas only fills in pixels.
+- The same file runs natively and, compiled to WebAssembly, in a page
+  ([examples/typer-web](examples/typer-web)): 230 KB, no JavaScript
+  libraries.
+
+```
+caudle --db typer.db put examples/typer.cdl      # checks it and runs its tests
+caudle --db typer.db run                         # return to start, then type
+CAUDLE_AUTOPLAY=9 caudle --db typer.db run       # watch it play itself
+sh examples/typer-web/build.sh                   # the page, in examples/typer-web/site
+```
+
 ## 1. A database of definitions, not files
 
 ![Files against a database of definitions](docs/img/database.svg)
@@ -387,21 +411,6 @@ CAUDLE_AUTOPLAY=1 ./breakout                       # watch it play itself
 
 Here Caudle owns the game loop and calls Rust each frame. On macOS a window must
 be created on the first thread, so `caudle run` runs the program there.
-
-### A typing game
-
-[examples/typer.cdl](examples/typer.cdl) is Glyphfall: words fall on a town at
-night and are typed away. About 900 lines; the rules (aiming by first letter,
-combo and multiplier, levels, lives) are tested without a window, and the
-drawing adds a bitmap font, sparks, beams, screen shake and flashes.
-
-![Glyphfall](examples/typer.png)
-
-```
-caudle --db typer.db put examples/typer.cdl
-caudle --db typer.db run                 # return to start, then type
-CAUDLE_AUTOPLAY=9 caudle --db typer.db run   # watch it play itself
-```
 
 ### A web application
 
