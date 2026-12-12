@@ -1,0 +1,53 @@
+struct Pager[T] { items: list[T], n: int, total: int }
+struct Slot[T] { key: text, value: T }
+
+// Pages of a list, each pushed as it is made.
+fn paginate[T](xs: list[T], size: int) -> list[Pager[T]] {
+  var out: list[Pager[T]] = []
+  var p = 0
+  while p * size < len(xs) {
+    push(out, Pager { items: slice(xs, p * size, min(len(xs), (p + 1) * size)), n: p + 1, total: 0 })
+    p += 1
+  }
+  for i in 0..len(out) { out[i].total = len(out) }
+  return out
+}
+
+// The same made in other ways: a `let` first, a list written out, `+`, a write by index.
+fn ways[T](xs: list[T]) -> list[Pager[T]] {
+  let one = Pager { items: xs, n: 1, total: 4 }
+  var out = [one, Pager { items: slice(xs, 0, 1), n: 2, total: 4 }]
+  out = out + [Pager { items: [], n: 3, total: 4 }]
+  push(out, one)
+  out[3] = Pager { items: slice(xs, 1, len(xs)), n: 4, total: 4 }
+  return out
+}
+
+// Pairs of a list with its positions, as tuples.
+fn numbered[T](xs: list[T]) -> list[(list[T], int)] {
+  var out: list[(list[T], int)] = []
+  for i in 0..len(xs) { push(out, (slice(xs, 0, i + 1), i)) }
+  return out
+}
+
+fn slots[T](keys: list[text], v: T) -> list[Slot[T]] {
+  var out: list[Slot[T]] = []
+  for k in keys { push(out, Slot { key: k + "!", value: v }) }
+  return out
+}
+
+fn last_page[T](ps: list[Pager[T]]) -> Pager[T] {
+  return ps[len(ps) - 1]
+}
+
+fn main() {
+  let a = paginate([1, 2, 3, 4, 5], 2)
+  print(a, last_page(a).items)
+  let b = paginate(["x" + str(1), "y" + str(2), "z" + str(3)], 2)
+  print(b, last_page(b).items)
+  print(paginate([[1.5], [2.5]], 1))
+  print(ways([7, 8, 9]))
+  print(ways(["p" + str(1), "q" + str(2)]))
+  print(numbered(["a" + str(1), "b" + str(2)]), numbered([true, false]))
+  print(slots(["k", "l"], 2.5), slots(["m"], "t" + str(3)), slots(["n"], [1, 2]))
+}

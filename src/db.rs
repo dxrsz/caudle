@@ -721,9 +721,13 @@ impl Db {
             .map(|(id, note)| format!("ok  {} ({note})", stored().sig(&self.defs[id].item)))
             .collect();
         report.extend(gone_report);
-        for (line, n) in apart {
-            let which = if n == 1 { format!("the comment on line {line} is") } else { format!("the {n} comment lines from line {line} are") };
+        // (One line for them all: a file with section headings has many.)
+        if let [(line, n)] = apart.as_slice() {
+            let which = if *n == 1 { format!("the comment on line {line} is") } else { format!("the {n} comment lines from line {line} are") };
             report.push(format!("note: {which} not directly above a definition (a blank line, a `scope` line or the end of the input comes first), so not kept: a definition's documentation is the comment directly above it"));
+        } else if !apart.is_empty() {
+            let lines: Vec<String> = apart.iter().map(|(line, _)| line.to_string()).collect();
+            report.push(format!("note: {} comments (lines {}) are not directly above a definition, so not kept", apart.len(), lines.join(", ")));
         }
         // Remarks from checking what was submitted (not what was merely
         // rechecked, which the submitter did not write).

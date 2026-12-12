@@ -53,10 +53,25 @@ fn cc() -> String {
     std::env::var("CC").unwrap_or_else(|_| "cc".into())
 }
 
+/// Which definition the C compiler's first error is in: the generated file
+/// names each above its code.
+fn culprit(said: &str) -> String {
+    let find = || -> Option<String> {
+        let at = said.find(".c:")?;
+        let path = &said[said[..at].rfind('\n').map_or(0, |i| i + 1)..at + 2];
+        let line: usize = said[at + 3..].split(':').next()?.parse().ok()?;
+        let text = std::fs::read_to_string(path).ok()?;
+        let name = text.lines().take(line).filter(|l| l.starts_with("// ")).last()?;
+        Some(format!(" in the code generated for `{}` (a fault in caudle, not in the program; `caudle run --interp` still runs it)", name[3..].trim()))
+    };
+    find().unwrap_or_default()
+}
+
 fn run(cmd: &mut Command) -> R<()> {
     let out = cmd.output().map_err(|e| format!("cannot run the C compiler: {e}"))?;
     if !out.status.success() {
-        return Err(format!("C compiler failed:\n{}", String::from_utf8_lossy(&out.stderr)));
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        return Err(format!("C compiler failed{}:\n{said}", culprit(&said)));
     }
     Ok(())
 }

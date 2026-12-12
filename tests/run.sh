@@ -900,7 +900,7 @@ CAUDLE_RC_CHECK=1 "$T" --db "$W/r4.db" build -o "$W/lift2" > /dev/null 2>&1; CAU
 r4 'fn a::f(x: int) -> int {\n  match x & 3 {\n    0 { return 10 }\n    1 { return 11 }\n    else { return x << 1 >> 1 }\n  }\n}\nfn main() {\n  let big = 0x7fffffffffffffff\n  let small = -big - 1\n  var n = 0\n  for i in range_step(big - 3, big, 5) { n += 1 }\n  for i in range_step(big - 20, big, 7) { n += 10 }\n  for i in range_step(small + 3, small, -5) { n += 100 }\n  for i in range_step(small + 20, small, -7) { n += 1000 }\n  let st = 7\n  print(n + len(range_step(big - 20, big, st)) * 10000 + len(range_step(small + 20, small, -st)) * 100000)\n  var m = 3\n  m <<= 4\n  m >>= 1\n  print(m + a::f(4) + a::f(5) + a::f(7))\n  print(sum(range_step(0, 10, 3)) + sum(range_step(5, 0, -2)))\n}\n' > /dev/null
 both "333131 52 27 "; reg $? "range_step ends at the int limits; bit operators in a match subject; <<= and >>="
 r4 '// heads the scope\nscope a\n// kept\nfn f() -> int { return 1 }\nscope\nfn main() { print(a::f()) }\n// the end\n' > "$W/apart.txt"
-[ "$(grep -c '^note: the comment on line' "$W/apart.txt")" = 2 ] && "$T" --db "$W/r4.db" show a::f | grep -q '^// kept'; reg $? "comments above a scope line and at the end of the input are reported, not lost silently"
+grep -q '^note: 2 comments (lines 1, 7) are not directly above a definition' "$W/apart.txt" && "$T" --db "$W/r4.db" show a::f | grep -q '^// kept'; reg $? "comments above a scope line and at the end of the input are reported, not lost silently"
 
 r4 '// doc\nfn c() -> int { return 3 } // why\nconst k: int = 4 // four\nfn main() { print(c() + k) }\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" show c k | grep -c '^// ')" = 3 ] && both "7 "; reg $? "a comment at the end of a one-line definition is kept, above it"
@@ -1347,9 +1347,12 @@ r4 'fn largest[T](xs: list[T]) -> T where compare: fn(T, T) -> int {\n  var best
 reg $? "where inside a function written in place; compare for bool, float and tuples; to_text for text"
 "$T" --db "$W/r4.db" add-param 'limit: int' largest --default 0 > /dev/null 2>&1 && "$T" --db "$W/r4.db" show largest | grep -q "(xs: list\[T\], limit: int) -> T where compare" && [ "$("$T" --db "$W/r4.db" run 2>&1 | head -1)" = '[2, 5] [1, 4] <a> <5> true' ]
 reg $? "add-param puts the parameter before what where requires, in the function and its calls"
-load alias
-{ cat tests/alias.out; echo "exit 0"; } > "$W/want"
-CAUDLE_RC_CHECK=1 check alias /dev/null "$W/want" "what a function was lent outlives changes made through its mut parameter"
+load genwide
+{ cat tests/genwide.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check genwide /dev/null "$W/want" "structs and tuples that name a type parameter, in lists made inside generic functions"
+load lend
+{ cat tests/lend.out; echo "exit 0"; } > "$W/want"
+CAUDLE_RC_CHECK=1 check lend /dev/null "$W/want" "what a function was lent outlives changes made through its mut parameter"
 load jump
 { cat tests/jump.out; echo "exit 0"; } > "$W/want"
 CAUDLE_RC_CHECK=1 check jump /dev/null "$W/want" "break and continue where a match or if arm's value was wanted"
@@ -1384,6 +1387,9 @@ reg $? "a bare ok is answered with ok()"
 r4 'struct P { xs: list[list[int]] }\nfn g(m: list[map[text, int]]) -> int { return len(m) }\nfn main() {\n  var p = P { xs: repeat([], 2) }\n  p.xs = repeat([], 4)\n  push(p.xs[0], 5)\n  print(p.xs, g(repeat({}, 2)))\n}\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" run --interp --no-warm 2>&1)" = "[[5], [], [], []] 2" ] && [ "$("$T" --db "$W/r4.db" run 2>&1)" = "[[5], [], [], []] 2" ]
 reg $? "repeat of an empty list or map takes its type from where it is used"
+r4 'fn main() {\n  print(fmt::find_last("a/b/c", "/"), fmt::find_last("abc", "x"), fmt::find_last("aaa", "aa"), fmt::find_last("ab", ""))\n  print(fmt::html_escape("<a href=\\"x\\">Tom & Jerry'"'"'s</a>"), fmt::html_escape("plain"))\n}\n' > /dev/null
+both "3 -1 1 2 &lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt; plain "
+reg $? "fmt::find_last and fmt::html_escape"
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)
 rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD

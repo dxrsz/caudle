@@ -378,3 +378,216 @@ test deep_nesting {
   let too_deep = fmt::repeat_text("(?:", 300) + "a" + fmt::repeat_text(")", 300)
   expect error_of(too_deep) == "regex: groups nested more than 200 deep at position 600"
 }
+
+// The next number of a small deterministic random generator (a 64-bit linear congruential one, high bits), below n.
+fn rnd(mut s: int, n: int) -> int {
+  s = s * 6364136223846793005 + 1442695040888963407
+  return ((s >> 33) & 0x3fffffff) % n
+}
+
+// A random pattern over a small alphabet, using every construct the engine has.
+fn gen_pat(mut s: int, depth: int) -> text {
+  var alts: list[text] = []
+  let nalt = if depth < 2 && rnd(s, 4) == 0 { 2 + rnd(s, 2) } else { 1 }
+  for k in 0..nalt {
+    var parts: list[text] = []
+    let ncat = 1 + rnd(s, 3)
+    for j in 0..ncat {
+      let r = rnd(s, 26)
+      var atom = ""
+      if r < 6 {
+        atom = ["a", "b", "c", "a", "b", " "][r]
+      } else if r < 13 {
+        atom = [".", "[ab]", "[^a]", "\\w", "\\s", "[a-c_]", "\\W"][r - 6]
+      } else if r < 18 && depth < 3 {
+        let inner = gen_pat(s, depth + 1)
+        atom = if r < 16 { "(" + inner + ")" } else { "(?:" + inner + ")" }
+      } else if r < 21 {
+        atom = ["^", "$", "\\b", "\\B", "\\z", "\\A"][rnd(s, 6)]
+      } else {
+        atom = ["ab", "ba", "aa", "c", "a"][r - 21]
+      }
+      let q = rnd(s, 12)
+      var quant = ""
+      if q == 0 { quant = "*" } else if q == 1 { quant = "+" } else if q == 2 { quant = "?" } else if q == 3 { quant = "{1,2}" } else if q == 4 { quant = "{2}" } else if q == 5 { quant = "{0,3}" }
+      if len(quant) > 0 && rnd(s, 3) == 0 { quant = quant + "?" }
+      push(parts, atom + quant)
+    }
+    push(alts, join(parts, ""))
+  }
+  return join(alts, "|")
+}
+
+// A random subject text over the bytes the patterns care about.
+fn gen_text(mut s: int) -> text {
+  let n = rnd(s, 13)
+  var out: list[text] = []
+  for i in 0..n { push(out, ["a", "a", "b", "b", "c", " ", "\n", "_", "A", "1"][rnd(s, 10)]) }
+  return join(out, "")
+}
+
+// Everything the public functions say about re on t, as one text: is_match, full_match, count, find_all with
+// groups, full, match_at and find_from at every position, and replace.
+fn behaviour(re: regex::Regex, t: text) -> text {
+  var out: list[text] = [str(regex::is_match(re, t)), str(regex::full_match(re, t)), str(regex::count(re, t))]
+  for m in regex::find_all(re, t) { push(out, str(m.groups)) }
+  push(out, str(regex::full(re, t)))
+  for i in 0..len(t) + 1 {
+    push(out, str(regex::match_at(re, t, i)))
+    push(out, str(regex::find_from(re, t, i)))
+  }
+  push(out, regex::replace(re, t, "<$1|$0>"))
+  return join(out, " ")
+}
+
+// Compares the fast paths with the plain simulation on `cases` generated patterns and texts (from seed);
+// gives "" when they agree, else the first disagreement.
+fn cross_check(seed: int, cases: int) -> text {
+  var s = seed
+  var compared = 0
+  for i in 0..cases {
+    let p = gen_pat(s, 0)
+    let flags = ["", "", "", "i", "m", "s", "im"][rnd(s, 7)]
+    match regex::compile_with(p, flags) {
+      ok(re) {
+        let slow = regex::_reference(re)
+        for k in 0..3 {
+          let t = gen_text(s)
+          let a = behaviour(re, t)
+          let b = behaviour(slow, t)
+          if a != b { return "pattern " + p + " flags " + flags + " text " + str(bytes(t)) + ": fast " + a + " / slow " + b }
+          compared += 1
+        }
+      }
+      err(_) { }
+    }
+  }
+  if compared < cases { return "too few patterns compiled: " + str(compared) }
+  return ""
+}
+
+test fast_paths_agree_with_simulation_1 { expect cross_check(1, 700) == "" }
+test fast_paths_agree_with_simulation_2 { expect cross_check(2, 700) == "" }
+test fast_paths_agree_with_simulation_3 { expect cross_check(3, 700) == "" }
+
+// Whether the fast paths and the plain simulation say the same about pattern p (with flags) on t.
+fn agree(p: text, flags: text, t: text) -> result[bool] {
+  let re = regex::compile_with(p, flags)?
+  return ok(behaviour(re, t) == behaviour(regex::_reference(re), t))
+}
+
+// A random text of n bytes over the given bytes.
+fn gen_long(mut s: int, n: int, alphabet: text) -> text {
+  var out: list[text] = []
+  for i in 0..n {
+    let k = rnd(s, len(alphabet))
+    push(out, substr(alphabet, k, k + 1))
+  }
+  return join(out, "")
+}
+
+test fast_paths_are_used {
+  let log = regex::compile("^(\\S+) \\S+ (\\S+) \\[([^\\]]+)\\] \"(\\S+) (\\S+) ([^\"]*)\" (\\d{3}) (\\d+|-)")?
+  expect log.dfa && log.onepass
+  let slow2 = regex::compile("^(\\S+) \\S+ \\S+ \\[([^\\]]+)\\] \"(\\S+) (\\S+)[^\"]*\" (\\d{3}) (\\d+|-)")?
+  expect slow2.dfa && !slow2.onepass
+  expect !regex::compile("(a*)*b")?.dfa
+  expect regex::compile("x\\w+ /admin/")?.req == " /admin/"
+  expect regex::compile("(ab|cd){3}x?")?.minlen == 6
+  let line = "203.0.113.5 - - [12/Mar/2026:14:03:55 +0100] \"GET /api/v1/users/42 HTTP/1.1\" 200 5123 \"-\" \"curl/8.4.0\""
+  let m = regex::find(slow2, line)?
+  expect regex::group(m, 1) == "203.0.113.5"
+  expect regex::group(m, 2) == "12/Mar/2026:14:03:55 +0100"
+  expect regex::group(m, 4) == "/api/v1/users/42"
+  expect regex::group(m, 6) == "5123"
+  expect agree(slow2.pattern, "", line)?
+  expect agree(log.pattern, "", line)?
+}
+
+test fast_empty_matches {
+  expect agree("", "", "abc")?
+  expect agree("a*", "", "baaac")?
+  expect agree("a*?", "", "aa")?
+  expect agree("\\b", "", "ab cd")?
+  expect agree("x*", "", "axxbx")?
+  expect agree("(a?)(b?)", "", "ab ba")?
+  expect regex::replace(regex::compile("a*")?, "baac", "-") == "-b--c-"
+}
+
+test fast_anchors_and_multiline {
+  expect agree("c$", "", "abc\n")?
+  expect regex::find(regex::compile("c$")?, "abc\n")?.start == 2
+  expect agree("^\\w+$", "m", "one\ntwo x\nthree\n")?
+  expect agree("$", "m", "a\n\nb\n")?
+  expect agree("^", "m", "\na\n")?
+  expect agree("\\Aa|b\\z", "", "ab\nab")?
+  expect regex::full_match(regex::compile("abc$")?, "abc")
+  expect !regex::full_match(regex::compile("abc$")?, "abc\n")
+  expect agree("abc$", "", "abc\n")?
+  expect regex::find_all_text(regex::compile_with("^\\w+$", "m")?, "one\ntwo x\nthree\n") == ["one", "three"]
+}
+
+test fast_case_insensitive {
+  expect agree("hello [a-c]+", "i", "HeLLo ABCabc hello x")?
+  expect agree("[^a]+", "i", "xAyaz")?
+  expect regex::find_all_text(regex::compile_with("mozilla|curl", "i")?, "Mozilla CURL mozIlla") == ["Mozilla", "CURL", "mozIlla"]
+}
+
+test fast_lazy_quantifiers {
+  expect agree("<(.+?)>", "", "<a><bb>")?
+  expect agree("(a+?)(a*)", "", "aaaa")?
+  expect agree("x(.*?)y(.*)", "", "x1y2y3")?
+  expect regex::group(regex::find(regex::compile("<(.+?)>")?, "<a><bb>")?, 1) == "a"
+}
+
+test fast_alternation_common_prefix {
+  expect agree("(abc|abd|ab)(.)", "", "abd abe abcz")?
+  expect agree("foo|foobar", "", "foobar")?
+  expect agree("foobar|foo", "", "foobar foo")?
+  expect regex::find(regex::compile("foo|foobar")?, "foobar")?.text == "foo"
+  expect regex::find_all_text(regex::compile("(abc|abd|ab)(.)")?, "abd abe abcz") == ["abd ", "abe", "abcz"]
+}
+
+test fast_optional_groups {
+  expect agree("(a)?(b)", "", "b ab")?
+  expect agree("(x)?y|(z)", "", "z xy y")?
+  let m = regex::find(regex::compile("(x)?y|(z)")?, "z")?
+  expect !regex::took_part(m, 1) && !regex::took_part(m, 2) == false
+  expect regex::group(m, 2) == "z"
+  let m2 = regex::find(regex::compile("(a)?(b)")?, "b")?
+  expect !regex::took_part(m2, 1) && regex::group(m2, 2) == "b"
+}
+
+test fast_match_starts_after_dead_thread {
+  expect agree("aab", "", "aaab")?
+  expect regex::find(regex::compile("(a)ab")?, "aaab")?.start == 1
+  expect agree("(a)(a)b", "", "aaaab aab")?
+  expect agree("ab(c|d)", "", "aabd abc")?
+  expect agree("([ab])(a)c", "", "xbbac bac")?
+  let m = regex::find(regex::compile("([ab])(a)c")?, "xbbac")?
+  expect m.start == 2 && regex::group(m, 1) == "b" && regex::group(m, 2) == "a"
+}
+
+test fast_paths_on_long_texts {
+  var s = 77
+  for i in 0..30 {
+    let p = gen_pat(s, 0)
+    match regex::compile(p) {
+      ok(re) {
+        let t = gen_long(s, 150, "aabbc _\n1")
+        expect behaviour(re, t) == behaviour(regex::_reference(re), t)
+      }
+      err(_) { }
+    }
+  }
+}
+
+test state_limit_falls_back {
+  let re = regex::compile("(a|b)*a(a|b){11}")?
+  expect re.dfa
+  var s = 5
+  for i in 0..2 {
+    let t = gen_long(s, 100, "ab")
+    expect behaviour(re, t) == behaviour(regex::_reference(re), t)
+  }
+}

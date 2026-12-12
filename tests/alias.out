@@ -1,5 +1,10 @@
-["row0 row0a,row0b row0!,row1!,row2!,row3! row0a,row0b 3", "row1 row1a,row1b  row1a,row1b 3", "row2 row2a,row2b  row2a,row2b 3", "row3 row3a,row3b  row3a,row3b 3"] 4 0
-row1 row1a,row1b row0!,row1!,row2!,row3! row2x,row2y 3 1
-row2 row2a,row2b row0!,row1!,row2!,row3! row3a,row3b 3 1
-row0 row0a,row0b row0a,row0b row0a,row0b 3 1
-row1 row1a,row1b row0!,row1!,row2!,row3! row0a,row0b 3 4 0
+1
+2
+2
+1
+99
+203
+25
+13
+21
+2

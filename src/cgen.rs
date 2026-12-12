@@ -23,7 +23,7 @@ use crate::db::Db;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
-pub const VERSION: &str = "cgen-77";
+pub const VERSION: &str = "cgen-78";
 
 /// Set for a release unit that `run --lines` will profile.
 pub static MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2719,7 +2719,13 @@ impl<'a> Gen<'a> {
     /// A struct held as its words: C of type `tr_sN`, which this code
     /// owns and hands on now.
     fn numbered(&mut self, e: &Expr) -> String {
-        let r = self.repr(&e.ty);
+        // (In a function compiled once for all its types, a struct that
+        // names a type parameter is a block, and its list still holds the
+        // fields: the block's words go in.)
+        let r = match (self.repr(&e.ty), nums(self.db, &e.ty)) {
+            (Repr::W, Some(k)) => Repr::St(k as u8, refs(self.db, &e.ty)),
+            (r, _) => r,
+        };
         let v = self.val(e);
         self.own(v, &e.ty, r)
     }

@@ -4,7 +4,9 @@ scope std::regex
 // Text is bytes. Matching simulates the compiled program on all paths at once (Pike's method), so it takes time
 // linear in the subject for any pattern, and finds the leftmost match with Perl's greedy/lazy priorities.
 // `pattern` and `flags` are what it was made from, `groups` the number of capture groups;
-// the other fields are the compiled program.
+// the other fields are the compiled program and facts about it worked out once by `compile`:
+// a required literal and minimum length (to reject a text at once), and a DFA built ahead of time
+// (states of the simulation without captures; see `_build`), which most searches run instead of the simulation.
 struct Regex {
   pattern: text,
   flags: text,
@@ -18,7 +20,20 @@ struct Regex {
   anchored: bool,
   prefix: text,
   first: list[bool],
-  use_first: bool
+  use_first: bool,
+  req: text,
+  minlen: int,
+  dfa: bool,
+  w: int,
+  cls: list[int],
+  pf: list[int],
+  fnl: bool,
+  dt: list[int],
+  starts: list[int],
+  lk: list[int],
+  tl: list[int],
+  svl: list[int],
+  onepass: bool
 }
 
 // One capture group of a match: its byte span [start, end) in the subject and its text.
@@ -50,6 +65,11 @@ struct Prog { op: list[int], ax: list[int], bx: list[int], cx: list[int], nregs:
 
 // The working memory of a search, reused across the searches of one call (internal to the module).
 struct Machine { pcs: list[int], caps: list[int], cnt: list[int], mark: list[int], gen: int, tc: list[int], stack: list[int], best: list[int] }
+
+// The working memory of one call (internal to the module). `best` holds the slots of the match found, then
+// (from nslots) the one-pass matcher's slots, then (from 2 * nslots) the DFA states met in the last search for
+// `_walk`; `m` holds the simulation's memory, made when the simulation is first needed.
+struct Work { best: list[int], m: option[Machine] }
 
 // Where a scan for successive matches has got to (internal to the module).
 struct Scan { pos: int, not_empty_at: int, done: bool }
@@ -83,6 +103,10 @@ const max_repeat: int = 1000
 // The most instructions a compiled pattern may have once its repeats are expanded.
 const max_program: int = 100000
 
+// The shortest text for which the one-shot forms (`matches` and the rest), which compile the pattern for one
+// search, build its DFA: on shorter texts building it costs more than it saves.
+const one_shot_dfa: int = 2000
+
 // The deepest groups may nest.
 const max_depth: int = 200
 
@@ -94,6 +118,11 @@ fn compile(pattern: text) -> result[Regex] {
 // The regex for `pattern` with flags: "i" ASCII case-insensitive, "m" `^` and `$` also match at line breaks,
 // "s" `.` also matches a line break (any combination; ""). A pattern may also begin with them inline: "(?i)abc".
 fn compile_with(pattern: text, flags: text) -> result[Regex] {
+  return _compile(pattern, flags, true)
+}
+
+// `compile_with`, building the DFA only if `dfa` (without it every search simulates; the results are the same).
+fn _compile(pattern: text, flags: text, dfa: bool) -> result[Regex] {
   var icase = false
   var multi = false
   var dotall = false
@@ -138,6 +167,8 @@ fn compile_with(pattern: text, flags: text) -> result[Regex] {
   let nullable = _first(tree, p.sets, first)
   var nfirst = 0
   for b in 0..256 { if first[b] { nfirst += 1 } }
+  let anchored = _anchored(tree)
+  let tb = if dfa { _build(g, p.sets, anchored) } else { _no_tables() }
   return ok(Regex {
     pattern: pattern,
     flags: flags,
@@ -148,10 +179,23 @@ fn compile_with(pattern: text, flags: text) -> result[Regex] {
     cx: g.cx,
     sets: p.sets,
     nslots: g.base + g.nregs,
-    anchored: _anchored(tree),
+    anchored: anchored,
     prefix: _prefix(tree),
     first: first,
-    use_first: !nullable && nfirst < 256
+    use_first: !nullable && nfirst < 256,
+    req: _required(tree),
+    minlen: _minlen(tree),
+    dfa: tb.ok,
+    w: tb.w,
+    cls: tb.cls,
+    pf: tb.pf,
+    fnl: tb.fnl,
+    dt: tb.dt,
+    starts: tb.starts,
+    lk: tb.lk,
+    tl: tb.tl,
+    svl: tb.svl,
+    onepass: tb.onepass
   })
 }
 
@@ -173,29 +217,28 @@ fn escape(t: text) -> text {
 
 // Whether re matches anywhere in t.
 fn is_match(re: Regex, t: text) -> bool {
-  var m = _machine(re)
-  return _search(re, t, 0, false, false, -1, true, m)
+  return _quick(re, t, false)
 }
 
 // Whether re matches the whole of t.
 fn full_match(re: Regex, t: text) -> bool {
-  var m = _machine(re)
-  return _search(re, t, 0, true, true, -1, true, m)
+  return _quick(re, t, true)
 }
 
 // The match of re that covers the whole of t, with its groups, or `none`.
 fn full(re: Regex, t: text) -> option[Match] {
-  var m = _machine(re)
-  if !_search(re, t, 0, true, true, -1, false, m) { return none }
-  return some(_make(re, t, m))
+  if _reject(re, t, 0) { return none }
+  var w = _work(re, len(t), true)
+  if !_run_on(re, t, 0, true, true, -1, false, w) { return none }
+  return some(_make(re, t, w.best))
 }
 
 // The match of re that begins exactly at byte `at` of t (as Python's `re.match` does at 0), or `none`.
 fn match_at(re: Regex, t: text, at: int) -> option[Match] {
-  if at < 0 || at > len(t) { return none }
-  var m = _machine(re)
-  if !_search(re, t, at, true, false, -1, false, m) { return none }
-  return some(_make(re, t, m))
+  if at < 0 || at > len(t) || _reject(re, t, at) { return none }
+  var w = _work(re, len(t), true)
+  if !_run_on(re, t, at, true, false, -1, false, w) { return none }
+  return some(_make(re, t, w.best))
 }
 
 // The leftmost match of re in t, or `none`.
@@ -206,37 +249,37 @@ fn find(re: Regex, t: text) -> option[Match] {
 // The leftmost match of re in t that begins at byte `start` or later, or `none`. `^` and `\b` still see the
 // bytes before `start`: `^` matches only at the real start of t.
 fn find_from(re: Regex, t: text, start: int) -> option[Match] {
-  if start < 0 || start > len(t) { return none }
-  var m = _machine(re)
-  if !_search(re, t, start, false, false, -1, false, m) { return none }
-  return some(_make(re, t, m))
+  if start < 0 || start > len(t) || _reject(re, t, start) { return none }
+  var w = _work(re, len(t), false)
+  if !_run_on(re, t, start, false, false, -1, false, w) { return none }
+  return some(_make(re, t, w.best))
 }
 
 // Every match of re in t, left to right, not overlapping. As in Python, an empty match may come right after a
 // non-empty one, but never at the same place as the previous match: find_all of "x*" in "axb" gives "", "x", "", "".
 fn find_all(re: Regex, t: text) -> list[Match] {
   var out: list[Match] = []
-  var m = _machine(re)
+  var w = _work(re, len(t), false)
   var sc = Scan { pos: 0, not_empty_at: -1, done: false }
-  while _next(re, t, m, sc) { push(out, _make(re, t, m)) }
+  while _next(re, t, w, sc) { push(out, _make(re, t, w.best)) }
   return out
 }
 
 // The texts of every match of re in t, as `find_all` finds them (cheaper when the groups are not needed).
 fn find_all_text(re: Regex, t: text) -> list[text] {
   var out: list[text] = []
-  var m = _machine(re)
+  var w = _work(re, len(t), false)
   var sc = Scan { pos: 0, not_empty_at: -1, done: false }
-  while _next(re, t, m, sc) { push(out, substr(t, m.best[0], m.best[1])) }
+  while _next(re, t, w, sc) { push(out, substr(t, w.best[0], w.best[1])) }
   return out
 }
 
 // How many matches `find_all` would give.
 fn count(re: Regex, t: text) -> int {
   var n = 0
-  var m = _machine(re)
+  var w = _work(re, len(t), false)
   var sc = Scan { pos: 0, not_empty_at: -1, done: false }
-  while _next(re, t, m, sc) { n += 1 }
+  while _next(re, t, w, sc) { n += 1 }
   return n
 }
 
@@ -256,12 +299,12 @@ fn replace_first(re: Regex, t: text, with: text) -> text {
 fn replace_with(re: Regex, t: text, f: fn(Match) -> text) -> text {
   var parts: list[text] = []
   var last = 0
-  var m = _machine(re)
+  var w = _work(re, len(t), false)
   var sc = Scan { pos: 0, not_empty_at: -1, done: false }
-  while _next(re, t, m, sc) {
-    push(parts, substr(t, last, m.best[0]))
-    push(parts, f(_make(re, t, m)))
-    last = m.best[1]
+  while _next(re, t, w, sc) {
+    push(parts, substr(t, last, w.best[0]))
+    push(parts, f(_make(re, t, w.best)))
+    last = w.best[1]
   }
   push(parts, substr(t, last, len(t)))
   return join(parts, "")
@@ -272,11 +315,11 @@ fn replace_with(re: Regex, t: text, f: fn(Match) -> text) -> text {
 fn split(re: Regex, t: text) -> list[text] {
   var out: list[text] = []
   var last = 0
-  var m = _machine(re)
+  var w = _work(re, len(t), false)
   var sc = Scan { pos: 0, not_empty_at: -1, done: false }
-  while _next(re, t, m, sc) {
-    push(out, substr(t, last, m.best[0]))
-    last = m.best[1]
+  while _next(re, t, w, sc) {
+    push(out, substr(t, last, w.best[0]))
+    last = w.best[1]
   }
   push(out, substr(t, last, len(t)))
   return out
@@ -296,25 +339,25 @@ fn took_part(m: Match, i: int) -> bool {
 
 // Whether `pattern` matches anywhere in t; an error if the pattern is bad.
 fn matches(pattern: text, t: text) -> result[bool] {
-  let re = compile(pattern)?
+  let re = _compile(pattern, "", len(t) >= one_shot_dfa)?
   return ok(is_match(re, t))
 }
 
 // The leftmost match of `pattern` in t, or `none`; an error if the pattern is bad.
 fn search(pattern: text, t: text) -> result[option[Match]] {
-  let re = compile(pattern)?
+  let re = _compile(pattern, "", len(t) >= one_shot_dfa)?
   return ok(find(re, t))
 }
 
 // t with every match of `pattern` replaced by `with` (written as for `replace`); an error if the pattern is bad.
 fn substitute(pattern: text, t: text, with: text) -> result[text] {
-  let re = compile(pattern)?
+  let re = _compile(pattern, "", len(t) >= one_shot_dfa)?
   return ok(replace(re, t, with))
 }
 
 // The pieces of t between the matches of `pattern`, as `split` gives them; an error if the pattern is bad.
 fn split_by(pattern: text, t: text) -> result[list[text]] {
-  let re = compile(pattern)?
+  let re = _compile(pattern, "", len(t) >= one_shot_dfa)?
   return ok(split(re, t))
 }
 
@@ -482,7 +525,7 @@ fn _literal(mut p: Parser, c: int) -> Ast {
 // Adds a byte set to the parser's table and gives its number.
 fn _add_set(mut p: Parser, set: list[bool]) -> int {
   let idx = len(p.sets) / 256
-  extend(p.sets, set)
+  p.sets = p.sets + set
   return idx
 }
 
@@ -972,25 +1015,25 @@ fn _search(re: Regex, t: text, start: int, anchored: bool, must_end: bool, not_e
 }
 
 // Finds the next match of a scan through t, leaving its slots in m.best; false when there are no more.
-fn _next(re: Regex, t: text, mut m: Machine, mut sc: Scan) -> bool {
+fn _next(re: Regex, t: text, mut w: Work, mut sc: Scan) -> bool {
   if sc.done || sc.pos > len(t) { return false }
-  if !_search(re, t, sc.pos, false, false, sc.not_empty_at, false, m) {
+  if !_run(re, t, sc.pos, false, false, sc.not_empty_at, false, w) {
     sc.done = true
     return false
   }
-  let s = m.best[0]
-  let e = m.best[1]
+  let s = w.best[0]
+  let e = w.best[1]
   sc.pos = e
   sc.not_empty_at = if s == e { e } else { -1 }
   return true
 }
 
-// The Match for the slots in m.best.
-fn _make(re: Regex, t: text, m: Machine) -> Match {
+// The Match for the slots in best.
+fn _make(re: Regex, t: text, best: list[int]) -> Match {
   var gs: list[Group] = []
   for g in 0..re.groups + 1 {
-    let s = m.best[2 * g]
-    let e = m.best[2 * g + 1]
+    let s = best[2 * g]
+    let e = best[2 * g + 1]
     if s >= 0 && e >= s {
       push(gs, Group { start: s, end: e, text: substr(t, s, e) })
     } else {
@@ -1028,23 +1071,767 @@ fn _replace(re: Regex, t: text, with: text, limit: int) -> text {
   var parts: list[text] = []
   var last = 0
   var done = 0
-  var m = _machine(re)
+  var w = _work(re, len(t), false)
   var sc = Scan { pos: 0, not_empty_at: -1, done: false }
-  while done != limit && _next(re, t, m, sc) {
-    push(parts, substr(t, last, m.best[0]))
+  while done != limit && _next(re, t, w, sc) {
+    push(parts, substr(t, last, w.best[0]))
     for piece in tpl {
       let g = piece.1
       if g < 0 {
         push(parts, piece.0)
       } else if g <= re.groups {
-        let s = m.best[2 * g]
-        let e = m.best[2 * g + 1]
+        let s = w.best[2 * g]
+        let e = w.best[2 * g + 1]
         if s >= 0 && e >= s { push(parts, substr(t, s, e)) }
       }
     }
-    last = m.best[1]
+    last = w.best[1]
     done += 1
   }
   push(parts, substr(t, last, len(t)))
   return join(parts, "")
+}
+
+// Fresh working memory for one call with re on a text of n bytes, searching from a fixed start if `anchored`:
+// room for the DFA states met is made only where `_walk` may need it (not for a one-pass pattern searched from a
+// fixed start), and is grown when a match is longer.
+fn _work(re: Regex, n: int, anchored: bool) -> Work {
+  let walk = re.dfa && !(re.onepass && (anchored || re.anchored))
+  return Work { best: repeat(-1, 2 * re.nslots + (if walk { min(n + 1, 4096) } else { 0 })), m: none }
+}
+
+// Searches as `_search` does (same arguments and meaning), leaving the slots of the match in w.best.
+// It rejects at once a text too short or without the required literal; then, where there is a DFA, the DFA finds
+// whether there is a match and where it ends, and the groups come from the one-pass matcher or from `_walk`, which
+// reads them back from the states the DFA met. The simulation is the fallback: for patterns without a DFA, for
+// the empty-match rule of successive searches, and when a search reaches a state that was not built.
+fn _run(re: Regex, t: text, start: int, anchored: bool, must_end: bool, not_empty_at: int, quick: bool, mut w: Work) -> bool {
+  if _reject(re, t, start) { return false }
+  return _run_on(re, t, start, anchored, must_end, not_empty_at, quick, w)
+}
+
+// Whether t cannot hold a match of re from `start` on: too few bytes are left, or the required literal is absent.
+fn _reject(re: Regex, t: text, start: int) -> bool {
+  return len(t) - start < re.minlen || (len(re.req) > 0 && @find(t, re.req, start) < 0)
+}
+
+// `_run` once `_reject` has said no.
+fn _run_on(re: Regex, t: text, start: int, anchored: bool, must_end: bool, not_empty_at: int, quick: bool, mut w: Work) -> bool {
+  if re.dfa && not_empty_at < 0 && (anchored || !must_end) {
+    let mode = if must_end { 2 } else if anchored || re.anchored { 1 } else { 0 }
+    if quick {
+      if start == 0 {
+        let r = _dfa_quick(re, t, mode)
+        if r >= 0 { return r == 1 }
+      }
+    } else if mode > 0 && re.onepass {
+      let r = _onepass(re, t, start, mode, w)
+      if r >= 0 { return r == 1 }
+    } else {
+      let (st, e, s0) = _dfa_scan(re, t, start, mode, !re.onepass, w)
+      if st == 0 { return false }
+      if st == 1 {
+        if re.onepass {
+          let r = _onepass(re, t, s0, 1, w)
+          if r == 1 && w.best[0] == s0 && w.best[1] == e { return true }
+          let (_, e2, s2) = _dfa_scan(re, t, s0, mode, true, w)
+          _walk(re, t, s2, e2, w)
+          return true
+        }
+        _walk(re, t, s0, e, w)
+        return true
+      }
+    }
+  }
+  return _pike(re, t, start, anchored, must_end, not_empty_at, quick, w)
+}
+
+// Whether re matches t (anywhere, or `whole` of it), answered by the DFA where it can, without working memory.
+fn _quick(re: Regex, t: text, whole: bool) -> bool {
+  if _reject(re, t, 0) { return false }
+  if re.dfa {
+    let r = _dfa_quick(re, t, if whole { 2 } else if re.anchored { 1 } else { 0 })
+    if r >= 0 { return r == 1 }
+  }
+  var m = _machine(re)
+  return _search(re, t, 0, whole, whole, -1, true, m)
+}
+
+// Runs the simulation (`_search`) from `start`, making its memory first if this call has not yet, and copies
+// the slots of the match into w.best.
+fn _pike(re: Regex, t: text, start: int, anchored: bool, must_end: bool, not_empty_at: int, quick: bool, mut w: Work) -> bool {
+  if w.m == none { w.m = some(_machine(re)) }
+  var found = false
+  match mut w.m {
+    some(m) { found = _search(re, t, start, anchored, must_end, not_empty_at, quick, m) }
+    none { }
+  }
+  if found {
+    match w.m {
+      some(m) { for s in 0..re.nslots { w.best[s] = m.best[s] } }
+      none { }
+    }
+  }
+  return found
+}
+
+// The DFA's context class for position pos of t: what the byte before it says to the assertions.
+fn _flag_at(re: Regex, t: text, pos: int) -> int {
+  if pos == 0 { return re.pf[256] }
+  return re.pf[ord(t, pos - 1)]
+}
+
+// Whether the DFA finds a match in t from its start in `mode` (0 search, 1 anchored, 2 anchored and to the end):
+// 1 or 0, or -1 if it reached a state that was not built. It stops at the first match seen.
+// The inner loop is two table reads per byte (class, entry); the entry's low bits send it out when a match ends there, when the
+// next state is the dead one or a search state with no live thread (where it skips ahead to a possible first
+// byte), or when the state was not built.
+fn _dfa_quick(re: Regex, t: text, mode: int) -> int {
+  let n = len(t)
+  let dt = re.dt
+  let cls = re.cls
+  let wd = re.w
+  let s_start = re.starts[mode * 4 + re.pf[256]]
+  var s = s_start >> 3
+  var pos = 0
+  let last = if re.fnl && n > 0 && ord(t, n - 1) == 10 { n - 1 } else { n }
+  let skip = mode == 0 && (len(re.prefix) > 0 || re.use_first)
+  var empty = (s_start & 2) != 0
+  while true {
+    if empty && skip && pos < n {
+      var q = pos
+      if len(re.prefix) > 0 {
+        q = @find(t, re.prefix, pos)
+        if q < 0 { return 0 }
+      } else {
+        while q < n && !re.first[ord(t, q)] { q += 1 }
+        if q >= n { return 0 }
+      }
+      if q != pos {
+        pos = q
+        s = re.starts[_flag_at(re, t, pos)] >> 3
+      }
+    }
+    var v = 0
+    while pos < last {
+      v = dt[s + cls[ord(t, pos)]]
+      if (v & 3) != 0 { break }
+      s = v >> 3
+      pos += 1
+    }
+    if pos >= last { v = if pos >= n { dt[s + wd - 2] } else { dt[s + wd - 1] } }
+    if v < 0 { return -1 }
+    if (v & 1) == 1 { return 1 }
+    if pos >= n { return 0 }
+    s = v >> 3
+    pos += 1
+    empty = (v & 2) != 0
+    if empty && s == 0 { return 0 }
+  }
+  return 0
+}
+
+// Runs the DFA over t from `start` in `mode` (0 search, 1 anchored at start, 2 anchored and to the end).
+// Gives (1, end of the match, s0) or (0, -1, -1) for no match, or (-1, 0, 0) if it reached a state that was not
+// built (the caller then simulates); s0 is the last position before the match where no thread was live. With
+// `record`, w.best gets from 2 * nslots on, for each position from s0 on, where the links of the transition
+// taken there are (its `lk` entry; grown as needed).
+// The loops are as in `_dfa_quick`.
+fn _dfa_scan(re: Regex, t: text, start: int, mode: int, record: bool, mut w: Work) -> (int, int, int) {
+  let n = len(t)
+  let lk = re.lk
+  let dt = re.dt
+  let cls = re.cls
+  let wd = re.w
+  let ro = 2 * re.nslots
+  let s_start = re.starts[mode * 4 + _flag_at(re, t, start)]
+  var s = s_start >> 3
+  var pos = start
+  var e = -1
+  var s0 = start
+  let last = if re.fnl && n > 0 && ord(t, n - 1) == 10 { n - 1 } else { n }
+  let skip = mode == 0 && (len(re.prefix) > 0 || re.use_first)
+  var empty = (s_start & 2) != 0
+  while true {
+    if empty {
+      empty = false
+      if skip && pos < n {
+        var q = pos
+        if len(re.prefix) > 0 {
+          q = @find(t, re.prefix, pos)
+          if q < 0 { return (0, -1, -1) }
+        } else {
+          while q < n && !re.first[ord(t, q)] { q += 1 }
+          if q >= n { return (0, -1, -1) }
+        }
+        if q != pos {
+          pos = q
+          s = re.starts[_flag_at(re, t, pos)] >> 3
+        }
+      }
+      s0 = pos
+    }
+    var v = 0
+    var stopped = false
+    if record {
+      while true {
+        let lim = min(last, s0 + len(w.best) - ro)
+        while pos < lim {
+          let ti = s + cls[ord(t, pos)]
+          v = dt[ti]
+          w.best[ro + pos - s0] = lk[ti]
+          if (v & 3) != 0 {
+            stopped = true
+            break
+          }
+          s = v >> 3
+          pos += 1
+        }
+        if stopped || pos >= last { break }
+        w.best = w.best + repeat(0, max(len(w.best), 64))
+      }
+    } else {
+      while pos < last {
+        v = dt[s + cls[ord(t, pos)]]
+        if (v & 3) != 0 {
+          stopped = true
+          break
+        }
+        s = v >> 3
+        pos += 1
+      }
+    }
+    if !stopped {
+      if record {
+        if ro + pos - s0 >= len(w.best) { w.best = w.best + repeat(0, max(len(w.best), 64)) }
+        w.best[ro + pos - s0] = lk[s + (if pos >= n { wd - 2 } else { wd - 1 })]
+      }
+      if pos >= n {
+        v = dt[s + wd - 2]
+        if v < 0 { return (-1, 0, 0) }
+        if (v & 1) == 1 { e = pos }
+        break
+      }
+      v = dt[s + wd - 1]
+    }
+    if v < 0 { return (-1, 0, 0) }
+    if (v & 1) == 1 { e = pos }
+    s = v >> 3
+    pos += 1
+    if (v & 2) != 0 {
+      if s == 0 { break }
+      empty = true
+    }
+  }
+  return if e >= 0 { (1, e, s0) } else { (0, -1, -1) }
+}
+
+// The one-pass matcher: when every anchored DFA state holds at most one thread (`onepass`), a search from a known
+// start (mode 1, or mode 2 to the end of t) follows a single path, so the slots can be set as the DFA goes, from the
+// same links `_walk` reads, with no record and no walk. Leaves the slots in w.best (using its second half for the
+// thread's own); gives 1 for a match, 0 for none, -1 if it reached a state that was not built.
+fn _onepass(re: Regex, t: text, start: int, mode: int, mut w: Work) -> int {
+  let n = len(t)
+  let ns = re.nslots
+  let dt = re.dt
+  let cls = re.cls
+  let wd = re.w
+  let lk = re.lk
+  let tl = re.tl
+  let svl = re.svl
+  for k in ns..2 * ns { w.best[k] = -1 }
+  var s = re.starts[mode * 4 + _flag_at(re, t, start)] >> 3
+  var pos = start
+  var matched = false
+  let last = if re.fnl && n > 0 && ord(t, n - 1) == 10 { n - 1 } else { n }
+  while true {
+    var ti = 0
+    var v = 0
+    while pos < last {
+      ti = s + cls[ord(t, pos)]
+      v = dt[ti]
+      if (v & 7) != 0 { break }
+      s = v >> 3
+      pos += 1
+    }
+    if pos >= last {
+      ti = if pos < n { s + wd - 1 } else { s + wd - 2 }
+      v = dt[ti]
+    }
+    if v < 0 { return -1 }
+    let off = lk[ti]
+    if (v & 1) == 1 {
+      for k in 0..ns { w.best[k] = w.best[ns + k] }
+      let mo = tl[off + 2 + 2 * tl[off]]
+      if mo >= 0 {
+        for k in 0..svl[mo] { w.best[svl[mo + 1 + k]] = pos }
+      }
+      matched = true
+    }
+    if (v & 4) != 0 {
+      let co = tl[off + 2]
+      for k in 0..svl[co] { w.best[ns + svl[co + 1 + k]] = pos }
+    }
+    s = v >> 3
+    if pos >= n || s == 0 { break }
+    pos += 1
+  }
+  return if matched { 1 } else { 0 }
+}
+
+// The slots of the match that `_dfa_scan` found ending at e, read backwards from the links it recorded from s0:
+// the transition where the match ended names the thread that matched and the slots set on its way, and each
+// transition before names the thread each of its threads came from, back to where the matching thread began.
+// The first value met for a slot going backwards is the last one set going forwards, which is what the
+// simulation would have left in it.
+fn _walk(re: Regex, t: text, s0: int, e: int, mut w: Work) {
+  let ro = 2 * re.nslots - s0
+  let tl = re.tl
+  let svl = re.svl
+  for k in 0..re.nslots { w.best[k] = -1 }
+  var p = e
+  var off = w.best[ro + p]
+  let kk = tl[off]
+  var src = tl[off + 1 + 2 * kk]
+  var sv = tl[off + 2 + 2 * kk]
+  while true {
+    if sv >= 0 {
+      for k in 0..svl[sv] {
+        let slot = svl[sv + 1 + k]
+        if w.best[slot] < 0 { w.best[slot] = p }
+      }
+    }
+    if src < 0 || p <= s0 { break }
+    p -= 1
+    off = w.best[ro + p]
+    sv = tl[off + 2 + 2 * src]
+    src = tl[off + 1 + 2 * src]
+  }
+}
+
+// The longest literal every match must contain ("" if none is known), to reject texts without it at once.
+fn _required(node: Ast) -> text {
+  match node {
+    Byte(c) { return chr(c) }
+    Capture(_, inner) { return _required(inner) }
+    Repeat(inner, lo, _, _) {
+      if lo >= 1 { return _required(inner) }
+      return ""
+    }
+    Cat(items) {
+      var best = ""
+      var run: list[text] = []
+      for it in items {
+        match it {
+          Byte(c) { push(run, chr(c)) }
+          Assert(_) { }
+          else {
+            let r = join(run, "")
+            if len(r) > len(best) { best = r }
+            run = []
+            let inner = _required(it)
+            if len(inner) > len(best) { best = inner }
+          }
+        }
+      }
+      let r = join(run, "")
+      if len(r) > len(best) { best = r }
+      return best
+    }
+    else { return "" }
+  }
+}
+
+// The fewest bytes a match can have (capped, so that large counted repeats cannot overflow).
+fn _minlen(node: Ast) -> int {
+  match node {
+    Empty, Assert(_) { return 0 }
+    Byte(_), Set(_), Any(_) { return 1 }
+    Capture(_, inner) { return _minlen(inner) }
+    Cat(items) {
+      var s = 0
+      for it in items { s = min(s + _minlen(it), 1000000000) }
+      return s
+    }
+    Alt(items) {
+      var m = 1000000000
+      for it in items { m = min(m, _minlen(it)) }
+      return m
+    }
+    Repeat(inner, lo, _, _) { return min(lo * _minlen(inner), 1000000000) }
+  }
+}
+
+// The DFA and the facts it needs, as `_build` makes them (internal to the module). `cls` maps each byte to its
+// class (bytes that no instruction or assertion tells apart share one). `dt` has a row of `w` entries per state:
+// one per class, then end of text, then a line break that is the last byte (which `$` sees as the end); states are
+// named by where their row begins. An entry is -1 if that state was not built, else next state * 8, + 1 if a match
+// ends before the byte, + 2 if the next state is the dead one (row 0) or a search state with no live thread, + 4 if
+// a thread of the next state set slots on its way. `pf` gives the context class after each byte (256: at the
+// start). `starts` holds the start state for each mode * 4 + context, in the same form as an entry. For `_walk`,
+// `lk` gives per entry where in `tl` its links are: the number k of threads in the next state, then for each the
+// thread of this state it came from (-1: the thread started here) and where in `svl` the slots it set on the way
+// are listed (a count, then the slots; -1 for none), then the same pair for the match (-2 if none). `onepass` says
+// every anchored state has at most one thread (see `_onepass`).
+struct Tables { ok: bool, w: int, cls: list[int], pf: list[int], fnl: bool, dt: list[int], starts: list[int], lk: list[int], tl: list[int], svl: list[int], onepass: bool }
+
+// A DFA under construction: the states by key, and each state's mode, context class and kernel (the
+// instructions its threads go on from, in priority order), and whether every anchored state so far has at most
+// one thread (internal to the module).
+struct Builder { keys: map[list[int], int], mode: list[int], flag: list[int], kern: list[list[int]], onepass: bool, w: int }
+
+// The most DFA states built for one pattern (past it, a search that needs another state simulates).
+const max_states: int = 600
+
+// The most instruction visits spent building one pattern's DFA, which bounds the time `compile` spends on it.
+const max_build_steps: int = 150000
+
+// Tables saying there is no DFA.
+fn _no_tables() -> Tables {
+  return Tables { ok: false, w: 0, cls: [], pf: [], fnl: false, dt: [], starts: [], lk: [], tl: [], svl: [], onepass: false }
+}
+
+// Splits the byte classes in cls by a test on each byte; gives the number of classes now.
+fn _refine(mut cls: list[int], test: list[bool]) -> int {
+  var ids = repeat(-1, 512)
+  var n = 0
+  for b in 0..256 {
+    let k = cls[b] * 2 + (if test[b] { 1 } else { 0 })
+    if ids[k] < 0 {
+      ids[k] = n
+      n += 1
+    }
+    cls[b] = ids[k]
+  }
+  return n
+}
+
+// Whether assertion `kind` holds between context class `flag` (0 start of text, 1 after a line break, 2 after a
+// word byte, 3 other) and lookahead `la` (a byte, 256 end of text, 257 a line break that is the last byte).
+fn _holds_ctx(kind: int, flag: int, la: int) -> bool {
+  if kind == at_start { return flag == 0 }
+  if kind == at_end { return la >= 256 }
+  if kind == at_line_start { return flag <= 1 }
+  if kind == at_line_end { return la >= 256 || la == 10 }
+  if kind == at_text_end { return la == 256 }
+  let before = flag == 2
+  let after = la < 256 && _is_word(la)
+  if kind == at_word { return before != after }
+  return before == after
+}
+
+// Whether the byte-consuming instruction at pc takes byte b.
+fn _accepts(g: Prog, sets: list[bool], pc: int, b: int) -> bool {
+  let op = g.op[pc]
+  if op == op_byte { return b == g.ax[pc] }
+  if op == op_set { return sets[g.ax[pc] * 256 + b] }
+  if op == op_any { return b != 10 }
+  return true
+}
+
+// The state for (mode, context class, kernel), added if new; 0 (dead) for an anchored state with no thread;
+// -1 if the state limit is reached.
+fn _state(mut b: Builder, mode: int, flag: int, kern: list[int]) -> int {
+  if len(kern) == 0 && mode != 0 { return 0 }
+  let key = [mode, flag] + kern
+  let found = get(b.keys, key, -1)
+  if found >= 0 { return found }
+  if len(b.kern) >= max_states { return -1 }
+  if mode != 0 && len(kern) > 1 { b.onepass = false }
+  let id = len(b.kern)
+  b.keys[key] = id
+  push(b.mode, mode)
+  push(b.flag, flag)
+  push(b.kern, kern)
+  return id
+}
+
+// Appends a slot list to svl as a count and the slots, giving where it starts; -1 for an empty list.
+fn _record(mut svl: list[int], slots: list[int]) -> int {
+  if len(slots) == 0 { return -1 }
+  let at = len(svl)
+  push(svl, len(slots))
+  for x in slots { push(svl, x) }
+  return at
+}
+
+// The threads reached without consuming a byte from the kernel's instructions (and then from the start, if
+// `add0`), in priority order, as `_add` finds them: their instructions go to `leaves`, the kernel thread each came
+// from to `srcs` (-1 for the start) and the slots saved on the way to each to `paths`. Assertions are decided by
+// context class `flag` and lookahead `la`. Gives the visits made.
+fn _closure(g: Prog, kern: list[int], add0: bool, flag: int, la: int, mut mark: list[int], gen: int, mut leaves: list[int], mut srcs: list[int], mut paths: list[list[int]]) -> int {
+  var steps = 0
+  var stack: list[int] = []
+  var path: list[int] = []
+  let nroots = len(kern) + (if add0 { 1 } else { 0 })
+  for ri in 0..nroots {
+    let root = if ri < len(kern) { kern[ri] } else { 0 }
+    let src = if ri < len(kern) { ri } else { -1 }
+    push(stack, root)
+    while len(stack) > 0 {
+      let a = pop(stack)
+      if a < 0 {
+        let _ = pop(path)
+        continue
+      }
+      var pc = a
+      while true {
+        steps += 1
+        if mark[pc] == gen { break }
+        mark[pc] = gen
+        let op = g.op[pc]
+        if op == op_jmp {
+          pc = g.ax[pc]
+        } else if op == op_split {
+          push(stack, g.bx[pc])
+          pc = g.ax[pc]
+        } else if op == op_save {
+          push(stack, -1)
+          push(path, g.ax[pc])
+          pc += 1
+        } else if op == op_assert {
+          if !_holds_ctx(g.ax[pc], flag, la) { break }
+          pc += 1
+        } else {
+          push(leaves, pc)
+          push(srcs, src)
+          push(paths, path)
+          break
+        }
+      }
+    }
+  }
+  return steps
+}
+
+// Builds the DFA of a program ahead of time: every state reachable from the start states of the three modes
+// (0 search: a new thread starts at each position until a match is found; 1 anchored: one thread from the start,
+// and a match cuts off the threads of lower priority; 2 anchored to the end: matches count only at the end of the
+// text and cut nothing), with each state's kernel in the simulation's priority order, so that the DFA finds the
+// same match end as the simulation. Gives no DFA for a program with empty-loop checks (whose threads depend on their
+// slots) or a large one; stops adding states at a limit (searches that reach a missing one then simulate).
+fn _build(g: Prog, sets: list[bool], anchored: bool) -> Tables {
+  let np = len(g.op)
+  if np > 5000 { return _no_tables() }
+  var need_start = false
+  var need_nl = false
+  var need_word = false
+  var need_eol = false
+  var fnl = false
+  var la_matters = false
+  for pc in 0..np {
+    let op = g.op[pc]
+    if op == op_loop { return _no_tables() }
+    if op == op_assert {
+      let k = g.ax[pc]
+      if k == at_start { need_start = true }
+      if k == at_line_start {
+        need_start = true
+        need_nl = true
+      }
+      if k == at_word || k == at_not_word { need_word = true }
+      if k == at_line_end { need_eol = true }
+      if k == at_end { fnl = true }
+      if k != at_start && k != at_line_start { la_matters = true }
+    }
+  }
+  var pf = repeat(3, 257)
+  if need_start { pf[256] = 0 }
+  for b in 0..256 {
+    if need_nl && b == 10 {
+      pf[b] = 1
+    } else if need_word && _is_word(b) {
+      pf[b] = 2
+    }
+  }
+  var cls = repeat(0, 256)
+  var ncls = 1
+  var seen_set = repeat(false, len(sets) / 256)
+  var seen_byte = repeat(false, 256)
+  var test = repeat(false, 256)
+  for pc in 0..np {
+    let op = g.op[pc]
+    if op == op_set && !seen_set[g.ax[pc]] {
+      seen_set[g.ax[pc]] = true
+      for b in 0..256 { test[b] = sets[g.ax[pc] * 256 + b] }
+      ncls = _refine(cls, test)
+    } else if op == op_byte {
+      seen_byte[g.ax[pc]] = true
+    } else if op == op_any || op == op_anynl {
+      for b in 0..256 { test[b] = b == 10 }
+      ncls = _refine(cls, test)
+    }
+  }
+  if need_eol || need_nl {
+    for b in 0..256 { test[b] = b == 10 }
+    ncls = _refine(cls, test)
+  }
+  if need_word {
+    for b in 0..256 { test[b] = _is_word(b) }
+    ncls = _refine(cls, test)
+  }
+  for b in 0..256 {
+    if seen_byte[b] {
+      cls[b] = ncls
+      ncls += 1
+    }
+  }
+  var ids = repeat(-1, ncls)
+  ncls = 0
+  for b in 0..256 {
+    if ids[cls[b]] < 0 {
+      ids[cls[b]] = ncls
+      ncls += 1
+    }
+    cls[b] = ids[cls[b]]
+  }
+  var rep = repeat(-1, ncls)
+  for b in 0..256 { if rep[cls[b]] < 0 { rep[cls[b]] = b } }
+  let w = ncls + 2
+  var flags_used = repeat(false, 4)
+  for b in 0..257 { flags_used[pf[b]] = true }
+  var bd = Builder { keys: {}, mode: [1], flag: [3], kern: [[]], onepass: true, w: w }
+  var starts = repeat(0, 12)
+  for mode in 0..3 {
+    for f in 0..4 {
+      if flags_used[f] {
+        let m = if mode == 0 && anchored { 1 } else { mode }
+        let k: list[int] = if m == 0 { [] } else { [0] }
+        let id = _state(bd, m, f, k)
+        starts[mode * 4 + f] = _code(bd, id, 0)
+      }
+    }
+  }
+  var cv: list[int] = []
+  var cl: list[int] = []
+  var tl: list[int] = []
+  var svl: list[int] = []
+  var mark = repeat(-1, np)
+  var gen = 0
+  var steps = 0
+  var s = 0
+  while s < len(bd.kern) {
+    let mode = bd.mode[s]
+    let flag = bd.flag[s]
+    let kern = bd.kern[s]
+    if s == 0 {
+      for c in 0..w {
+        push(cv, 2)
+        push(cl, -1)
+      }
+      push(tl, 0)
+      push(tl, -2)
+      push(tl, -1)
+      s += 1
+      continue
+    }
+    let nkinds = if la_matters { 5 } else { 1 }
+    var kdone = repeat(false, nkinds)
+    let no_ints: list[int] = []
+    let no_paths: list[list[int]] = []
+    var kleaves = repeat(no_ints, nkinds)
+    var ksrcs = repeat(no_ints, nkinds)
+    var kpaths = repeat(no_paths, nkinds)
+    for c in 0..w {
+      if steps > max_build_steps || (c == w - 1 && !fnl) {
+        push(cv, -1)
+        push(cl, -1)
+        continue
+      }
+      let la = if c < ncls { rep[c] } else if c == ncls { 256 } else { 257 }
+      let byte = if la == 257 { 10 } else { la }
+      let kind = if !la_matters { 0 } else if la >= 256 { la - 253 } else if la == 10 { 2 } else if _is_word(la) { 1 } else { 0 }
+      if !kdone[kind] {
+        gen += 1
+        var leaves: list[int] = []
+        var srcs: list[int] = []
+        var paths: list[list[int]] = []
+        steps += _closure(g, kern, mode == 0, flag, la, mark, gen, leaves, srcs, paths)
+        kleaves[kind] = leaves
+        ksrcs[kind] = srcs
+        kpaths[kind] = paths
+        kdone[kind] = true
+      }
+      let leaves = kleaves[kind]
+      let srcs = ksrcs[kind]
+      let paths = kpaths[kind]
+      var live = false
+      for pc in leaves {
+        if g.op[pc] == op_match {
+          if mode != 2 || la == 256 { live = true }
+        } else if la != 256 && _accepts(g, sets, pc, byte) {
+          live = true
+        }
+        if live { break }
+      }
+      if !live {
+        var code = 2
+        if mode == 0 && la != 256 {
+          let nx = _state(bd, 0, pf[byte], no_ints)
+          code = if nx < 0 { -1 } else { _code(bd, nx, 0) }
+        }
+        push(cv, code)
+        push(cl, if code < 0 { -1 } else { 0 })
+        continue
+      }
+      var nk: list[int] = []
+      var kids: list[int] = []
+      var bit = 0
+      var saves = 0
+      var msrc = -2
+      var msv = -1
+      for i in 0..len(leaves) {
+        let pc = leaves[i]
+        if g.op[pc] == op_match {
+          if mode == 2 && la != 256 { continue }
+          bit = 1
+          msrc = srcs[i]
+          msv = _record(svl, paths[i])
+          break
+        }
+        if la != 256 && _accepts(g, sets, pc, byte) {
+          push(nk, pc + 1)
+          push(kids, srcs[i])
+          push(kids, _record(svl, paths[i]))
+          if len(paths[i]) > 0 { saves = 4 }
+        }
+      }
+      var nx = 0
+      if la != 256 {
+        let nmode = if bit == 1 && mode == 0 { 1 } else { mode }
+        nx = _state(bd, nmode, pf[byte], nk)
+      }
+      if nx >= 0 {
+        push(cv, _code(bd, nx, bit + saves))
+        push(cl, len(tl))
+        push(tl, len(nk))
+        for x in kids { push(tl, x) }
+        push(tl, msrc)
+        push(tl, msv)
+      } else {
+        push(cv, -1)
+        push(cl, -1)
+      }
+    }
+    s += 1
+  }
+  return Tables { ok: true, w: w, cls: cls, pf: pf, fnl: fnl, dt: cv, starts: starts, lk: cl, tl: tl, svl: svl, onepass: bd.onepass }
+}
+
+// A state as a DFA entry names it: where its row begins * 8, plus 2 if it is the dead state or a search state
+// with no live thread, plus the other flag bits given.
+fn _code(b: Builder, id: int, bits: int) -> int {
+  let special = id == 0 || (b.mode[id] == 0 && len(b.kern[id]) == 0)
+  return id * b.w * 8 + (if special { 2 } else { 0 }) + bits
+}
+
+// The same regex with every shortcut turned off (no DFA, required literal or length check), so that it matches
+// by the simulation alone: for tests that compare the fast paths with it.
+fn _reference(re: Regex) -> Regex {
+  var r = re
+  r.dfa = false
+  r.onepass = false
+  r.req = ""
+  r.minlen = 0
+  return r
 }

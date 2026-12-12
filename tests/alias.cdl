@@ -1,66 +1,45 @@
-struct Row { name: text, tags: list[text] }
-struct Big { rows: list[Row], names: list[text], index: map[text, list[text]], n: int, f1: int, f2: int, f3: int, f4: int, f5: int, f6: int, f7: int, f8: int, f9: int, f10: int, f11: int, f12: int, f13: int, f14: int, f15: int }
-
-fn fresh() -> Big {
-  var b = Big { rows: [], names: [], index: {}, n: 0, f1: 0, f2: 0, f3: 0, f4: 0, f5: 0, f6: 0, f7: 0, f8: 0, f9: 0, f10: 0, f11: 0, f12: 0, f13: 0, f14: 0, f15: 0 }
-  for i in 0..4 {
-    let name = "row" + str(i)
-    push(b.rows, Row { name: name, tags: [name + "a", name + "b"] })
-    push(b.names, name + "!")
-    b.index[name] = [name + "x", name + "y"]
-  }
-  return b
+struct Box { items: list[int], name: text }
+context mut log: list[int] = []
+context mut held: list[Box] = []
+fn total(xs: list[int]) -> int {
+  push(log, len(xs))
+  var t = 0
+  for x in xs { t += x }
+  return t + len(log)
 }
-
-// Throws away everything `b` holds, then reads what it was lent beside it.
-fn wipe_then_read(mut b: Big, r: Row, names: list[text], tags: list[text]) -> text {
-  b.rows = []
-  b.names = []
-  b.index = {}
-  b.n += 1
-  let junk = [repeat("z", 40), repeat("y", 40), repeat("x", 40)]
-  return r.name + " " + join(r.tags, ",") + " " + join(names, ",") + " " + join(tags, ",") + " " + str(len(junk))
+fn keep(b: Box) -> int {
+  push(held, b)
+  held[0].items[0] = 99
+  return b.items[0] + len(held)
 }
-
-// Passes on what it was lent, in a call that changes its own mut parameter.
-fn pass_on(mut b: Big, r: Row, names: list[text], tags: list[text]) -> text {
-  return wipe_then_read(b, r, names, tags)
+fn grow(mut xs: list[int]) -> int {
+  push(xs, 7)
+  return len(xs)
 }
-
-fn from_loop(mut b: Big) -> list[text] {
-  var out: list[text] = []
-  for r in b.rows {
-    push(out, pass_on(b, r, b.names, r.tags))
-  }
-  return out
+fn both(a: list[int], n: int) -> int { return len(a) * 100 + n }
+fn deep(b: Box, n: int) -> int {
+  if n == 0 { return len(b.items) }
+  var c = b
+  push(c.items, n)
+  return deep(c, n - 1) + len(b.items)
 }
-
-fn from_let(mut b: Big) -> text {
-  let r = b.rows[1]
-  let ns = b.names
-  let ts = b.index["row2"]
-  return pass_on(b, r, ns, ts)
-}
-
-fn from_parts(mut b: Big) -> text {
-  return pass_on(b, b.rows[2], b.names, b.rows[3].tags)
-}
-
-fn lent_twice(mut b: Big, r: Row) -> text {
-  let again = r
-  return pass_on(b, again, again.tags, r.tags)
-}
-
 fn main() {
-  var a = fresh()
-  print(from_loop(a), a.n, len(a.rows))
-  var b = fresh()
-  print(from_let(b), b.n)
-  var c = fresh()
-  print(from_parts(c), c.n)
-  var d = fresh()
-  print(lent_twice(d, d.rows[0]), d.n)
-  var e = fresh()
-  let keep = e
-  print(pass_on(e, keep.rows[1], keep.names, e.rows[0].tags), len(keep.rows), len(e.rows))
+  with log = [], held = [] { go() }
+}
+fn go() {
+  let l = log
+  print(total(l))
+  print(total(log))
+  var b = Box { items: [1, 2, 3], name: "b" }
+  print(keep(b))
+  print(b.items[0])
+  b.items[0] = 5
+  print(held[0].items[0])
+  var xs = [1, 2]
+  print(both(xs, grow(xs)))
+  print(deep(b, 4))
+  print(total(b.items))
+  let f = |q: Box| keep(q) + total(q.items)
+  print(f(b))
+  print(len(held))
 }

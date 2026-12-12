@@ -1854,7 +1854,7 @@ impl Parser {
                     let v = p.arm_value()?;
                     p.skip_nl();
                     if !p.is_sym("}") {
-                        return Err(format!("line {}: as a value, each branch of `if` is one expression: `if c {{ a }} else {{ b }}`", p.line()));
+                        return Err(format!("line {}: as a value, each branch of `if` is one expression: `if c {{ a }} else {{ b }}`. (An `if` statement cannot come before the value of a `match` arm: only `let` lines and calls can; do that work before the `match` or in a function)", p.line()));
                     }
                     p.p += 1;
                     Ok(v)

@@ -1326,12 +1326,29 @@ static int64_t tr_seek(const tr_text *t, const tr_text *s, int64_t from) {
   if (from < 0) from = 0;
   if (s->len == 0) return from <= t->len ? from : -1;
   int64_t last = t->len - s->len;
+  if (s->len == 1) {
+    const char *p = from <= last ? memchr(t->d + from, s->d[0], (size_t)(last + 1 - from)) : 0;
+    return p ? p - t->d : -1;
+  }
+  /* (By the first two bytes at once: a common first byte alone would stop
+   * the fast scan every few bytes.) */
+  uint16_t want;
+  memcpy(&want, s->d, 2);
+  const char *d = t->d;
   while (from <= last) {
-    const char *p = memchr(t->d + from, s->d[0], (size_t)(last + 1 - from));
+    const char *p = memchr(d + from, s->d[0], (size_t)(last + 1 - from));
     if (!p) return -1;
-    from = p - t->d;
-    if (memcmp(p, s->d, (size_t)s->len) == 0) return from;
-    from++;
+    from = p - d;
+    /* A run of near misses: step through it without the calls. */
+    for (int miss = 0; from <= last; from++) {
+      uint16_t got;
+      memcpy(&got, d + from, 2);
+      if (got == want) {
+        if (memcmp(d + from, s->d, (size_t)s->len) == 0) return from;
+      } else if (d[from] != s->d[0] && ++miss > 16) {
+        break;
+      }
+    }
   }
   return -1;
 }

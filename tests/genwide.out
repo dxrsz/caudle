@@ -1,0 +1,7 @@
+[Pager { items: [1, 2], n: 1, total: 3 }, Pager { items: [3, 4], n: 2, total: 3 }, Pager { items: [5], n: 3, total: 3 }] [5]
+[Pager { items: ["x1", "y2"], n: 1, total: 2 }, Pager { items: ["z3"], n: 2, total: 2 }] ["z3"]
+[Pager { items: [[1.5]], n: 1, total: 2 }, Pager { items: [[2.5]], n: 2, total: 2 }]
+[Pager { items: [7, 8, 9], n: 1, total: 4 }, Pager { items: [7], n: 2, total: 4 }, Pager { items: [], n: 3, total: 4 }, Pager { items: [8, 9], n: 4, total: 4 }]
+[Pager { items: ["p1", "q2"], n: 1, total: 4 }, Pager { items: ["p1"], n: 2, total: 4 }, Pager { items: [], n: 3, total: 4 }, Pager { items: ["q2"], n: 4, total: 4 }]
+[(["a1"], 0), (["a1", "b2"], 1)] [([true], 0), ([true, false], 1)]
+[Slot { key: "k!", value: 2.5 }, Slot { key: "l!", value: 2.5 }] [Slot { key: "m!", value: "t3" }] [Slot { key: "n!", value: [1, 2] }]
