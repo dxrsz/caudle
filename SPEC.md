@@ -66,6 +66,8 @@ Develop with `put`, `test` and `run`; `build` once, when done. `put` checks and 
 - `fn name(p: T, mut q: U) -> R { ... }`. Parameter types required; no `-> R` means it returns nothing (then `return` takes no value). At most 16 parameters.
 - A function returning a value must `return` (or `fault`) on every path. A final `match` whose arms all return is enough.
 - `struct Name { f: T, ... }` (at most 64 fields), `enum Name { A, B(x: T) }`, `const name: T = literal`, `context name: T = literal`, `test name { ... }`.
+- `derive json Name` (a line among definitions) writes `name_to_json(x: Name) -> json::Value` and `name_from_json(v: json::Value) -> result[Name]` (`HttpReply`: `http_reply_to_json`), for `Name` and every struct or enum it holds. They are rewritten whenever the type changes.
+- Derived JSON: a struct is an object; an `option` field may be absent or `null`; an enum variant is `"A"` or `{"B": {"x": 1}}`; a tuple is an array; a map (text or int keys) is an object.
 - Functions, variables, constants, scopes start lowercase or `_`; structs, enums, variants start uppercase.
 - Definitions refer to each other in any order; recursion is fine. No globals: pass state, or use a context.
 - Your definition named like a built-in replaces it (in its scope and below); `@name(...)` calls the built-in. Do not name a function `expect`.

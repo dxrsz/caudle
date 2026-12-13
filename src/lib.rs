@@ -16,6 +16,7 @@ pub mod embed;
 pub mod cgen;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod db;
+pub mod derive;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod features;
 #[cfg(not(target_arch = "wasm32"))]

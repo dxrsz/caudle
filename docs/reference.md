@@ -1323,6 +1323,45 @@ function cannot):
 the scope's name: `json::parse(t)`, `date::iso(d)`. `caudle index std::json`
 lists a module with a line about each function.
 
+### JSON for a struct or enum
+
+`derive json Name`, on a line of its own among definitions, has the tool
+write two functions beside `Name`:
+
+```
+struct Pos { line: int, col: int }
+enum Tok { Word(text: text, at: Pos), Num(value: float), End }
+struct Doc { title: text, toks: list[Tok], first: option[Pos] }
+
+derive json Doc
+
+fn save(d: Doc) -> text {
+  return json::to_text(doc_to_json(d))
+}
+
+fn load(t: text) -> result[Doc] {
+  return doc_from_json(json::parse(t)?)
+}
+```
+
+- The functions are `doc_to_json(x: Doc) -> json::Value` and
+  `doc_from_json(v: json::Value) -> result[Doc]`: the type's name in lower
+  case with `_` between its words, in the type's scope.
+- The types `Doc` holds (`Tok`, `Pos`) get theirs too, unless the program
+  already has functions of those names.
+- They are ordinary definitions: `caudle show doc_from_json` prints one. The
+  comment above each says it is derived. When a `put` changes the type, they
+  are written again in the same write; a derived function edited by hand is
+  overwritten then (remove its comment's first words to keep the edit).
+- The form: a struct is an object of its fields; an `option` is the value or
+  `null`, and as a field may be absent; a list or tuple is an array; a map
+  with text or int keys is an object; an enum variant with no fields is its
+  name as a text, and any other is `{"Word": {"text": "x", "at": {...}}}`.
+- An error from reading names the field: `first: col: expected a whole
+  number but found the text "x"`.
+- Refused, with what to write instead: a type that holds a function, a
+  `result`, a `big`, a `rust type`, a map with other keys, or type parameters.
+
 | Module | What it has |
 |---|---|
 | `json::` | `Value` (an enum: `Null`, `Bool`, `Int`, `Float`, `Text`, `Array`, `Object`); `parse(t) -> result[Value]`; `to_text(v)`, `pretty(v, indent)`; `get(v, key)`, `item(v, i)`, `at(v, "a.b[2].c")`, each a `result`; `as_int`, `as_float`, `as_text`, `as_bool`, `as_list`; `has`, `keys`, `length`, `kind`; `obj()`, `arr()`, `num(n)`, `decimal(x)`, `string(t)`, `boolean(b)`, `null()`, `array(items)`; `set(mut v, key, value)`, `push(mut v, item)`; `equal(a, b)`. |

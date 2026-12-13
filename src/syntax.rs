@@ -2198,12 +2198,16 @@ thread_local! {
     /// line set apart from any definition (the first line of each run, and
     /// how many lines). They belong to nothing, and are not kept.
     pub static APART: std::cell::RefCell<Vec<(u32, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// From the last `parse_items`: each `derive json Name` line's type (in
+    /// full) and line.
+    pub static DERIVES: std::cell::RefCell<Vec<(String, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Parses any number of definitions. Comment lines directly above a
 /// definition are kept as its documentation.
 pub fn parse_items(src: &str) -> R<Vec<Item>> {
     APART.with(|a| a.borrow_mut().clear());
+    DERIVES.with(|d| d.borrow_mut().clear());
     let mut p = Parser { toks: lex(src)?, p: 0, field: false, scope: String::new(), tparams: Vec::new(), stray: Vec::new(), inner: Vec::new() };
     p.inner = INNER.with(|c| std::mem::take(&mut *c.borrow_mut()));
     // `n // 2` is integer division in Python and a comment here, which
@@ -2280,6 +2284,22 @@ pub fn parse_items(src: &str) -> R<Vec<Item>> {
             };
             if !matches!(p.peek(), Tok::Nl | Tok::Eof | Tok::Comment(_)) {
                 return p.err("the end of the line after `scope NAME`");
+            }
+            continue;
+        }
+        // `derive json Name, Other`: definitions the tool writes (see `derive`).
+        if p.is_kw("derive") && matches!(p.toks.get(p.p + 1), Some((Tok::Ident(w), _)) if w == "json") && matches!(p.toks.get(p.p + 2), Some((Tok::Ident(_), _))) {
+            let line = p.line();
+            p.p += 2;
+            loop {
+                let name = p.def_name("the name of a struct or enum")?;
+                DERIVES.with(|d| d.borrow_mut().push((name, line)));
+                if !p.eat(",") {
+                    break;
+                }
+            }
+            if !matches!(p.peek(), Tok::Nl | Tok::Eof | Tok::Comment(_)) {
+                return p.err("the end of the line after `derive json NAME`");
             }
             continue;
         }

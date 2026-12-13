@@ -3166,6 +3166,9 @@ wrong for `x = f(x)` where `f` is a function of the program; `return
 fault(...)` is accepted; `map_err` works on a plain `result`; a failed
 `expect a && b` names the part that failed and shows its sides.
 
-Not fixed yet: no derived JSON for structs and enums (the biggest cost); no
-documented way to stop `http::serve`; an `if` before the value in a `match`
+Added after: `derive json Name` writes `name_to_json` and `name_from_json`
+for a struct or enum and the types it holds, as ordinary definitions that
+are written again whenever the type changes. Not yet measured in a session.
+
+Not fixed yet: no documented way to stop `http::serve`; an `if` before the value in a `match`
 arm used as a value; the directory a test runs in is not documented.

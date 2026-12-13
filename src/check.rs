@@ -1108,7 +1108,7 @@ pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
 
 /// The name of the function that compares (`eq`) or writes (`str`) values
 /// of a `rust type`: `Version` in scope `semver::` has `semver::version_eq`.
-fn hook_name(ty: &str, what: &str) -> String {
+pub fn hook_name(ty: &str, what: &str) -> String {
     let leaf = crate::syntax::leaf(ty);
     let mut snake = String::new();
     for (i, c) in leaf.chars().enumerate() {

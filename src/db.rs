@@ -469,6 +469,60 @@ impl Db {
         }
         let mut items = parse_items(text).map_err(|e| format!("syntax error, {e}\nnothing was changed"))?;
         let apart: Vec<(u32, usize)> = APART.with(|a| a.borrow().clone());
+        // `derive json Name` lines, and every struct or enum here whose
+        // derived functions are in the program already: those functions
+        // are written (again) from the type as it now is, with those of
+        // the types it holds that have none.
+        {
+            let mut work: Vec<(String, u32)> = crate::syntax::DERIVES.with(|d| std::mem::take(&mut *d.borrow_mut()));
+            // (Only a definition that has been read has its comment.)
+            let hooks: Vec<usize> = items.iter().filter(|i| matches!(i.kind, ItemKind::Struct(_) | ItemKind::Enum(_))).filter_map(|i| self.names.get(&crate::check::hook_name(&i.name, "to_json")).copied()).collect();
+            self.load(&hooks)?;
+            let derived = |db: &Db, f: &str| db.names.get(f).is_some_and(|id| db.defs[id].item.doc.first().is_some_and(|c| c.trim_start().starts_with(crate::derive::MARK)));
+            for i in &items {
+                if matches!(i.kind, ItemKind::Struct(_) | ItemKind::Enum(_)) && derived(self, &crate::check::hook_name(&i.name, "to_json")) {
+                    work.push((i.name.clone(), i.line));
+                }
+            }
+            let mut names: std::collections::HashSet<String> = self.names.keys().cloned().collect();
+            names.extend(items.iter().map(|i| i.name.clone()));
+            let mut done: Vec<String> = Vec::new();
+            let mut extra = Vec::new();
+            while let Some((name, line)) = work.pop() {
+                if done.contains(&name) {
+                    continue;
+                }
+                done.push(name.clone());
+                let item = match items.iter().find(|i| i.name == name) {
+                    Some(i) => i.clone(),
+                    None => match self.names.get(&name) {
+                        Some(id) => {
+                            let id = *id;
+                            self.load(&[id])?;
+                            self.defs[&id].item.clone()
+                        }
+                        None => return Err(format!("line {line}: `derive json {name}`: there is no struct or enum `{name}`\nnothing was changed")),
+                    },
+                };
+                let d = crate::derive::json(&item).map_err(|e| format!("line {line}: {e}\nnothing was changed"))?;
+                let mut made = parse_items(&d.text).map_err(|e| format!("line {line}: `derive json {name}` wrote what does not read back ({e}): this is a fault in the tool\nnothing was changed"))?;
+                for m in &mut made {
+                    m.line = line;
+                }
+                extra.extend(made);
+                // (A type it holds: derived too, unless the program has
+                // functions for it that someone wrote.)
+                for n in d.needs {
+                    let Some(full) = lookup(&names, scope_of(&name), &n) else { continue };
+                    let f = crate::check::hook_name(&full, "to_json");
+                    if !names.contains(&f) {
+                        work.push((full, line));
+                    }
+                }
+            }
+            items.retain(|i| !extra.iter().any(|x| x.name == i.name) || !i.doc.first().is_some_and(|c| c.trim_start().starts_with(crate::derive::MARK)));
+            items.extend(extra);
+        }
         if items.is_empty() {
             return Err("no definitions found in the input".into());
         }
