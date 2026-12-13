@@ -2134,13 +2134,16 @@ fn command(db: &mut Db, cmd: &str, rest: &[String]) -> R<()> {
             println!("{}", wasm::build(db, Path::new(dir), &rest[2..])?);
         }
         "build" => {
-            let quick = rest.iter().any(|a| a == "--quick");
-            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--quick").collect();
-            let [flag, out] = rest.as_slice() else { return Err("usage: caudle build -o FILE [--quick]".into()) };
+            // In parts, at once, unless asked for as one unit: `--whole`
+            // takes several times as long and is sometimes faster to run.
+            // (`--quick` was the name for what is now the usual way.)
+            let whole = rest.iter().any(|a| a == "--whole");
+            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--quick" && *a != "--whole").collect();
+            let [flag, out] = rest.as_slice() else { return Err("usage: caudle build -o FILE [--whole]".into()) };
             if *flag != "-o" {
-                return Err("usage: caudle build -o FILE [--quick]".into());
+                return Err("usage: caudle build -o FILE [--whole]".into());
             }
-            native::QUICK.store(quick, std::sync::atomic::Ordering::Relaxed);
+            native::QUICK.store(!whole, std::sync::atomic::Ordering::Relaxed);
             build(db, Path::new(out))?;
         }
         other => return Err(format!("unknown command `{other}`; run `caudle help`")),

@@ -3207,7 +3207,10 @@ path handling. Both agents got the same specification and were scored on
 | Tokens written | 31k | 35k | 50k | 49k |
 | Tools running | 1:50 | 3:28 | 0:59 | 0:54 |
 | of which release builds | 1:19 (1) | 2:40 (2) | 0:32 (2) | 0:34 (6) |
-| Tests added | 53 | 66 | 14 | 18 |
+| Test definitions added | 53 | 66 | 13 | 16 |
+| Checks in them (Rust: counted roughly) | 53 | 66 | 67 | 103 |
+| Feature code written, characters | 13.5k | 12.6k | 16.6k | 16.6k |
+| All code typed in the session, characters | 30k | 37k | 48k | 46k |
 | Compiler refusals | 0 | 0 | 2 | 1 |
 
 What this shows, and does not:
@@ -3223,6 +3226,18 @@ What this shows, and does not:
   build: about 80 s each, against about 6 s for an incremental
   `cargo build --release`. The second Caudle run built twice and lost its
   lead there. The build is the thing to fix.
+- The finished Caudle change is about a fifth smaller than the Rust one,
+  which explains only a small part of the gap in what was typed: the Rust
+  agents typed about 1.9 times their final code and ran about twice the
+  volume of reading commands, the Caudle agents about 1.4 to 1.7 times.
+  The Caudle codebase was itself written by the same model an hour before;
+  jaq is a person's, with a trait-heavy design. That may account for some
+  of the thinking time, and two runs cannot separate it from the language.
+- The Rust agents wrote as many checks as the Caudle ones, in fewer and
+  longer test functions, as jaq's own tests are written.
+- After these runs the release build was changed to compile in parts by
+  default (9 s for this program instead of 78 s, same speed on five
+  filters timed); the runs above used the old build.
 - The specification contradicted itself (whether `else` needs a `;`); all
   four agents noticed and accepted both forms.
 

@@ -35,7 +35,12 @@
 #ifdef TR_STATIC
 /* TR_EXTERN: a linked Rust library calls into the runtime, so its functions
  * must be visible to the linker. */
-#ifdef TR_EXTERN
+#if defined(TR_EXTERN) && defined(TR_PARTS) && TR_PIECE != 0
+/* (Of a program in parts, the Rust library calls part 0's; the other
+ * parts have copies of their own, as they do without Rust.) */
+#define API static
+#define HOT static
+#elif defined(TR_EXTERN)
 #define API
 #define HOT
 #else
@@ -614,7 +619,11 @@ static void tr_mem_init(void) {
   if (getenv("CAUDLE_RC_STATS")) atexit(tr_mem_report);
   const char *copies = getenv("CAUDLE_COPY_STATS");
   if (copies && strcmp(copies, "0") != 0) atexit(tr_copy_report);
+#ifndef TR_STATIC
+  /* (A built program is someone's tool: it says nothing of its own on
+   * stderr. `caudle run` of the same program gives the note.) */
   else if (!copies) atexit(tr_copy_note);
+#endif
 #endif
 }
 

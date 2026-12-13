@@ -50,7 +50,7 @@ caudle --db p.db build -o prog    # native binary
 | `test [NAME...]` | Run tests whose result could have changed (every write does this). `--all`, `--list`, `--uncovered`. |
 | `run [-- ARG...]` | Run `main`, no build needed. `--limit SECS` faults after that long. `--built`: build first (tasks then run in parallel). `--lines` profiles (`caudle help perf`). |
 | `warm` | Compile everything now. `run` interprets definitions changed since the last compile, then compiles them afterwards (`--no-warm`: never); before timing a run, `warm` or `build`. |
-| `build -o FILE` | Native program. `--quick`: built about 3x sooner (unchanged parts are reused), code usually as fast, sometimes much slower: use while iterating, not to measure. |
+| `build -o FILE` | Native program. A large one is compiled in parts, at once, and unchanged parts are reused. `--whole`: as one unit, several times slower to build, sometimes faster to run: use it to measure. |
 
 Develop with `put`, `test` and `run`; `build` once, when done. `put` checks and runs the affected tests; `run` needs no build and runs every program a build does (tasks, sockets, files), with the same results. Build earlier only to measure speed or to hand over a binary.
 

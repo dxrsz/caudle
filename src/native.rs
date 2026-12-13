@@ -105,9 +105,13 @@ fn in_parts(src: &Path, out: &Path, extra: &[String]) -> R<bool> {
         Ok(_) => true,
         Err(_) => QUICK.load(std::sync::atomic::Ordering::Relaxed),
     };
-    if !asked || !extra.iter().all(|x| x.starts_with("-D")) {
+    if !asked {
         return Ok(false);
     }
+    // (What is not a definition for the compiler is for the linker: the
+    // program's Rust code, and what that needs.)
+    let (extra, link): (Vec<String>, Vec<String>) = extra.iter().cloned().partition(|x| x.starts_with("-D"));
+    let extra = &extra[..];
     let text = std::fs::read_to_string(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let parts: usize = text.lines().last().and_then(|l| l.strip_prefix("// parts ")).and_then(|n| n.parse().ok()).unwrap_or(1);
     // (A build that counts lines for the profiler is compiled whole.)
@@ -169,7 +173,7 @@ fn in_parts(src: &Path, out: &Path, extra: &[String]) -> R<bool> {
         return Err(format!("C compiler failed{}:\n{said}", culprit(&said)));
     }
     let mut cmd = Command::new(cc());
-    cmd.arg("-o").arg(out).args(&objects).arg("-lm");
+    cmd.arg("-o").arg(out).args(&objects).args(&link).arg("-lm");
     if cfg!(target_os = "macos") {
         cmd.arg("-Wl,-stack_size,0x20000000");
     } else {
