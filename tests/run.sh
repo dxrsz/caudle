@@ -1402,8 +1402,8 @@ r4 'fn main() {\n  let t = task::spawn(|| 41 + 2)\n  print(task::join(t))\n}\n' 
 reg $? "and builds it again when something did"
 r4 'fn f(r: result) -> int {\n  match r {\n    ok(x) { return 1 }\n    err(e) { return len(e) }\n  }\n}\n' 2>&1 | grep -q "the arm names nothing: .ok { ... }."
 reg $? "an arm that names what a plain result does not hold is told how to write it"
-r4 'fn pick(r: result[int]) -> int {\n  match r {\n    ok(v) { return v }\n    err(e) { return fault(e) }\n  }\n}\n' 2>&1 | grep -q "write .fault(...). without .return."
-reg $? "return fault(...) is refused with what to write"
+r4 'fn pick(r: result[int]) -> int {\n  match r {\n    ok(v) { return v }\n    err(e) { return fault(e) }\n  }\n}\n' 2>&1 | grep -q "^checked"
+reg $? "return fault(...) is accepted as fault(...)"
 # Two tasks each feeding a program its input: neither holds the other's pipes open.
 r4 'fn feed(w: text) -> text {\n  match proc::run_with(["cat"], w) {\n    ok(o) { return str(o.code) + " " + o.out }\n    err(e) { return "err " + e }\n  }\n}\nfn main() {\n  let a = task::spawn(|| feed("c"))\n  let b = task::spawn(|| feed("d"))\n  print(task::join(a) + task::join(b))\n}\n' > /dev/null
 [ "$("$T" --db "$W/r4.db" run --limit 20 2>&1)" = "0 c0 d" ]
@@ -1452,6 +1452,12 @@ out=$(r4 "enum Why { Missing, Busy }\nfn pick(n: int) -> result[int, Why] {\n  i
 
 r4 'fn fill(c: chan::Chan[int], n: int) {\n  for i in 0..n { chan::send(c, i) }\n}\nfn main() {\n  let c: chan::Chan[int] = chan::bounded(8)\n  let t = task::run(|| fill(c, 5))\n  print(task::join(t), chan::recv(c), chan::recv(c))\n}\n' > /dev/null; [ "$("$T" --db "$W/r4.db" run 2>&1)" = "true some(0) some(1)" ]; reg $? "a task that gives nothing can be run and joined"
 r4 'fn main() {\n  let t = clock()\n  match proc::run_within(["sh", "-c", "while :; do echo x; done"], "", 0.5) {\n    ok(o) { print(o.code, len(o.out) > 0, clock() - t < 5.0) }\n    err(m) { print(m) }\n  }\n}\n' > /dev/null; [ "$("$T" --db "$W/r4.db" run --limit 20 2>&1)" = "124 true true" ]; reg $? "run_within ends a process that never stops writing"
+
+r4 'fn wake(n: int, ws: list[int]) -> list[int] {\n  var keep: list[int] = []\n  for w in ws { if w > n { push(keep, w) } else { print("woke", w) } }\n  return keep\n}\nfn main() {\n  var waiters: list[int] = []\n  for i in 0..5 {\n    if i % 2 == 0 { push(waiters, i + 2) }\n    waiters = wake(i, waiters)\n  }\n}\n' | grep -q 'never read'; [ $? = 1 ]; reg $? "a variable given to a function of the program and set from its result is read"
+r4 'fn main() {\n  var n = 0\n  for i in 0..5 { n = n + i }\n}\n' | grep -q '`n` is changed but never read'; reg $? "a variable only ever added to is still noted as never read"
+r4 'enum E { Io(m: text) }\nfn save(b: bool) -> result {\n  if b { return ok() }\n  return err("disk full")\n}\nfn store(b: bool) -> result[ok, E] {\n  map_err(save(b), |m| E.Io(m))?\n  return ok()\n}\nfn pick(n: int) -> int {\n  if n > 0 { return n }\n  return fault("not positive: " + str(n))\n}\nfn main() {\n  print(store(true), store(false), pick(3))\n  print(pick(0))\n}\n' > /dev/null; "$T" --db "$W/r4.db" warm --quiet
+for way in "--interp --no-warm" "--no-warm"; do [ "$("$T" --db "$W/r4.db" run $way 2>&1 | head -2 | tr '\n' ' ')" = 'ok() err(E.Io("disk full")) 3 fault: not positive: 0 ' ]; reg $? "map_err of a plain result, and return fault(...) [$way]"; done
+out=$(r4 'struct P { m: map[text, int] }\ntest t {\n  let xs = [1, 2]\n  let name = "bo"\n  expect len(xs) == 2 && name == "al" && xs[0] > 0\n}\ntest u {\n  var p = P { m: {"a": 1, "b": 2, "c": 3} }\n  remove(p.m, "b")\n  expect p == P { m: {"z": 1} }\n}\n'); echo "$out" | grep -q 'the part that failed: name == "al"' && echo "$out" | grep -q 'left:  "bo"' && echo "$out" | grep -q 'left:  P { m: {"a": 1, "c": 3} }'; reg $? "a failed expect names the part of an && that failed, and writes a map"
 
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)

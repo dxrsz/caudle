@@ -927,7 +927,21 @@ impl<'a> Machine<'a> {
                         other => return other,
                     }
                 }
-                SK::Expect(c) => {
+                SK::Expect(whole) => {
+                    // `expect a && b` is `expect a` then `expect b`: the one
+                    // that fails is the one reported.
+                    fn parts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+                        match &e.kind {
+                            EK::Bin(Op::And, l, r) => {
+                                parts(l, out);
+                                parts(r, out);
+                            }
+                            _ => out.push(e),
+                        }
+                    }
+                    let mut all = Vec::new();
+                    parts(whole, &mut all);
+                    for c in all {
                     // A comparison has its two sides evaluated once each and
                     // kept, so that a failure can say what they were.
                     let cmp = |op: &Op| matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge);
@@ -982,7 +996,10 @@ impl<'a> Machine<'a> {
                         }
                     };
                     if !held {
-                        let mut msg = format!("expect failed: {}", crate::print::short().expr(c, 1));
+                        let mut msg = format!("expect failed: {}", crate::print::short().expr(whole, 1));
+                        if !std::ptr::eq(c, whole) {
+                            msg.push_str(&format!("\n      the part that failed: {}", crate::print::short().expr(c, 1)));
+                        }
                         if let Some(((a, ta), (b, tb))) = sides {
                             let (mut left, mut right) = (String::new(), String::new());
                             let raw = |how: &str, w: i64| {
@@ -1012,6 +1029,7 @@ impl<'a> Machine<'a> {
                         if self.counted(tb) {
                             self.drop(b);
                         }
+                    }
                     }
                 }
                 SK::With { id, value, body, .. } => {

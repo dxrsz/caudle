@@ -442,7 +442,16 @@ fn reads(body: &[Stmt], out: &mut std::collections::HashSet<usize>) {
                 place(target, out);
                 let mut inner = std::collections::HashSet::new();
                 expr(value, &mut inner);
-                if let Some(r) = root(target) {
+                // (Given to a function of the program, it is read: that
+                // function may do anything with it. `ws = wake(ws)`.)
+                fn passed(e: &Expr, r: usize, within: bool) -> bool {
+                    match &e.kind {
+                        EK::Local(_, slot) => within && *slot == r,
+                        EK::Call(_, _, Callee::Fn(_) | Callee::Local(_)) => kids(e).into_iter().any(|k| passed(k, r, true)),
+                        _ => kids(e).into_iter().any(|k| passed(k, r, within)),
+                    }
+                }
+                if let Some(r) = root(target).filter(|r| !passed(value, *r, false)) {
                     inner.remove(&r);
                 }
                 out.extend(inner);
@@ -2998,6 +3007,11 @@ impl<'a> Ck<'a> {
     }
 
     fn stmt(&mut self, s: &mut Stmt) -> R<()> {
+        // `return fault("...")` is `fault("...")`: it ends the program there.
+        if matches!(&s.kind, SK::Return(Some(x)) if matches!(&x.kind, EK::Call(n, _, _) if matches!(n.as_str(), "fault" | "exit"))) {
+            let SK::Return(Some(x)) = std::mem::replace(&mut s.kind, SK::Break) else { unreachable!() };
+            s.kind = SK::Expr(x);
+        }
         let line = s.line;
         self.at.set(line);
         // `sort_by(xs, |a, b| ...)` with the function written in place is
@@ -4491,6 +4505,15 @@ impl<'a> Ck<'a> {
             // (A plain `result` is a result of nothing: `fail[T]() -> result[T]`
             // may be one, when nothing else mentions `T`.)
             let plain = |i: usize| matches!(ret, Ty::Result(t, _) if matches!(&**t, Ty::Var(_, k) if *k == i)) && !params.iter().any(|p| mentions(p, i));
+            // (And so may what is only ever a result's value: `map_err` of a plain `result`.)
+            fn loose(t: &Ty, i: usize) -> bool {
+                match t {
+                    t if !mentions(t, i) => true,
+                    Ty::Result(v, bad) => matches!(&**v, Ty::Var(_, k) if *k == i) && !mentions(bad, i),
+                    _ => false,
+                }
+            }
+            let plain = |i: usize| plain(i) || (loose(ret, i) && params.iter().all(|p| loose(p, i)));
             if let Some(i) = chosen.iter().position(|c| matches!(c, Some(Ty::Unit))).filter(|i| !plain(*i)) {
                 return e(line, format!("`{name}` needs a value for `{}`, and what it is given here gives nothing (a function that returns no value){}", names.unwrap()[i], if name.ends_with("spawn") { "; for a task that gives nothing, `task::run` (which can be joined) or `task::start` (which cannot)" } else { "" }));
             }

@@ -3117,3 +3117,55 @@ still one expression. Changed: `task::run(f)` starts a function that gives
 nothing as a task that can be joined, and the `spawn` message names it;
 `proc::run_within` now ends a process that never stops writing (it checked
 the time only when the process was quiet).
+
+## Rust types by value; a long session, and where its time went
+
+**Structs and enums cross to Rust.** A `rust fn` whose signature names a
+struct, enum, option, map or result now gets a Rust value of a generated
+type in its body and may return one (before, all of these crossed as an
+opaque `caudle::Any`). A Rust `Result` returned where the signature says
+`result[...]` is that result, where before every `Err` was a fault. With
+`serde` and `serde_json` declared the generated types derive `Serialize`
+and `Deserialize`, and `shape(x)` turns a crate's type into a Caudle struct
+of the same shape. `==` and `print` work on a `rust type` once the program
+defines `name_eq` and `name_str`. Checked on a program of 17 Rust functions
+run five ways with every block freed. Found on the way: a failing `expect`
+that had to print a map crashed the test.
+
+**A long session (round 45).** One Opus agent built the ticketing server
+through eight stages (store with replay, a query language, HTTP API,
+escalation and long-polling, accounts, history and undo, notifications with
+retry, compaction and metrics) in one sitting. Its own counts, which I
+checked against the wrapper's log and the transcript:
+
+| | |
+|---|---|
+| Wall time | 22 min 8 s |
+| Caudle written | 3,410 lines in 14 files, 33 tests |
+| End-to-end checks | 196, passing under `run` and against the built program |
+| `put` | 30, of which 4 refused (26 s lost in all) |
+| `build` | 1, at the end (6.4 s) |
+| Compiler or runtime bugs found | 0 confirmed; 1 wrong note |
+
+Where the 22 minutes went, from `eval/session_time.py`:
+
+| | time | share |
+|---|---|---|
+| Model thinking | 8:05 | 36.5% |
+| Model writing (182 tokens a second) | 12:10 | 54.9% |
+| Tools running | 1:52 | 8.4% |
+| of which the compiler's `put`, `test`, `build` | 0:17 | 1.3% |
+
+The compiler is 1.3% of the session; refusals cost 2%. Writing is over
+half. The largest single thing written that the language could have
+removed is about 290 lines of hand-written JSON encoding and decoding for
+structs and enums.
+
+Fixed from its friction list: the note "`x` is changed but never read" was
+wrong for `x = f(x)` where `f` is a function of the program; `return
+fault(...)` is accepted; `map_err` works on a plain `result`; a failed
+`expect a && b` names the part that failed and shows its sides.
+
+Not fixed yet: no derived JSON for structs and enums (the biggest cost); no
+documented way to stop `http::serve`; an `if` before the value in a `match`
+arm used as a value; the directory a test runs in is not documented.
