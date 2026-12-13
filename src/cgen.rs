@@ -336,6 +336,9 @@ struct Insts {
     known: HashMap<(usize, String), usize>,
     defs: Vec<(usize, std::rc::Rc<FnDef>, Given)>,
     todo: Vec<usize>,
+    /// For each: how many functions written for a given function stand
+    /// between it and a function as the program wrote it.
+    depth: Vec<usize>,
     /// The first lines of functions written in place that a function
     /// written for them calls by name.
     heads: String,
@@ -357,6 +360,8 @@ type Given = Vec<(usize, Fixed)>;
 
 thread_local! {
     static INSTS: std::cell::RefCell<Option<Insts>> = const { std::cell::RefCell::new(None) };
+    /// That count for the function being written now.
+    static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Whether lists of structs of numbers hold the fields themselves (see
     /// the runtime's `tr_wide_new`), and whether some call of a function
     /// with type parameters could not be given a function of its own: the
@@ -537,6 +542,7 @@ fn instance(db: &Db, id: usize, args: &[Expr], gives: &Ty, given: Given) -> Opti
         crate::check::retype(&mut def, &named);
         let k = insts.defs.len();
         let def = std::rc::Rc::new(def);
+        insts.depth.push(DEPTH.with(|d| d.get()) + !given.is_empty() as usize);
         insts.defs.push((id, def.clone(), given));
         insts.known.insert(key, k);
         insts.todo.push(k);
@@ -1821,7 +1827,13 @@ impl<'a> Gen<'a> {
                 // build compiles it, and words otherwise.
                 let inst = match callee {
                     Callee::Fn(id) if self.unbox && self.release => {
-                        let given = self.given(*id, args);
+                        // (A function written for a function it was given
+                        // names its own in-place functions after itself: one
+                        // that hands such a function on to itself, as code
+                        // that walks a tree does, would be written again for
+                        // each, without end. Three deep, the function for
+                        // any function serves.)
+                        let given = if DEPTH.with(|d| d.get()) >= 3 { Vec::new() } else { self.given(*id, args) };
                         instance(self.db, *id, args, &e.ty, given)
                     }
                     _ => None,
@@ -3514,6 +3526,7 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
             let mut i = i.borrow_mut();
             let insts = i.as_mut()?;
             let k = insts.todo.pop()?;
+            DEPTH.with(|d| d.set(insts.depth[k]));
             Some((k, insts.defs[k].0, insts.defs[k].1.clone(), insts.defs[k].2.clone()))
         }) else {
             break;
@@ -3537,6 +3550,7 @@ fn release_unit_once(db: &Db, main: Option<usize>, runtime: &str, rust: &[usize]
         let under = writer.and_then(|w| db.defs.get(&w)).map_or(&db.defs[&id].item.name, |d| &d.item.name);
         bodies.push((filed(under), format!("f{id}i{k}"), format!("// {} for types\n{}{}", db.defs[&id].item.name, g.lambdas, g.out)));
     }
+    DEPTH.with(|d| d.set(0));
     if let Some(insts) = INSTS.with(|i| i.borrow_mut().take()) {
         heads.push_str(&insts.heads);
     }

@@ -3235,9 +3235,17 @@ What this shows, and does not:
   of the thinking time, and two runs cannot separate it from the language.
 - The Rust agents wrote as many checks as the Caudle ones, in fewer and
   longer test functions, as jaq's own tests are written.
-- After these runs the release build was changed to compile in parts by
-  default (9 s for this program instead of 78 s, same speed on five
-  filters timed); the runs above used the old build.
+- The release build in these runs took about 80 s. Two causes, both fixed
+  after: the build was one unit (now parts by default), and, the larger,
+  a function that hands itself a function written in place (as the
+  port's `path::update` does) was written again for each such function
+  until a limit of 4,000 copies: 549,000 lines of C for 6,500 of Caudle.
+  Bounded at three deep, the same program is 53,000 lines of C and builds
+  in 1.5 s (5 s as one unit), a quarter the size, at the same speed on six
+  filters timed. A rebuild after changing one function takes 0.6 s.
+- The release builds were in the brief, not needed by the agents: nothing
+  was fixed after one in either Caudle run. Without them on both sides the
+  wall times are 6:00 and 6:52 against 8:57 and 8:30.
 - The specification contradicted itself (whether `else` needs a `;`); all
   four agents noticed and accepted both forms.
 

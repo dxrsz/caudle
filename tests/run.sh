@@ -1466,6 +1466,9 @@ printf 'struct Pos { line: int, col: int, file: option[text] }\nfn main() {\n  p
 printf 'struct Bad { f: fn(int) -> int }\nderive json Bad\n' | "$T" --db "$W/r4.db" put 2>&1 | grep -q 'cannot be written as JSON; write `bad_to_json` and `bad_from_json` by hand'; reg $? "derive json says what it cannot write"
 "$T" --db "$W/r4.db" show --all | "$T" --db "$W/r4.db" put 2>&1 | grep -q '^checked\|unchanged'; reg $? "a program with derived functions reads back from show"
 
+r4 'fn walk(n: int, f: fn(int) -> int) -> int {\n  if n == 0 { return f(0) }\n  return walk(n - 1, |x| f(x) + 1)\n}\nfn main() {\n  print(walk(40, |x| x * 2))\n}\n' > /dev/null; "$T" --db "$W/r4.db" build -o "$W/walk" > /dev/null 2>&1
+[ "$("$W/walk")" = 40 ] && [ "$(grep -c 'walk for types' "$W/r4.db/cache/release.c")" -le 6 ]; reg $? "a function that hands itself a function written in place is not written again without end"
+
 # Library modules written in Caudle: their own tests, against the installed library.
 # (The key-value store's tests write files under where they run.)
 rm -rf "$W/lib.db" "$W/libwork"; mkdir -p "$W/libwork"; here=$PWD
