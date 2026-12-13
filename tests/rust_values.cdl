@@ -1,0 +1,192 @@
+// Values of structs, enums, options, maps and results crossing to Rust and back by value;
+// a Rust `Result` as a result; one shape to another through serde; `==` and `print` on a `rust type`.
+struct Pos { line: int, col: int }
+enum Tok { Word(text: text, at: Pos), Num(value: float), End }
+struct Doc { title: text, toks: list[Tok], tags: map[text, int], first: option[Pos], size: (int, float), ok: bool }
+enum Tree { Leaf(n: int), Node(left: Tree, right: Tree) }
+enum ParseError { Empty, Bad(at: Pos, why: text) }
+
+rust fn lex(s: text) -> list[Tok] {
+    let mut out = Vec::new();
+    for (i, w) in s.split_whitespace().enumerate() {
+        match w.parse::<f64>() {
+            Ok(v) => out.push(Tok::Num { value: v }),
+            Err(_) => out.push(Tok::Word { text: w.to_string(), at: Pos { line: 1, col: i as i64 } }),
+        }
+    }
+    out.push(Tok::End);
+    out
+}
+
+rust fn describe(d: Doc) -> text {
+    format!("{} toks={} tags={:?} first={:?} size={:?} ok={}", d.title, d.toks.len(), d.tags, d.first, d.size, d.ok)
+}
+
+rust fn grow(d: Doc, n: int) -> Doc {
+    let mut d = d;
+    d.title.push('!');
+    d.toks.push(Tok::Num { value: n as f64 / 2.0 });
+    d.tags.push(("grown".to_string(), n));
+    d.first = d.first.map(|p| Pos { line: p.line + n, col: p.col });
+    d.size = (d.size.0 * 2, d.size.1 + 0.5);
+    d.ok = !d.ok;
+    d
+}
+
+rust fn depth(t: Tree) -> int {
+    fn go(t: &Tree) -> i64 {
+        match t {
+            Tree::Leaf { .. } => 1,
+            Tree::Node { left, right } => 1 + go(left).max(go(right)),
+        }
+    }
+    go(&t)
+}
+
+rust fn mirror_tree(t: Tree) -> Tree {
+    fn go(t: Tree) -> Tree {
+        match t {
+            Tree::Node { left, right } => Tree::Node { left: Box::new(go(*right)), right: Box::new(go(*left)) },
+            leaf => leaf,
+        }
+    }
+    go(t)
+}
+
+rust fn parse_pos(s: text) -> result[Pos, ParseError] {
+    if s.is_empty() {
+        return Err(ParseError::Empty);
+    }
+    let parts: Vec<&str> = s.split(':').collect();
+    match (parts.first().and_then(|p| p.parse().ok()), parts.get(1).and_then(|p| p.parse().ok())) {
+        (Some(line), Some(col)) => Ok(Pos { line, col }),
+        _ => Err(ParseError::Bad { at: Pos { line: 0, col: s.len() as i64 }, why: format!("not line:col: {s}") }),
+    }
+}
+
+rust fn to_int(s: text) -> result[int] {
+    s.trim().parse::<i64>()
+}
+
+rust fn check_all(xs: list[text]) -> result {
+    for x in &xs {
+        x.parse::<i64>().map_err(|e| format!("{x}: {e}"))?;
+    }
+    Ok::<(), String>(())
+}
+
+rust fn pick(ps: list[Pos], keep: fn(Pos) -> bool, name: fn(Pos) -> option[text]) -> list[(Pos, text)] {
+    ps.into_iter().filter(|p| keep(p.clone())).map(|p| { let n = name(p.clone()).unwrap_or_default(); (p, n) }).collect::<Vec<_>>()
+}
+
+rust fn must_pos(s: text) -> Pos {
+    let (a, b) = s.split_once(':').ok_or("no colon")?;
+    Ok::<Pos, String>(Pos { line: a.parse().map_err(|_| "bad line")?, col: b.parse().map_err(|_| "bad col")? })
+}
+
+fn values() {
+  let toks = lex("let x 4.5 y")
+  print(toks)
+  var d = Doc { title: "notes", toks: toks, tags: {"a": 1, "b": 2}, first: some(Pos { line: 3, col: 4 }), size: (2, 1.5), ok: true }
+  print(describe(d))
+  let g = grow(d, 10)
+  print(g)
+  print(d.title, len(d.toks), g.tags["grown"], g == d)
+  let t = Tree.Node(Tree.Node(Tree.Leaf(1), Tree.Leaf(2)), Tree.Leaf(3))
+  print(depth(t), mirror_tree(t), mirror_tree(mirror_tree(t)) == t)
+  print(parse_pos("3:9"), parse_pos(""), parse_pos("x"))
+  match parse_pos("zz") {
+    ok(p) { print(p) }
+    err(e) {
+      match e {
+        Empty { print("empty") }
+        Bad(at, why) { print("bad at", at.col, why) }
+      }
+    }
+  }
+  print(to_int(" 42 "), to_int("4x"), check_all(["1", "2"]), check_all(["1", "q"]))
+  print(pick([Pos { line: 1, col: 1 }, Pos { line: 5, col: 2 }, Pos { line: 9, col: 3 }], |p| p.line > 2, |p| if p.col == 2 { some("two") } else { none }))
+  print(must_pos("7:8"))
+  var kept = 0
+  for i in 0..2000 {
+    let again = grow(g, i)
+    kept += len(pick([Pos { line: i, col: 1 }, Pos { line: 5, col: 2 }], |p| p.line > 2, |p| if p.col == 2 { some("two") } else { none }))
+  }
+  print(kept)
+}
+
+crate serde = { version = "1", features = ["derive"] }
+crate serde_json = "1"
+
+struct Server { host: text, port: int, tags: list[text], limit: option[int] }
+struct Config { name: text, servers: list[Server], debug: bool }
+
+// A type of some crate's own, as it might come from a config library.
+rust fn load(json: text) -> result[Config] {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct TheirServer { host: String, port: u16, tags: Vec<String>, limit: Option<u32> }
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Theirs { name: String, servers: Vec<TheirServer>, debug: bool }
+    let theirs: Theirs = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    shape::<_, Config>(theirs)
+}
+
+rust fn dump(c: Config) -> text {
+    serde_json::to_string(&c)
+}
+
+fn shapes() {
+  let c = load("{\"name\": \"prod\", \"debug\": false, \"servers\": [{\"host\": \"a\", \"port\": 80, \"tags\": [\"x\"], \"limit\": null}, {\"host\": \"b\", \"port\": 8080, \"tags\": [], \"limit\": 5}]}")
+  print(c)
+  match c {
+    ok(cfg) { print(dump(cfg)) }
+    err(m) { print(m) }
+  }
+  print(load("{\"name\": 3}"))
+}
+
+rust type Dur = std::time::Duration
+
+rust fn secs(n: int) -> Dur {
+    std::time::Duration::from_secs(n as u64)
+}
+
+rust fn dur_eq(a: Dur, b: Dur) -> bool {
+    *a == *b
+}
+
+rust fn dur_str(a: Dur) -> text {
+    format!("{:?}", a)
+}
+
+fn handles() {
+  let a = secs(3)
+  let b = secs(3)
+  print(dur_eq(a, b), dur_str(a))
+  print(a == b, a != secs(4))
+  print(a, str(b) + "!")
+}
+
+// A constructor that can fail gives a result of the Rust type.
+rust fn dur_parse(s: text) -> result[Dur] {
+    s.parse::<u64>().map(std::time::Duration::from_millis)
+}
+
+fn fallible() {
+  match dur_parse("1500") {
+    ok(d) { print(d, d == d, d == secs(3)) }
+    err(m) { print(m) }
+  }
+  match dur_parse("soon") {
+    ok(d) { print(d) }
+    err(m) { print("no:", m) }
+  }
+}
+
+fn main() {
+  fallible()
+  values()
+  shapes()
+  handles()
+  print(must_pos("7"))
+}

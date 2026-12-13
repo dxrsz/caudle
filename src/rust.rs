@@ -19,7 +19,7 @@ use crate::syntax::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "glue-12";
+const VERSION: &str = "glue-14";
 
 pub struct Glue {
     pub cargo_toml: String,
@@ -82,6 +82,276 @@ fn marker(t: &Ty) -> String {
     }
 }
 
+/// Rust types that mirror the Caudle types named in `rust fn` signatures:
+/// a struct for a struct, an enum for an enum, `Option`, `Result`, `Vec`,
+/// and for a map a `Vec` of pairs in the map's order. A value of such a
+/// type crosses by value: the generated code reads the runtime's blocks
+/// into the Rust type and builds blocks from it (see rt.c for the layouts,
+/// which are the plain ones whenever a program has Rust in it).
+struct Mirror<'d> {
+    db: &'d Db,
+    /// Caudle type as written -> Rust name, for those made so far.
+    made: std::collections::BTreeMap<String, String>,
+    used: std::collections::BTreeSet<String>,
+    out: String,
+    derives: &'static str,
+}
+
+impl Mirror<'_> {
+    fn is_handle(&self, n: &str) -> bool {
+        matches!(self.db.names.get(n).map(|id| &self.db.defs[id].item.kind), Some(ItemKind::RustType(_)))
+    }
+
+    fn is_ref(&self, t: &Ty) -> bool {
+        crate::check::is_ref(t, &|n| self.is_handle(n))
+    }
+
+    /// The fields of a struct, or the variants of an enum, of this type.
+    fn shape(&self, t: &Ty) -> Option<Result<Vec<(String, Ty)>, Vec<(String, Vec<(String, Ty)>)>>> {
+        let (n, args): (&String, &[Ty]) = match t {
+            Ty::Struct(n) => (n, &[]),
+            Ty::Of(n, args) => (n, args),
+            _ => return None,
+        };
+        let chosen: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
+        let put = |ps: &[Param]| ps.iter().map(|p| (p.name.clone(), crate::check::subst(&p.ty, &chosen))).collect::<Vec<_>>();
+        match &self.db.defs[self.db.names.get(n)?].item.kind {
+            ItemKind::Struct(fields) => Some(Ok(put(fields))),
+            ItemKind::Enum(variants) => Some(Err(variants.iter().map(|(v, ps)| (v.clone(), put(ps))).collect())),
+            _ => None,
+        }
+    }
+
+    /// Whether a value of this type can cross by value.
+    fn can(&self, t: &Ty, seen: &mut Vec<String>) -> bool {
+        match t {
+            Ty::Int | Ty::Bool | Ty::Float | Ty::Text => true,
+            Ty::List(t) | Ty::Opt(t) => self.can(t, seen),
+            Ty::Result(t, e) => (**t == Ty::Unit || self.can(t, seen)) && self.can(e, seen),
+            Ty::Tuple(ts) => ts.len() <= 4 && ts.iter().all(|t| self.can(t, seen)),
+            Ty::Map(k, v) => self.can(k, seen) && self.can(v, seen),
+            Ty::Struct(_) | Ty::Of(..) => {
+                let key = t.to_string();
+                if seen.contains(&key) {
+                    return true;
+                }
+                seen.push(key);
+                match self.shape(t) {
+                    Some(Ok(fields)) => fields.iter().all(|f| self.can(&f.1, seen)),
+                    Some(Err(variants)) => variants.iter().all(|v| v.1.iter().all(|f| self.can(&f.1, seen))),
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this type crosses by value and is more than plain data (which
+    /// has conversions of its own: a `text` argument is a `&str`).
+    fn mirrors(&self, t: &Ty) -> bool {
+        !crate::check::converts(t) && self.can(t, &mut Vec::new())
+    }
+
+    /// Whether a value of type `from` can hold one of the type written `to`.
+    fn reaches(&self, from: &Ty, to: &str, seen: &mut Vec<String>) -> bool {
+        match from {
+            Ty::List(t) | Ty::Opt(t) => self.reaches(t, to, seen),
+            Ty::Result(t, e) => self.reaches(t, to, seen) || self.reaches(e, to, seen),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.reaches(t, to, seen)),
+            Ty::Map(k, v) => self.reaches(k, to, seen) || self.reaches(v, to, seen),
+            Ty::Struct(_) | Ty::Of(..) => {
+                let key = from.to_string();
+                if key == to {
+                    return true;
+                }
+                if seen.contains(&key) {
+                    return false;
+                }
+                seen.push(key);
+                match self.shape(from) {
+                    Some(Ok(fields)) => fields.iter().any(|f| self.reaches(&f.1, to, seen)),
+                    Some(Err(variants)) => variants.iter().any(|v| v.1.iter().any(|f| self.reaches(&f.1, to, seen))),
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The Rust type. Inside the definition of `owner`, a type that can hold
+    /// an `owner` and is not already behind a `Vec` is boxed.
+    fn ty(&mut self, t: &Ty, owner: Option<&str>, behind: bool) -> String {
+        match t {
+            Ty::Int => "i64".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Float => "f64".into(),
+            Ty::Text => "String".into(),
+            Ty::Unit => "()".into(),
+            Ty::List(t) => format!("Vec<{}>", self.ty(t, owner, true)),
+            Ty::Opt(t) => format!("Option<{}>", self.ty(t, owner, behind)),
+            Ty::Result(t, e) => format!("Result<{}, {}>", self.ty(t, owner, behind), self.ty(e, owner, behind)),
+            Ty::Tuple(ts) => format!("({},)", ts.iter().map(|t| self.ty(t, owner, behind)).collect::<Vec<_>>().join(", ")),
+            Ty::Map(k, v) => format!("Vec<({}, {})>", self.ty(k, owner, true), self.ty(v, owner, true)),
+            _ => {
+                let name = self.named(t);
+                match owner {
+                    Some(o) if !behind && self.reaches(t, o, &mut Vec::new()) => format!("Box<{name}>"),
+                    _ => name,
+                }
+            }
+        }
+    }
+
+    fn boxed(&self, t: &Ty, owner: Option<&str>, behind: bool) -> bool {
+        matches!(t, Ty::Struct(_) | Ty::Of(..)) && !behind && owner.is_some_and(|o| self.reaches(t, o, &mut Vec::new()))
+    }
+
+    /// Rust that reads the word `w` as a value of this type.
+    fn read(&mut self, t: &Ty, w: &str, owner: Option<&str>, behind: bool) -> String {
+        match t {
+            Ty::Int => w.to_string(),
+            Ty::Bool => format!("({w} != 0)"),
+            Ty::Float => format!("f64::from_bits({w} as u64)"),
+            Ty::Text => format!("String::from_utf8_lossy(caudle::bytes({w})).into_owned()"),
+            Ty::Unit => "()".into(),
+            Ty::List(item) => {
+                let one = self.read(item, "x", owner, true);
+                format!("caudle::items({w}).iter().map(|&x| {one}).collect::<Vec<_>>()")
+            }
+            Ty::Opt(v) => {
+                let one = self.read(v, "*p.add(1)", owner, behind);
+                format!("{{ let p = {w} as *const i64; if *p == 0 {{ Some({one}) }} else {{ None }} }}")
+            }
+            Ty::Result(v, e) => {
+                let (good, bad) = (self.read(v, "*p.add(1)", owner, behind), self.read(e, "*p.add(1)", owner, behind));
+                format!("{{ let p = {w} as *const i64; if *p == 0 {{ Ok({good}) }} else {{ Err({bad}) }} }}")
+            }
+            Ty::Tuple(ts) => {
+                let parts: Vec<String> = ts.iter().enumerate().map(|(i, t)| self.read(t, &format!("*p.add({i})"), owner, behind)).collect();
+                format!("{{ let p = {w} as *const i64; ({},) }}", parts.join(", "))
+            }
+            Ty::Map(k, v) => {
+                let (key, val) = (self.read(k, "k", owner, true), self.read(v, "v", owner, true));
+                format!("caudle::entries({w}).into_iter().map(|(k, v)| ({key}, {val})).collect::<Vec<_>>()")
+            }
+            _ => {
+                let name = self.named(t);
+                if self.boxed(t, owner, behind) {
+                    format!("Box::new(from_{name}({w}))")
+                } else {
+                    format!("from_{name}({w})")
+                }
+            }
+        }
+    }
+
+    /// Rust that makes the value `v` of this type into a word that is its own.
+    fn write(&mut self, t: &Ty, v: &str, owner: Option<&str>, behind: bool) -> String {
+        match t {
+            Ty::Int => v.to_string(),
+            Ty::Bool => format!("({v} as i64)"),
+            Ty::Float => format!("({v}.to_bits() as i64)"),
+            Ty::Text => format!("caudle::text({v}.as_bytes())"),
+            Ty::Unit => "0".into(),
+            Ty::List(item) => {
+                let one = self.write(item, "x", owner, true);
+                format!("caudle::list({v}.into_iter().map(|x| {one}), {})", self.is_ref(item))
+            }
+            Ty::Opt(inner) => {
+                let one = self.write(inner, "x", owner, behind);
+                format!("match {v} {{ Some(x) => caudle::block(&[0, {one}], {}), None => caudle::block(&[1, 0], 0) }}", (self.is_ref(inner) as u64) << 1)
+            }
+            Ty::Result(good, bad) => {
+                let (g, b) = (self.write(good, "x", owner, behind), self.write(bad, "x", owner, behind));
+                format!("match {v} {{ Ok(x) => caudle::block(&[0, {g}], {}), Err(x) => caudle::block(&[1, {b}], {}) }}", (self.is_ref(good) as u64) << 1, (self.is_ref(bad) as u64) << 1)
+            }
+            Ty::Tuple(ts) => {
+                let parts: Vec<String> = ts.iter().enumerate().map(|(i, t)| self.write(t, &format!("t.{i}"), owner, behind)).collect();
+                let mask = ts.iter().enumerate().fold(0u64, |m, (i, t)| m | (self.is_ref(t) as u64) << i);
+                format!("{{ let t = {v}; caudle::block(&[{}], {mask}) }}", parts.join(", "))
+            }
+            Ty::Map(k, val) => {
+                let (key, value) = (self.write(k, "k", owner, true), self.write(val, "v", owner, true));
+                format!("caudle::map({v}.into_iter().map(|(k, v)| ({key}, {value})), {}, {}, {})", crate::check::key_kind(k), self.is_ref(k), self.is_ref(val))
+            }
+            _ => {
+                let name = self.named(t);
+                if self.boxed(t, owner, behind) {
+                    format!("into_{name}(*{v})")
+                } else {
+                    format!("into_{name}({v})")
+                }
+            }
+        }
+    }
+
+    /// The Rust name of a struct or enum, defining it (and its conversions)
+    /// the first time it is asked for.
+    fn named(&mut self, t: &Ty) -> String {
+        let key = t.to_string();
+        if let Some(n) = self.made.get(&key) {
+            return n.clone();
+        }
+        let leaf = match t {
+            Ty::Struct(n) | Ty::Of(n, _) => leaf(n).to_string(),
+            _ => unreachable!(),
+        };
+        // (A type with type parameters, or a name two scopes both have: the whole of it, spelt as a name.)
+        let whole: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let name = if matches!(t, Ty::Of(..)) || self.used.contains(&leaf) { whole } else { leaf };
+        self.used.insert(name.clone());
+        self.made.insert(key.clone(), name.clone());
+        let derives = self.derives;
+        let mut def = String::new();
+        match self.shape(t).unwrap() {
+            Ok(fields) => {
+                let tys: Vec<String> = fields.iter().map(|f| self.ty(&f.1, Some(&key), false)).collect();
+                let reads: Vec<String> = fields.iter().enumerate().map(|(i, f)| format!("{}: {}", field(&f.0), self.read(&f.1, &format!("*p.add({i})"), Some(&key), false))).collect();
+                let writes: Vec<String> = fields.iter().map(|f| self.write(&f.1, &format!("v.{}", field(&f.0)), Some(&key), false)).collect();
+                let mask = fields.iter().enumerate().fold(0u64, |m, (i, f)| m | (self.is_ref(&f.1) as u64) << i);
+                def.push_str(&format!("\n/// The Caudle struct `{key}`.\n#[derive({derives})]\npub struct {name} {{\n"));
+                for (f, ty) in fields.iter().zip(&tys) {
+                    def.push_str(&format!("    pub {}: {ty},\n", field(&f.0)));
+                }
+                def.push_str(&format!("}}\npub unsafe fn from_{name}(w: i64) -> {name} {{\n    let p = w as *const i64;\n    {name} {{ {} }}\n}}\npub unsafe fn into_{name}(v: {name}) -> i64 {{\n    caudle::block(&[{}], {mask})\n}}\n", reads.join(", "), writes.join(", ")));
+            }
+            Err(variants) => {
+                def.push_str(&format!("\n/// The Caudle enum `{key}`.\n#[derive({derives})]\npub enum {name} {{\n"));
+                let (mut reads, mut writes) = (String::new(), String::new());
+                for (tag, (v, fields)) in variants.iter().enumerate() {
+                    if fields.is_empty() {
+                        def.push_str(&format!("    {v},\n"));
+                        reads.push_str(&format!("        {tag} => {name}::{v},\n"));
+                        writes.push_str(&format!("        {name}::{v} => caudle::block(&[{tag}, 0], 0),\n"));
+                        continue;
+                    }
+                    let tys: Vec<String> = fields.iter().map(|f| self.ty(&f.1, Some(&key), false)).collect();
+                    def.push_str(&format!("    {v} {{ {} }},\n", fields.iter().zip(&tys).map(|(f, ty)| format!("{}: {ty}", field(&f.0))).collect::<Vec<_>>().join(", ")));
+                    let rs: Vec<String> = fields.iter().enumerate().map(|(i, f)| format!("{}: {}", field(&f.0), self.read(&f.1, &format!("*p.add({})", i + 1), Some(&key), false))).collect();
+                    reads.push_str(&format!("        {tag} => {name}::{v} {{ {} }},\n", rs.join(", ")));
+                    let ws: Vec<String> = fields.iter().map(|f| self.write(&f.1, &field(&f.0), Some(&key), false)).collect();
+                    let mask = fields.iter().enumerate().fold(0u64, |m, (i, f)| m | (self.is_ref(&f.1) as u64) << (i + 1));
+                    let names: Vec<String> = fields.iter().map(|f| field(&f.0)).collect();
+                    writes.push_str(&format!("        {name}::{v} {{ {} }} => caudle::block(&[{tag}, {}], {mask}),\n", names.join(", "), ws.join(", ")));
+                }
+                def.push_str(&format!("}}\npub unsafe fn from_{name}(w: i64) -> {name} {{\n    let p = w as *const i64;\n    match *p {{\n{reads}        _ => caudle::fault(\"a value of `{key}` that is none of its variants reached Rust\"),\n    }}\n}}\npub unsafe fn into_{name}(v: {name}) -> i64 {{\n    match v {{\n{writes}    }}\n}}\n"));
+            }
+        }
+        self.out.push_str(&def);
+        name
+    }
+}
+
+/// A Caudle field name as a Rust one (`type`, `match` and the like are raw).
+fn field(n: &str) -> String {
+    const WORDS: &[&str] = &["as", "async", "await", "box", "const", "crate", "dyn", "enum", "extern", "fn", "impl", "loop", "macro", "mod", "move", "pub", "ref", "static", "trait", "type", "unsafe", "use", "where", "yield", "abstract", "become", "do", "final", "override", "priv", "try", "typeof", "unsized", "virtual", "struct", "gen"];
+    match n {
+        "self" | "super" | "Self" => format!("{n}_"),
+        n if WORDS.contains(&n) => format!("r#{n}"),
+        n => n.to_string(),
+    }
+}
+
 fn rust_path(name: &str, db: &Db) -> String {
     match db.names.get(name).map(|id| &db.defs[id].item.kind) {
         Some(ItemKind::RustType(path)) => path.clone(),
@@ -108,16 +378,54 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
     );
     let mut lib = String::from(PRELUDE);
     let mut regions = Vec::new();
+    // The Rust types for the structs, enums and the like that signatures
+    // name come first, so that a body's lines stay where they are counted.
+    let has = |name: &str, with: &str| db.defs.values().any(|d| matches!(&d.item.kind, ItemKind::Crate(spec) if d.item.name == name && spec.contains(with)));
+    let serde = has("serde", "derive");
+    let mut m = Mirror {
+        db,
+        made: Default::default(),
+        used: Default::default(),
+        out: String::new(),
+        derives: if serde { "Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize" } else { "Clone, Debug, PartialEq" },
+    };
+    for id in &fns {
+        let ItemKind::RustFn { params, ret, .. } = &db.defs[id].item.kind else { unreachable!() };
+        let mut tys: Vec<&Ty> = vec![ret];
+        for p in params {
+            match &p.ty {
+                Ty::Fn(ps, r) => {
+                    tys.extend(ps.iter());
+                    tys.push(r);
+                }
+                t => tys.push(t),
+            }
+        }
+        for t in tys {
+            if m.mirrors(t) {
+                m.ty(t, None, false);
+            }
+        }
+    }
+    lib.push_str(&m.out);
+    if serde && has("serde_json", "") {
+        lib.push_str(SHAPE);
+    }
     for id in &fns {
         let d = &db.defs[id];
         let ItemKind::RustFn { params, ret, body, path } = &d.item.kind else { unreachable!() };
         let words: Vec<String> = (0..params.len()).map(|i| format!("a{i}: i64")).collect();
         lib.push_str(&format!("\n#[no_mangle]\npub unsafe extern \"C\" fn tn_f{id}({}) -> i64 {{\n    caudle::guard(move || {{\n        let _roots = caudle::roots(&[{}]);\n", words.join(", "), (0..params.len()).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ")));
+        // What `==` on a `rust type` calls: a value is equal to itself, and
+        // could not be lent to the body twice.
+        if db.defs[id].item.name.ends_with("_eq") && params.len() == 2 && params[0].ty == params[1].ty && is_handle(&params[0].ty, db) && *ret == Ty::Bool {
+            lib.push_str("        if a0 == a1 {\n            return 1;\n        }\n");
+        }
         for (i, p) in params.iter().enumerate() {
             if let Ty::Fn(ps, r) = &p.ty {
                 // A Caudle function arrives as a Rust closure that converts its
                 // arguments, calls the function by id, and converts the result.
-                let args: Vec<String> = ps.iter().enumerate().map(|(k, t)| format!("p{k}: {}", callback_type(t, db))).collect();
+                let args: Vec<String> = ps.iter().enumerate().map(|(k, t)| format!("p{k}: {}", if m.mirrors(t) { m.ty(t, None, false) } else { callback_type(t, db) })).collect();
                 let words: Vec<String> = ps
                     .iter()
                     .enumerate()
@@ -127,20 +435,32 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
                         if matches!(t, Ty::Mut(_)) {
                             return format!("p{k}.0");
                         }
+                        if m.mirrors(t) {
+                            return format!("unsafe {{ {} }}", m.write(t, &format!("p{k}"), None, false));
+                        }
                         let m = if crate::check::converts(t) { marker(t) } else { "caudle::Opaque".into() };
                         format!("caudle::IntoCaudle::<{m}>::into_caudle(p{k})")
                     })
                     .collect();
-                let call = format!("caudle::call(a{i}, &[{}])", words.join(", "));
+                // What was built for the call to read, and a result that was
+                // read into a Rust value, are Rust's to free.
+                let built: Vec<String> = ps.iter().enumerate().filter(|(_, t)| m.mirrors(t)).map(|(k, _)| format!(" caudle::free(ws[{k}]);")).collect();
+                let call = format!("let ws = [{}]; let w = caudle::call(a{i}, &ws);{}", words.join(", "), built.concat());
                 let (ret, body) = match &**r {
-                    Ty::Unit => ("()".to_string(), format!("{{ {call}; }}")),
-                    t => (callback_type(t, db), format!("{{ let w = {call}; unsafe {{ caudle::FromCaudle::from_caudle(w) }} }}")),
+                    Ty::Unit => ("()".to_string(), format!("{{ {call} }}")),
+                    t if m.mirrors(t) => (m.ty(t, None, false), format!("{{ {call} let out = unsafe {{ {} }}; caudle::free(w); out }}", m.read(t, "w", None, false))),
+                    t => (callback_type(t, db), format!("{{ {call} unsafe {{ caudle::FromCaudle::from_caudle(w) }} }}")),
                 };
                 lib.push_str(&format!("        let {} = move |{}| -> {ret} {body};\n", p.name, args.join(", ")));
                 continue;
             }
             if p.mutable {
                 lib.push_str(&format!("        let {}: caudle::Mut = caudle::Mut(a{i});\n", p.name));
+                continue;
+            }
+            if m.mirrors(&p.ty) {
+                let (ty, read) = (m.ty(&p.ty, None, false), m.read(&p.ty, &format!("a{i}"), None, false));
+                lib.push_str(&format!("        let {}: {ty} = unsafe {{ {read} }};\n", p.name));
                 continue;
             }
             let conv = if is_handle(&p.ty, db) {
@@ -168,6 +488,25 @@ pub fn generate(db: &mut Db) -> R<Option<Glue>> {
         }
         let convert = match ret {
             Ty::Struct(n) if is_handle(ret, db) => format!("caudle::IntoHandle::<{}>::into_handle(out)", rust_path(n, db)),
+            // A Caudle result is a Rust `Result`. Where its error is a text,
+            // any error that can be displayed will do.
+            Ty::Result(good, bad) if m.mirrors(ret) || ((**bad == Ty::Text || m.mirrors(bad)) && (**good == Ty::Unit || crate::check::converts(good) || is_handle(good, db))) => {
+                // (A fallible constructor: `-> result[Regex]`.)
+                let (gt, g) = match &**good {
+                    Ty::Struct(n) if is_handle(good, db) => {
+                        let path = rust_path(n, db);
+                        (path.clone(), format!("caudle::IntoHandle::<{path}>::into_handle(x)"))
+                    }
+                    _ => (m.ty(good, None, false), m.write(good, "x", None, false)),
+                };
+                let b = if **bad == Ty::Text { "caudle::text(x.to_string().as_bytes())".to_string() } else { m.write(bad, "x", None, false) };
+                let ty = if **bad == Ty::Text { format!("Result<{gt}, _>") } else { format!("Result<{gt}, {}>", m.ty(bad, None, false)) };
+                format!("let out: {ty} = out;\n        unsafe {{ match out {{ Ok(x) => caudle::block(&[0, {g}], {}), Err(x) => caudle::block(&[1, {b}], 2) }} }}", (m.is_ref(good) as u64) << 1)
+            }
+            t if m.mirrors(t) => {
+                let ty = m.ty(t, None, false);
+                format!("let out: {ty} = caudle::Settle::<{ty}>::settle(out);\n        unsafe {{ {} }}", m.write(t, "out", None, false))
+            }
             t => format!("caudle::IntoCaudle::<{}>::into_caudle(out)", marker(t)),
         };
         lib.push_str(&format!("        {convert}\n    }})\n}}\n"));
@@ -315,6 +654,16 @@ pub fn verify(db: &mut Db) -> R<()> {
 }
 
 /// The fixed part of the generated crate: value conversion both ways.
+/// With `serde` and `serde_json` among the crates: one shape to another.
+const SHAPE: &str = r#"
+/// A value of one type as a value of another of the same shape: a crate's
+/// type as the Rust type of a Caudle struct, or the other way, through
+/// serde. Say which type is wanted: `let c: Config = shape(theirs)?;`.
+pub fn shape<A: serde::Serialize, B: serde::de::DeserializeOwned>(a: A) -> Result<B, String> {
+    serde_json::to_value(a).and_then(serde_json::from_value).map_err(|e| e.to_string())
+}
+"#;
+
 pub const PRELUDE: &str = r#"// Generated by caudle. Do not edit.
 #![allow(unused, clippy::all, dependency_on_unit_never_type_fallback)]
 
@@ -341,6 +690,79 @@ pub mod caudle {
         fn tr_push_own(list: i64, v: i64) -> i64;
         fn tr_retain(w: i64) -> i64;
         fn tr_refs(w: i64, refs: i64) -> i64;
+        fn tr_alloc(words: i64, mask: i64) -> i64;
+        fn tr_map_new(kind: i64) -> i64;
+        fn tr_map_set(map: i64, k: i64, v: i64) -> i64;
+        fn tr_map_plain(map: i64) -> i64;
+        fn tr_drop_if(w: i64, counted: i64) -> i64;
+    }
+
+    // For the generated conversions of structs, enums, options, results and
+    // maps: reading the runtime's blocks, and making them.
+    pub unsafe fn items(w: i64) -> &'static [i64] {
+        let l = w as *const RList;
+        std::slice::from_raw_parts((*l).d, (*l).len as usize)
+    }
+    /// A map's keys and values, in its order.
+    pub unsafe fn entries(w: i64) -> Vec<(i64, i64)> {
+        // (A map kept as changes over another is read as one whole map. An
+        // entry is its key, its value, and a word whose lowest bit says it is there.)
+        let m = tr_map_plain(w);
+        let p = m as *const i64;
+        let (used, e) = (*p.add(2) as usize, *p.add(4) as *const i64);
+        let out = (0..used).filter(|i| *e.add(i * 3 + 2) & 1 != 0).map(|i| (*e.add(i * 3), *e.add(i * 3 + 1))).collect();
+        tr_drop_if(m, 1);
+        out
+    }
+    pub fn free(w: i64) {
+        unsafe { tr_drop_if(w, 1) };
+    }
+    /// A block of these words; `mask` has a bit for each that is a reference.
+    pub unsafe fn block(words: &[i64], mask: u64) -> i64 {
+        let p = tr_alloc(words.len() as i64, mask as i64) as *mut i64;
+        std::ptr::copy_nonoverlapping(words.as_ptr(), p, words.len());
+        p as i64
+    }
+    pub unsafe fn list(items: impl Iterator<Item = i64>, refs: bool) -> i64 {
+        let l = tr_list_new(0);
+        if refs {
+            tr_refs(l, 1);
+        }
+        for x in items {
+            tr_push_own(l, x);
+        }
+        l
+    }
+    pub unsafe fn map(entries: impl Iterator<Item = (i64, i64)>, kind: i64, keys: bool, values: bool) -> i64 {
+        let m = tr_map_new(kind);
+        if values {
+            tr_refs(m, 2);
+        }
+        for (k, v) in entries {
+            // (The map takes references of its own.)
+            tr_map_set(m, k, v);
+            tr_drop_if(k, keys as i64);
+            tr_drop_if(v, values as i64);
+        }
+        m
+    }
+    /// What a body gives where a struct or the like is wanted: the value,
+    /// or a `Result` of it, whose `Err` is a fault.
+    pub trait Settle<T> {
+        fn settle(self) -> T;
+    }
+    impl<T> Settle<T> for T {
+        fn settle(self) -> T {
+            self
+        }
+    }
+    impl<T, E: Display> Settle<T> for Result<T, E> {
+        fn settle(self) -> T {
+            match self {
+                Ok(v) => v,
+                Err(e) => fault(&e.to_string()),
+            }
+        }
     }
 
     /// Caudle lends a `rust fn` its arguments for the length of the call, and
@@ -528,9 +950,6 @@ pub mod caudle {
         fn into_caudle(self) -> i64 {
             (self as f64).to_bits() as i64
         }
-    }
-    extern "C" {
-        fn tr_alloc(words: i64, mask: i64) -> i64;
     }
     // The marker for a tuple is the tuple of its parts' markers.
     macro_rules! tuples_out {

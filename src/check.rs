@@ -1097,6 +1097,20 @@ pub fn is_ref(t: &Ty, handle: &dyn Fn(&str) -> bool) -> bool {
     }
 }
 
+/// The name of the function that compares (`eq`) or writes (`str`) values
+/// of a `rust type`: `Version` in scope `semver::` has `semver::version_eq`.
+fn hook_name(ty: &str, what: &str) -> String {
+    let leaf = crate::syntax::leaf(ty);
+    let mut snake = String::new();
+    for (i, c) in leaf.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            snake.push('_');
+        }
+        snake.push(c.to_ascii_lowercase());
+    }
+    format!("{}{snake}_{what}", &ty[..ty.len() - leaf.len()])
+}
+
 /// Whether a type mentions the type parameter of this number.
 fn mentions(t: &Ty, i: usize) -> bool {
     match t {
@@ -2617,8 +2631,34 @@ impl<'a> Ck<'a> {
     /// Rust value.
     /// The description of a type that `tr_any_to_text` walks (see rt.c).
     /// A value as `print` writes it: a text as it is, anything else through `str`.
+    /// For a `rust type`: the function that says whether two are equal
+    /// (`what` "eq") or writes one as text ("str"), if the program has it:
+    /// for `Version`, `version_eq(a: Version, b: Version) -> bool` and
+    /// `version_str(a: Version) -> text`, beside the type.
+    fn hook(&mut self, t: &Ty, what: &str) -> Option<(String, usize)> {
+        let Ty::Struct(n) = t else { return None };
+        if !self.env.opaque.contains(n) {
+            return None;
+        }
+        let name = hook_name(n, what);
+        let (id, params, ret) = self.env.fns.get(&name)?;
+        let fits = match what {
+            "eq" => params.len() == 2 && params.iter().all(|p| p == t) && *ret == Ty::Bool,
+            _ => params.len() == 1 && params[0] == *t && *ret == Ty::Text,
+        };
+        if !fits {
+            return None;
+        }
+        let id = *id;
+        self.deps.insert(name.clone());
+        Some((name, id))
+    }
+
     fn as_text(&mut self, a: Expr) -> R<Expr> {
         let line = a.line;
+        if let Some((name, id)) = self.hook(&a.ty, "str") {
+            return Ok(Expr { kind: EK::Call(name, vec![a], Callee::Fn(id)), ty: Ty::Text, line });
+        }
         let conv = match &a.ty {
             Ty::Text => return Ok(a),
             Ty::Int => "int_to_text",
@@ -2629,7 +2669,11 @@ impl<'a> Ck<'a> {
                 let mut desc = String::new();
                 let ty = a.ty.clone();
                 if let Err(why) = self.describe(&ty, &mut Vec::new(), &mut desc) {
-                    return e(line, format!("`print` cannot write a value of type {ty}: it holds {why}"));
+                    let how = match &ty {
+                        Ty::Struct(n) if self.env.opaque.contains(n) => format!(". To let `print` and `str` write a {ty}, define `rust fn {}(a: {ty}) -> text {{ format!(\"{{:?}}\", a) }}`", crate::syntax::leaf(&hook_name(n, "str"))),
+                        _ => String::new(),
+                    };
+                    return e(line, format!("`print` cannot write a value of type {ty}: it holds {why}{how}"));
                 }
                 let d = Expr { kind: EK::Str(desc, std::cell::Cell::new(0)), ty: Ty::Text, line };
                 return Ok(Expr { kind: EK::Call("@any_to_text".into(), vec![a, d], Callee::Rt(rt_id("any_to_text"))), ty: Ty::Text, line });
@@ -3584,8 +3628,20 @@ impl<'a> Ck<'a> {
                 return Ok(());
             }
             if matches!(op, Op::Eq | Op::Ne) && lt == rt && !matches!(lt, Ty::Int | Ty::Bool) {
+                // Two of a `rust type` are compared by the function the program gives for that.
+                if let Some((name, id)) = self.hook(&lt, "eq") {
+                    let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
+                    let call = EK::Call(name, vec![*l, *r], Callee::Fn(id));
+                    x.kind = if op == Op::Ne { EK::Not(Box::new(Expr { kind: call, ty: Ty::Bool, line })) } else { call };
+                    x.ty = Ty::Bool;
+                    return Ok(());
+                }
                 if let Some(why) = self.incomparable(&lt, &mut Vec::new()) {
-                    return e(line, format!("a {lt} cannot be compared with `{}`: it holds {why}; compare the parts that matter", crate::print::op_str(op, false)));
+                    let how = match &lt {
+                        Ty::Struct(n) if self.env.opaque.contains(n) => format!(". To let `==` compare two, define `rust fn {}(a: {lt}, b: {lt}) -> bool {{ *a == *b }}`", crate::syntax::leaf(&hook_name(n, "eq"))),
+                        _ => "; compare the parts that matter".to_string(),
+                    };
+                    return e(line, format!("a {lt} cannot be compared with `{}`: it holds {why}{how}", crate::print::op_str(op, false)));
                 }
                 let EK::Bin(_, l, r) = std::mem::replace(&mut x.kind, EK::Int(0)) else { unreachable!() };
                 let call = EK::Call("@eq".into(), vec![*l, *r], Callee::Rt(rt_id("eq")));
@@ -4594,8 +4650,20 @@ impl<'a> Ck<'a> {
             }
             let mut desc = String::new();
             let ty = args[0].ty.clone();
+            // (A `rust type`: by the function the program gives for that.)
+            if name == "str" && args.len() == 1 {
+                if let Some((hook, id)) = self.hook(&ty, "str") {
+                    *name = hook;
+                    *callee = Callee::Fn(id);
+                    return Ok(Ty::Text);
+                }
+            }
             if let Err(why) = self.describe(&ty, &mut Vec::new(), &mut desc) {
-                return e(line, format!("`str` cannot write a value of type {ty}: it holds {why}"));
+                let how = match &ty {
+                    Ty::Struct(n) if self.env.opaque.contains(n) => format!(". To let `print` and `str` write a {ty}, define `rust fn {}(a: {ty}) -> text {{ format!(\"{{:?}}\", a) }}`", crate::syntax::leaf(&hook_name(n, "str"))),
+                    _ => String::new(),
+                };
+                return e(line, format!("`str` cannot write a value of type {ty}: it holds {why}{how}"));
             }
             args.truncate(1);
             args.push(Expr { kind: EK::Str(desc, std::cell::Cell::new(0)), ty: Ty::Text, line });

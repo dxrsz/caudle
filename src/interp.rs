@@ -213,8 +213,9 @@ fn render(v: i64, ty: &Ty, shapes: &std::collections::HashMap<String, Shape>, bi
             out.push('{');
             let mut first = true;
             for i in 0..used {
-                let ent = unsafe { std::slice::from_raw_parts(e.add(i * 4), 4) };
-                if ent[3] == 0 {
+                // (An entry: key, value, and a word whose lowest bit says it is there.)
+                let ent = unsafe { std::slice::from_raw_parts(e.add(i * 3), 3) };
+                if ent[2] & 1 == 0 {
                     continue;
                 }
                 if out.ends_with("...") {

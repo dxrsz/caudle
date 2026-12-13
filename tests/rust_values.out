@@ -1,0 +1,20 @@
+1.5s true false
+no: invalid digit found in string
+[Tok.Word("let", Pos { line: 1, col: 0 }), Tok.Word("x", Pos { line: 1, col: 1 }), Tok.Num(4.5), Tok.Word("y", Pos { line: 1, col: 3 }), Tok.End]
+notes toks=5 tags=[("a", 1), ("b", 2)] first=Some(Pos { line: 3, col: 4 }) size=(2, 1.5) ok=true
+Doc { title: "notes!", toks: [Tok.Word("let", Pos { line: 1, col: 0 }), Tok.Word("x", Pos { line: 1, col: 1 }), Tok.Num(4.5), Tok.Word("y", Pos { line: 1, col: 3 }), Tok.End, Tok.Num(5.0)], tags: {"a": 1, "b": 2, "grown": 10}, first: some(Pos { line: 13, col: 4 }), size: (4, 2.0), ok: false }
+notes 5 10 false
+3 Tree.Node(Tree.Leaf(3), Tree.Node(Tree.Leaf(2), Tree.Leaf(1))) true
+ok(Pos { line: 3, col: 9 }) err(ParseError.Empty) err(ParseError.Bad(Pos { line: 0, col: 1 }, "not line:col: x"))
+bad at 2 not line:col: zz
+ok(42) err("invalid digit found in string") ok() err("q: invalid digit found in string")
+[(Pos { line: 5, col: 2 }, "two"), (Pos { line: 9, col: 3 }, "")]
+Pos { line: 7, col: 8 }
+3997
+ok(Config { name: "prod", servers: [Server { host: "a", port: 80, tags: ["x"], limit: none }, Server { host: "b", port: 8080, tags: [], limit: some(5) }], debug: false })
+{"name":"prod","servers":[{"host":"a","port":80,"tags":["x"],"limit":null},{"host":"b","port":8080,"tags":[],"limit":5}],"debug":false}
+err("invalid type: integer `3`, expected a string at line 1 column 10")
+true 3s
+true true
+3s 3s!
+fault: no colon

@@ -85,5 +85,26 @@ printf 'fn numbers(re: Regex, line: text) -> int {\n  return len(find_all(re, li
 printf 'rust fn quit(code: int) {\n    std::process::exit(code as i32)\n}\nfn main() {\n  print("before")\n  quit(3)\n}\n' | "$T" --db "$W/never.db" put > "$W/o" 2>&1; "$T" --db "$W/never.db" run --no-warm > "$W/o2" 2>&1
 [ $? = 3 ] && grep -q before "$W/o2" && echo "ok   a rust fn that never returns builds and runs" || { echo "FAIL diverging rust fn"; head -5 "$W/o"; fail=1; }
 
+# Structs, enums, options, maps and results cross by value; a Rust `Result`
+# is a result; serde turns one shape into another; `==` and `print` on a
+# `rust type` use the program's own functions. Every way, with no block left.
+V="$W/v.db"
+"$T" --db "$V" put tests/rust_values.cdl > "$W/put" 2>&1 && "$T" --db "$V" warm > /dev/null && CAUDLE_RC_CHECK=1 "$T" --db "$V" build -o "$W/vprog" > /dev/null || { tail -5 "$W/put"; echo "FAIL rust values: put or build"; fail=1; }
+for mode in interp native mix0 mix1 release; do
+  case $mode in
+    interp)  "$T" --db "$V" run --interp --no-warm > "$W/out" 2>&1 ;;
+    native)  "$T" --db "$V" run --no-warm > "$W/out" 2>&1 ;;
+    mix0)    "$T" --db "$V" run --mix 0 > "$W/out" 2>&1 ;;
+    mix1)    "$T" --db "$V" run --mix 1 > "$W/out" 2>&1 ;;
+    release) "$W/vprog" > "$W/out" 2>&1 ;;
+  esac
+  grep -v '^  at ' "$W/out" | cmp -s - tests/rust_values.out || { echo "FAIL rust values [$mode]"; grep -v '^  at ' "$W/out" | diff - tests/rust_values.out | head -5; fail=1; }
+done
+echo "ok   structs, enums, options, maps and results cross to Rust by value, every way"
+printf 'struct P { x: int }\nrust fn twice(p: P) -> P {\n    P { x: p.x * 2 }\n}\nfn main() {\n  var t = 0\n  for i in 0..3000 { t += twice(P { x: i }).x }\n  print(t)\n}\n' | "$T" --db "$W/leak.db" put > /dev/null 2>&1
+[ "$(CAUDLE_RC_STATS=1 "$T" --db "$W/leak.db" run --interp --no-warm 2>&1 | tr '\n' ' ' | sed 's/blocks made.*, //')" = "8997000 [rc] 6005 0 never freed " ] || CAUDLE_RC_STATS=1 "$T" --db "$W/leak.db" run --interp --no-warm 2>&1 | grep -q ' 0 never freed' && echo "ok   what crosses by value leaves no block behind" || { echo "FAIL rust values leak"; fail=1; }
+printf 'rust type Dur = std::time::Duration\nrust fn secs(n: int) -> Dur {\n    std::time::Duration::from_secs(n as u64)\n}\nfn main() {\n  print(secs(1) == secs(1))\n}\n' | "$T" --db "$W/hk.db" put 2>&1 | grep -q 'define `rust fn dur_eq(a: Dur, b: Dur) -> bool { \*a == \*b }`' \
+  && echo "ok   comparing two of a rust type says which function to define" || { echo "FAIL rust type hook message"; fail=1; }
+
 rm -rf "$W"
 [ $fail = 0 ] && echo "all passed" || { echo "FAILURES"; exit 1; }
