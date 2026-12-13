@@ -3172,3 +3172,63 @@ are written again whenever the type changes. Not yet measured in a session.
 
 Not fixed yet: no documented way to stop `http::serve`; an `if` before the value in a `match`
 arm used as a value; the directory a test runs in is not documented.
+
+## A feature added to a large existing codebase, in Caudle and in Rust
+
+The most realistic test so far: the same sizable feature added by an agent
+to the same program in both languages, each agent new to its codebase.
+
+**The codebase.** jaq, a jq clone in Rust (MIT; `jaq-core`, `jaq-std`,
+`jaq-json` and the command line: about 8,300 lines, 358 tests). An Opus
+agent ported those crates to Caudle in 56 minutes: 6,500 lines, 229 unit
+tests, no jaq crate used, `libm`, `regex-bites` and `jiff` wrapped. The bar
+was 609 cases recorded from jaq's own test suites, run through each
+binary: the Rust original and the Caudle port both pass 609 of 609 (checked
+by me, not taken from the report). Each case is also a Caudle test, so the
+port has 838 tests; a full run takes 11 s, against 6.5 s for a warm
+`cargo test`.
+
+**The feature.** A `case SUBJECT of PATTERN [if GUARD] then BODY; ... end`
+expression (literal, variable, type, array, object, rest, `as` and `|`
+patterns; guards; laziness; paths and updates; compile-time errors), which
+neither jq nor jaq has. It touches the parser, compiler, interpreter and
+path handling. Both agents got the same specification and were scored on
+64 cases they did not see, written from it by hand, plus the 609.
+
+**Results**, two runs each, Opus, warm builds on both sides:
+
+| | Caudle 1 | Caudle 2 | Rust 1 | Rust 2 |
+|---|---|---|---|---|
+| Unseen cases passed | 64/64 | 64/64 | 64/64 | 64/64 |
+| Earlier cases still passing | 609 | 609 | 609 | 609 |
+| Wall time | 7:19 | 9:32 | 9:29 | 9:04 |
+| Model thinking | 2:30 | 2:43 | 4:22 | 3:55 |
+| Model writing | 3:03 | 3:20 | 4:07 | 4:15 |
+| Tokens written | 31k | 35k | 50k | 49k |
+| Tools running | 1:50 | 3:28 | 0:59 | 0:54 |
+| of which release builds | 1:19 (1) | 2:40 (2) | 0:32 (2) | 0:34 (6) |
+| Tests added | 53 | 66 | 14 | 18 |
+| Compiler refusals | 0 | 0 | 2 | 1 |
+
+What this shows, and does not:
+
+- No difference in correctness: all four are complete.
+- No difference in wall time that two runs can show (mean 8:26 against
+  9:17).
+- The model's own time is lower in Caudle in both runs (5:33 and 6:03
+  against 8:29 and 8:10), with about a third fewer tokens written. This
+  includes reading the language guide, which the Rust agents did not have
+  to do.
+- Caudle gives that back in tool time, and nearly all of it is the release
+  build: about 80 s each, against about 6 s for an incremental
+  `cargo build --release`. The second Caudle run built twice and lost its
+  lead there. The build is the thing to fix.
+- The specification contradicted itself (whether `else` needs a `;`); all
+  four agents noticed and accepted both forms.
+
+From the port's and the feature runs' friction lists: no move out of a
+value that has a second holder (in-place accumulation needed special
+paths); a built program printed an unasked note about copying on stderr
+(now only `caudle run` does); `match mut` cannot replace the whole value;
+a `put` of new tests reran hundreds of unrelated tests and left some
+pending; the note about a comment not kept is repeated on every write.
