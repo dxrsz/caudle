@@ -3243,6 +3243,29 @@ What this shows, and does not:
   Bounded at three deep, the same program is 53,000 lines of C and builds
   in 1.5 s (5 s as one unit), a quarter the size, at the same speed on six
   filters timed. A rebuild after changing one function takes 0.6 s.
+- The control for the codebase. An agent translated the Caudle port into
+  Rust, design for design (22:44; 7,830 lines for 6,500; 609 of 609 and
+  the 229 tests, checked here; 11 of 64 on the unseen cases, as jaq).
+  Two fresh agents then added the same feature to it, the brief the same
+  as the jaq one but for the codebase described:
+
+  | | Rust twin 1 | Rust twin 2 | Caudle 1 | Caudle 2 | jaq 1 | jaq 2 |
+  |---|---|---|---|---|---|---|
+  | Unseen cases, of 64 | 64 | 64 | 64 | 64 | 64 | 64 |
+  | Recorded cases, of 609 | 609 | 609 | 609 | 609 | 609 | 609 |
+  | Wall time | 5:48 | 5:19 | 7:19 | 9:32 | 9:29 | 9:04 |
+  | Without release builds | 5:42 | 5:13 | 6:00 | 6:52 | 8:57 | 8:30 |
+  | Thinking | 2:15 | 1:51 | 2:30 | 2:43 | 4:22 | 3:55 |
+  | Tokens written | 35k | 31k | 31k | 35k | 50k | 49k |
+  | Feature code, characters | 24.3k | 24.5k | 13.5k | 12.6k | 16.6k | 16.6k |
+  | Failed compiles or tests | 2 | 1 | 0 | 0 | 2 | 1 |
+
+  (Twin feature code here includes its tests, which sit in the same
+  files; the others' figures do not.) So the time Caudle saved against
+  jaq was the codebase, not the language: on a Rust codebase of the same
+  design the Rust agents were as quick or a little quicker, at the same
+  tokens. Nothing here shows Caudle ahead of Rust for this task; it shows
+  it level, with a guide to read first and no failed compiles.
 - The release builds were in the brief, not needed by the agents: nothing
   was fixed after one in either Caudle run. Without them on both sides the
   wall times are 6:00 and 6:52 against 8:57 and 8:30.
