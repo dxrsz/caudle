@@ -4,8 +4,8 @@ The other tasks here are small programs written from nothing. This one asks
 what the design is for: a change that touches a large part of an existing
 codebase.
 
-`gen.py` writes the same pricing system as Caudle definitions, as a Rust crate
-(one module per rule) and as a Python reference: 60 pricing rules over shared
+`gen.py` writes a pricing system as Caudle definitions and as a Python
+reference (and as a Rust crate, one module per rule): 60 pricing rules over shared
 helpers, 375 definitions, about 2,000 lines. It also writes the system with
 the change already made, which is how the task is known to be fair, and
 hidden tests from that. `TASK.md` is what a model is given.

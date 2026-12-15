@@ -27,7 +27,7 @@ atomically and followed by exactly the tests it could have affected.
 | Documentation is written for people to learn from | [A 25 KB reference and errors that state the fix](#8-a-reference-and-errors-written-for-the-reader) |
 
 [SPEC.md](SPEC.md) is the reference a model is handed. [eval/](eval/README.md)
-measures whether any of this pays off, including where it does not.
+holds the tasks agents have been given and what they found.
 
 ## An example: Glyphfall
 
@@ -146,15 +146,14 @@ tests: 3 unaffected, 2 rerun in 0 ms: 2 pass
 - Each test runs interpreted in its own process: nothing is built first, and
   a fault or endless loop stops that test only.
 
-On the 3,687-definition system with 600 tests, against the same tests as
-`#[test]` functions in a Rust version of it:
+On a 3,687-definition system with 600 tests:
 
-| After | Caudle: the write and its report | Rust: `cargo test` |
-|---|---|---|
-| changing one rule's function | 0.03 s (1 test rerun) | 0.63 s (600 run) |
-| changing `percent`, which most rules reach | 0.51 s (488 rerun) | 0.62 s |
-| putting that change back | 0.02 s (none rerun) | 0.62 s |
-| changing something no test runs | 0.02 s (none rerun) | 0.63 s |
+| After | The write and its report |
+|---|---|
+| changing one rule's function | 0.03 s (1 test rerun) |
+| changing `percent`, which most rules reach | 0.51 s (488 rerun) |
+| putting that change back | 0.02 s (none rerun) |
+| changing something no test runs | 0.02 s (none rerun) |
 
 ## 4. Interpreted and compiled, per definition
 
@@ -282,29 +281,6 @@ uses and what uses it, which tests ran it and how each test stands, and the
 commands as they are run. With "follow changes" on, the page jumps to each
 definition as it is written and marks the lines that changed. It reads the
 database and writes nothing.
-
-## Does it pay off?
-
-Measured with Claude Opus agents that had never seen Caudle, given only the
-binary and SPEC.md. Details and every unfavourable result are in
-[eval/RESULTS.md](eval/RESULTS.md).
-
-- **Small tasks: no.** On two tasks of about 200 lines, all three languages
-  passed every hidden test; Caudle took about 74 s against Rust's 56 and
-  Python's 54. A short task is the worst case: the model must first read
-  the reference, and a test suite that takes a second leaves nothing for
-  incremental testing to save.
-- **One wide change in a large codebase: level.** With `add-param` and
-  contexts, Caudle matched Rust on a change through a 3,687-definition
-  system, apart from the cost of reading the reference.
-- **A long job: yes, against Rust.** One agent per language built the same
-  product, [Depot](eval/depot/README.md), through 72 ordered tickets to
-  about 12,000 lines: Caudle 66 minutes, Rust 94, Python 61, with Caudle and
-  Rust equally correct. The gap to Rust widened as the program grew, from
-  19% over the first quarter of the tickets to 44% over the last. A second
-  product, [Quiver](eval/quiver/README.md), gave Caudle 53 minutes, Rust 64,
-  Python 53. A later Caudle re-run of each took 70 and 63 minutes, so Quiver
-  is within noise of Rust. One run per language each time.
 
 ## Try it
 
@@ -537,8 +513,6 @@ chain under 1,000,000, 10 queens), best of 3:
 | Caudle, interpreted | 3.81 s |
 | Caudle, development compiled | 0.35 s |
 | Caudle, `build` | 0.12 s |
-| The same program hand-written in C, `-O2` | 0.11 s |
-| The same program in Python 3 (measured on an earlier build) | 6.13 s |
 
 Rust: the first `put` of `examples/rust.cdl` took about 3 s with the `regex`
 crate already downloaded; a `put` of Rust functions with no crates took 0.3 s.
@@ -653,13 +627,12 @@ Compiled code allocates as little as it can around that:
   hands it back with no count changed.
 
 The two large programs built for the evaluation, unchanged, on their speed
-scripts (one machine, best of five; the Rust versions are what an agent
-wrote for the same tickets, built with `cargo build --release`):
+scripts (one machine, best of five):
 
-| | Collector | Counting | With the above | Rust |
-|---|---|---|---|---|
-| Depot, 20,000 orders | 1.06 s | 0.34 s | 0.25 s, 168 MB | 0.34 s, 121 MB |
-| Quiver, 100,000 relationships | 2.00 s, 850 MB | 1.0 s | 0.44 s, 194 MB | 0.55 s, 322 MB |
+| | Collector | Counting | With the above |
+|---|---|---|---|
+| Depot, 20,000 orders | 1.06 s | 0.34 s | 0.25 s, 168 MB |
+| Quiver, 100,000 relationships | 2.00 s, 850 MB | 1.0 s | 0.44 s, 194 MB |
 
 Those figures are from before values became their own. Ported to that, the
 same two programs take 0.30 s and 168 MB, and 0.44 s and 172 MB (see

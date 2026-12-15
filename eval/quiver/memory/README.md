@@ -13,7 +13,6 @@ output. Best of five runs, one machine.
 | Bump allocation, nothing freed | 0.61 s | memory management at no cost (the ceiling) |
 | Owned containers | 0.91-0.99 s | structs, enums, tuples and results held inline; every list, map and text allocated and freed singly (18.0 million pairs) |
 | Owned containers, flat | 0.81 s | as above, with a list's or map's header inline in its owner and a map's two arrays as one (11.2 million pairs) |
-| Rust Quiver | 0.65 s | 6.1 million allocator calls |
 
 The program allocates 29.8 million blocks (1,986 MB) and has 2.3 million
 (128 MB) live at the end. 11.8 million are struct-like (`tr_alloc`), the

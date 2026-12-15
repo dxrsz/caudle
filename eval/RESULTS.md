@@ -214,146 +214,79 @@ between ways of running. Memory was never given back in a native program
 (the Lisp agent measured a million-iteration loop at 1.8 GB); it is now, by a
 collector added afterwards.
 
-## Baseline: the same tasks in Python and Rust
-
-All of the above measures Caudle against itself. For a comparison, the six
-tasks were given to fresh Opus 5.5 agents again, once each in Python, Rust
-and Caudle, with the same task text and the same hidden tests. The Python and
-Rust agents got no reference material; the Caudle agent got SPEC.md.
-
-All 18 programs passed every hidden test. No Caudle write was rejected.
-
-| | Python | Rust | Caudle |
-|---|---|---|---|
-| Tokens, mean per task | 61,600 | 63,300 | 76,600 |
-| Tool calls, mean | 3.3 | 4.3 | 5.3 |
-| Seconds, mean | 19.8 | 29.8 | 30.4 |
-| Lines written, mean | 90 | 143 | 164 |
-
-Per task, with tokens, tool calls and seconds:
-
-| Task | Python | Rust | Caudle |
-|---|---|---|---|
-| orderbook | 62,337 / 3 / 24.4 | 64,029 / 4 / 31.6 | 77,178 / 5 / 36.1 |
-| wordstats | 59,814 / 3 / 10.8 | 60,440 / 3 / 15.1 | 73,708 / 4 / 16.0 |
-| route | 60,755 / 3 / 17.9 | 61,856 / 3 / 26.3 | 74,602 / 4 / 21.6 |
-| calc | 62,124 / 3 / 26.0 | 63,661 / 5 / 35.9 | 77,124 / 6 / 39.9 |
-| bignum | 60,684 / 3 / 15.8 | 63,709 / 6 / 38.4 | 74,800 / 5 / 23.5 |
-| amend | 64,087 / 5 / 23.8 | 66,105 / 5 / 31.6 | 82,448 / 8 / 45.4 |
-
-What this shows: on a small program written from nothing, Caudle has no
-advantage. It costs about 13,000 more tokens per task than Rust. SPEC.md,
-29 KB then, is very roughly 8,000 of those (not measured in tokens): the
-price of a language the model has never seen. The rest is extra steps. It is
-as fast as Rust to finish and slower than Python. Caudle programs are the
-longest of the three. The token counts include a fixed overhead of roughly
-58,000 per agent, so the differences are larger in proportion than the table
-suggests.
-
-Data: `eval/baseline/usage.tsv` and `scores.tsv`.
-
 ## A wide change in a larger codebase
 
-The comparison the design is meant to win. One generated pricing system (60
-rules over shared helpers, 375 definitions, about 2,000 lines) exists as a
-Caudle database and as a Rust crate with a module per rule. Fresh Opus 5.5
-agents were asked for the same change in each: orders gain a rounding mode
-that every percentage calculation must respect. Passing the mode down alters
-about 160 definitions. See `eval/wide/`.
+One generated pricing system (60 rules over shared helpers, 375
+definitions, about 2,000 lines) exists as a Caudle database. Fresh Opus 5.5
+agents were asked for one change: orders gain a rounding mode that every
+percentage calculation must respect. Caudle has no global state, so the mode
+has to be passed down, which alters about 160 definitions. See `eval/wide/`.
 
-All six runs passed all 12 hidden tests.
+Both runs passed all 12 hidden tests.
 
 | | Tokens | Tool calls | Seconds | What changed |
 |---|---|---|---|---|
-| Rust, as asked (2 runs) | 71,900 | 5 | 22 | 2 files |
-| Rust, mode must be an explicit argument (2 runs) | 87,800 | 6.5 | 38 | 62 files |
 | Caudle (2 runs) | 93,300 | 12.5 | 58 | 1 write of about 160 definitions |
 
 What happened:
 
-- **Both unconstrained Rust agents avoided the wide change.** They put the
-  mode in a thread-local that `percent` reads and touched two files. Caudle has
-  no global state, so that route does not exist there. Whether that is a
-  strength (the dependency is visible in every signature) or a cost (three
-  times the work) is a matter of taste; in this measurement it is a cost.
-- **Asked for the same explicit change, Rust was still cheaper**: about
-  5,500 fewer tokens, half the tool calls, two thirds of the time. The token
-  gap is smaller than SPEC.md (29 KB, very roughly 8,000 tokens), so apart
-  from learning the language the Caudle agents may have spent slightly less,
-  but they have to learn it.
-- **Every agent made the edit the same way**: dump the code as text, rewrite
+- **Both agents made the edit the same way**: dump the code as text, rewrite
   it with a Perl or Python script, and let the checker find what was missed.
-  The Caudle agents ran `show --all`, edited the dump and `put` it back. The
-  database was used as a file.
-- **Caudle's check at write time did what rustc did.** Both Caudle agents named
-  it as the thing that helped: a signature change is refused unless every
-  caller changes in the same write. One agent had a write refused for that
-  reason, with nothing changed, and fixed it. It is equivalent to the
-  compiler's guarantee, not better than it.
+  They ran `show --all`, edited the dump and `put` it back. The database was
+  used as a file.
+- **The check at write time helped.** Both agents named it as the thing that
+  helped: a signature change is refused unless every caller changes in the
+  same write. One agent had a write refused for that reason, with nothing
+  changed, and fixed it.
 
-So the claim that a definition database makes wide changes cheaper for a
-model is **not supported** by this test. Two runs per arm is a small sample,
-and the differences between arms are larger than those within them, but one
-generated codebase and one change is a narrow base. What the result points at
-is that the database has no operations a file tree lacks: the only structural
-command is `mv`. A change like this one is where commands such as "add a
-parameter to this function and to everything that must pass it" would let a
-model state the change instead of scripting it, and that is untested.
+Two runs is a small sample, and one generated codebase and one change is a
+narrow base. What the result points at is that the only structural command
+is `mv`. A change like this one is where commands such as "add a parameter
+to this function and to everything that must pass it" would let a model
+state the change instead of scripting it, and that is untested.
 
 ## The same change at ten times the size, with scopes
 
 After that result, Caudle gained scopes (`rules::retail::r017::discount`), an
 outline of them (`caudle index`) and search over the database (`caudle find`).
 The test was repeated on a system ten times larger: 600 rules in twelve
-families, 3,687 definitions, about 20,000 lines; in Rust, 615 files. Two
-things were made harder. Rules reach `percent` through helpers belonging to
+families, 3,687 definitions, about 20,000 lines. Two things were made harder. Rules reach `percent` through helpers belonging to
 their family, and six of those helpers do the percentage arithmetic
 themselves, so the places to change have to be found. Agents were told not
 to print the whole program. See `eval/wide/gen_large.py`.
 
-All six runs passed all 12 hidden tests.
+Both runs passed all 12 hidden tests.
 
 | | Tokens | Tool calls | Seconds | What changed |
 |---|---|---|---|---|
-| Rust, as asked (2 runs) | 72,700 | 7.5 | 36 | 8 files |
-| Rust, mode must be an explicit argument (2 runs) | 78,500 | 10.5 | 52 | 614 files |
 | Caudle (2 runs) | 96,700 | 11.5 | 66 | see below |
 
-- **Size made almost no difference to anyone.** Ten times the code cost
-  about what the small system did, in both languages, because nobody reads
-  the code: they search it, read a handful of definitions, and script the
-  rest.
-- **The navigation commands were used and did their job.** One Caudle agent
-  ran `find` nine times and `index` three; the other dumped the program to a
+- **Size made almost no difference.** Ten times the code cost about what the
+  small system did, because nobody reads the code: they search it, read a
+  handful of definitions, and script the rest.
+- **The navigation commands were used and did their job.** One agent ran
+  `find` nine times and `index` three; the other dumped the program to a
   file and searched that, using `find` three times. Both found all six inline
-  percentages. `grep` did the same for the Rust agents at lower cost: it is
-  already known, and its use needs no reference to read.
-- **Caudle is still the most expensive arm**, by about 18,000 tokens over Rust
-  made the same way. SPEC.md is now 32 KB, very roughly 9,000 tokens, so
-  about half of the gap is the cost of learning the language and the rest
-  is extra work.
-- **One Caudle agent found a global after all.** Rather than thread the mode
+  percentages.
+- **One agent found a global after all.** Rather than thread the mode
   through 1,850 definitions, it wrote a three-line `rust fn` holding the mode
   in a Rust static, and had `percent` read it. It passed, in 56 seconds
   against 77 for the agent that threaded the value. It noted the cost itself:
   that program can no longer be built for the browser. "Caudle has no global
   state" is therefore true of the language and false of the toolkit.
-- Both unconstrained Rust agents used a thread-local again.
 
 Scopes, `index` and `find` make a large database workable, which it was not
-before: `show --all` on this system is 20,000 lines. They do not make Caudle
-cheaper than Rust for this change, and on this evidence navigation is not
-where a file tree loses. What remains untested is the other half: letting a
-model state a structural change ("add a parameter to `percent` and to
-everything that must pass it") instead of scripting it over text.
+before: `show --all` on this system is 20,000 lines. What remains untested
+is the other half: letting a model state a structural change ("add a
+parameter to `percent` and to everything that must pass it") instead of
+scripting it over text.
 
 Data: `eval/wide/results_large.tsv`.
 
 ## Stating the change: add-param, then contexts
 
 Two further rounds on the same 3,687-definition system and the same task,
-each after adding the thing the previous round pointed at. Rust numbers are
-those of the section above; nothing about the Rust side changed.
+each after adding the thing the previous round pointed at.
 
 **`caudle add-param` and `caudle replace`.** One command threads a new parameter
 up every chain of callers; the other makes the same text edit in many
@@ -364,15 +297,13 @@ rewritten on another subject and two more runs made.
 
 **Contexts.** `context NAME: TYPE = DEFAULT` and `with NAME = VALUE { ... }`:
 a value read without being passed, set for everything a block calls. Added
-because every agent given a free hand had reached for exactly this, in Rust
-with a thread-local and once in Caudle through a static hidden in a `rust fn`.
+because an agent given a free hand had reached for exactly this, through a
+static hidden in a `rust fn`.
 
 All runs passed all 12 hidden tests, also as release builds.
 
 | | Tokens | Tool calls | Seconds | What changed |
 |---|---|---|---|---|
-| Rust, as asked | 72,700 | 7.5 | 36 | 8 files (thread-local) |
-| Rust, explicit argument | 78,500 | 10.5 | 52 | 614 files |
 | Caudle, before either | 96,700 | 11.5 | 66 | 1,850 definitions, or a Rust static |
 | Caudle with add-param (2 fair runs) | 96,900 | 13.5 | 57 | 821 functions by one command |
 | Caudle with contexts (2 runs) | 88,900 | 10 | 50 | 9 definitions |
@@ -381,28 +312,15 @@ All runs passed all 12 hidden tests, also as release builds.
   in 0.2 seconds what had taken a script. It saved time and no tokens: the
   agents spent the same effort finding where percentages were worked out,
   which was most of the job all along.
-- **With contexts, both agents chose a context**, changed nine definitions,
-  and finished in the time Rust takes when made to pass the argument, and
-  14 seconds behind Rust using a thread-local. One wrapped a loop body in
-  `with` and left it by `continue`, which the test suite covers.
-- **What is left is the cost of an unfamiliar language.** Caudle with contexts
-  is about 16,000 tokens and 14 seconds behind Rust doing the equivalent
-  thing. SPEC.md is 29 KB, very roughly 8,000 tokens, read in the first tool
-  call. The Rust agents read nothing before starting. I do not see a way to
-  remove that for a model that has not been trained on the language, short
-  of making the reference shorter, and it is already the minimum that got
-  every write accepted in the earlier rounds.
+- **With contexts, both agents chose a context** and changed nine
+  definitions. One wrapped a loop body in `with` and left it by `continue`,
+  which the test suite covers.
 
-So on this task Caudle went from clearly worse than Rust to level with it apart
-from the reading. It did not go past it, and nothing measured here shows a
-definition database beating files for a model. The checker catches what
-rustc catches; `find` finds what `grep` finds; a context is a thread-local
-with a scope. Where the design is actually different from Rust was not
-measurable with these tests: a write that is refused instead of leaving a
-broken tree for the next reader, a rename or a move that rewrites one file,
-and a change that runs at once without a build. Those matter with several
-writers and with slow builds, and this system had one writer and a build
-that takes a third of a second.
+Not measurable with these tests: a write that is refused instead of leaving
+a broken tree for the next reader, a rename or a move that rewrites one
+file, and a change that runs at once without a build. Those matter with
+several writers and with slow builds, and this system had one writer and a
+build that takes a third of a second.
 
 Data: `eval/wide/results_large.tsv`.
 
@@ -412,7 +330,7 @@ Scopes, contexts and the new commands made SPEC.md longer and changed the
 parser. Three of the original tasks were run again, one agent each, with the
 current binary and reference.
 
-| Task | Hidden tests | Tokens | Tool calls | Seconds | Baseline (tokens / calls / seconds) |
+| Task | Hidden tests | Tokens | Tool calls | Seconds | Earlier run (tokens / calls / seconds) |
 |---|---|---|---|---|---|
 | orderbook | 8/8 | 76,312 | 4 | 27.8 | 77,178 / 5 / 36.1 |
 | calc | 6/6 | 76,635 | 4 | 33.5 | 77,124 / 6 / 39.9 |
@@ -424,51 +342,40 @@ Every first write was accepted. No worse than before, and no better.
 
 Everything above is one task at a time. This is a job: 72 ordered feature
 tickets for one back-office product, each revealed when the one before is
-closed, worked by a single Opus 5.5 agent per language until none remain.
-See `eval/depot/`. The Python developer went first and its program became
-the reference; the Rust and Caudle developers got each ticket with the
-reference's exact output for the ticket's example, and were graded on hidden
-variants of every example with the program as it stood at each ticket.
+closed, worked by a single Opus 5.5 agent until none remain. See
+`eval/depot/`. A Python developer went first and its program became the
+reference; the Caudle developer got each ticket with the reference's exact
+output for the ticket's example, and was graded on hidden variants of every
+example with the program as it stood at each ticket.
 
-| | Python (reference) | Caudle | Rust |
-|---|---|---|---|
-| Tickets closed | 72 | 72 | 72 |
-| Time | 61 min | 66 min | 94 min |
-| Tokens | 665,921 | 772,280 | 857,889 |
-| Tool calls | 280 | 338 | 383 |
-| Lines at the end | 11,183 | 11,778 | 14,810 |
-| New work passing its hidden variant | n/a | 69 of 72 | 71 of 72 |
-| Earlier variants still passing, over all 72 stages | n/a | 2,500 of 2,556 | 2,503 of 2,556 |
+| | Caudle |
+|---|---|
+| Tickets closed | 72 |
+| Time | 66 min |
+| Tokens | 772,280 |
+| Tool calls | 338 |
+| Lines at the end | 11,778 |
+| New work passing its hidden variant | 69 of 72 |
+| Earlier variants still passing, over all 72 stages | 2,500 of 2,556 |
 
 Time by quarter of the queue, in seconds:
 
-| Tickets | Python | Caudle | Rust |
-|---|---|---|---|
-| 1 to 18 | 599 | 609 | 748 |
-| 19 to 36 | 927 | 1,194 | 1,457 |
-| 37 to 54 | 926 | 1,038 | 1,381 |
-| 55 to 72 | 1,207 | 1,136 | 2,031 |
+| Tickets | Caudle |
+|---|---|
+| 1 to 18 | 609 |
+| 19 to 36 | 1,194 |
+| 37 to 54 | 1,038 |
+| 55 to 72 | 1,136 |
 
-- **This is the first comparison Caudle wins.** It finished in 70% of Rust's
-  time with 10% fewer tokens and 12% fewer tool calls, at the same
-  correctness: both ended with 70 of 71 earlier variants passing, and the
-  one both fail is the same (the variant of ticket 19 reaches a case its
-  example did not).
-- **The gap grew as the program did.** Caudle was 19% quicker than Rust over
-  the first quarter and 44% quicker over the last, where it was also quicker
-  than Python. That is the shape the design predicts: a write that is
-  checked and runnable at once, against a build that takes longer as the
-  crate grows. It is one run per language, so the size of the gap is not
-  established, only that it was there and widening.
-- **Caudle's three failures on new work** were two tickets closed while still
-  failing (the developer said so for one) and the shared ticket 19 case.
-  Rust's one was ticket 19.
-- **Both reached for ambient state.** Caudle used contexts for the rounding
-  mode, date format, current user and replay mode; Rust used thread-locals
-  for the rounding mode, date format and output mode. Both implemented undo
-  by replaying the audit log.
-- **Neither reached 25,000 lines**, which was the aim; the models write more
-  compactly than estimated.
+- **The three failures on new work** were two tickets closed while still
+  failing (the developer said so for one) and ticket 19, whose variant
+  reaches a case its example did not. It ended with 70 of 71 earlier
+  variants passing.
+- **It reached for ambient state.** The developer used contexts for the
+  rounding mode, date format, current user and replay mode, and implemented
+  undo by replaying the audit log.
+- **The program did not reach 25,000 lines**, which was the aim; the model
+  writes more compactly than estimated.
 
 What the Caudle developer found wrong with the toolkit, all since fixed:
 a definition named like a built-in silently replacing it within a scope (now
@@ -490,36 +397,29 @@ executor, pattern matching, path search and graph algorithms. Same method;
 see `eval/quiver/`. The Caudle developer had the current toolkit, including
 tests as definitions, which Depot's did not.
 
-| | Python (reference) | Caudle | Rust |
-|---|---|---|---|
-| Tickets closed | 55 | 55 | 55 |
-| Time | 53 min | 53 min | 64 min |
-| Tokens | 574,130 | 598,751 | 663,630 |
-| Tool calls | 252 | 251 | 293 |
-| Lines at the end | 9,372 | 12,466 | 12,074 |
-| New work passing its hidden variant | n/a | 55 of 55 | 55 of 55 |
-| Earlier variants still passing, over all 55 stages | n/a | 1,485 of 1,485 | 1,485 of 1,485 |
-| The speed ticket's script | 3.0 s | 2.0 s | 0.7 s |
+| | Caudle |
+|---|---|
+| Tickets closed | 55 |
+| Time | 53 min |
+| Tokens | 598,751 |
+| Tool calls | 251 |
+| Lines at the end | 12,466 |
+| New work passing its hidden variant | 55 of 55 |
+| Earlier variants still passing, over all 55 stages | 1,485 of 1,485 |
+| The speed ticket's script | 2.0 s |
 
 Time by part of the queue, in seconds:
 
-| Tickets | Python | Caudle | Rust |
-|---|---|---|---|
-| 1 to 14 | 665 | 717 | 754 |
-| 15 to 28 | 450 | 505 | 587 |
-| 29 to 42 | 898 | 885 | 1,124 |
-| 43 to 55 | 1,156 | 1,087 | 1,365 |
+| Tickets | Caudle |
+|---|---|
+| 1 to 14 | 717 |
+| 15 to 28 | 505 |
+| 29 to 42 | 885 |
+| 43 to 55 | 1,087 |
 
-- **Caudle won again, by less.** It took 83% of Rust's time (70% on Depot),
-  with 10% fewer tokens and 14% fewer tool calls, and tied Python. Both Rust
-  and Caudle were perfect on the hidden variants at every stage.
-- **The pattern of the gap repeated**: small at first (5% over the first
-  quarter), wider later (20 to 21% over the second half).
-- **Rust's program is three times faster** on the speed ticket. The Caudle
-  developer reported that most of what remains is the collector. Where the
-  product's own speed is the point, that matters.
-- **This is two products now, one run each.** Two for two in the same
-  direction is better evidence than one, and still not a distribution.
+- The program was perfect on the hidden variants at every stage.
+- The Caudle developer reported that most of the speed ticket's time is the
+  collector. Where the product's own speed is the point, that matters.
 - The Caudle developer wrote 35 tests as definitions and reported that the
   automatic reruns helped. It also hit a bug introduced the same day:
   background compiling failed to link when two functions in different
@@ -534,8 +434,8 @@ Data: `eval/quiver/results/`.
 
 ### What the collector costs Quiver, and what ownership would
 
-The Caudle Quiver takes 2.10 s on the speed ticket against Rust's 0.65 s
-(re-timed together, best of five). Patching the generated C to model other
+The Caudle Quiver takes 2.10 s on the speed ticket (re-timed, best of
+five). Patching the generated C to model other
 memory management, with the Caudle program unchanged
 ([details](quiver/memory/README.md)):
 
@@ -545,13 +445,10 @@ memory management, with the Caudle program unchanged
 | Memory management at no cost (bump allocation, nothing freed) | 0.61 s |
 | Structs inline; each list, map and text allocated and freed singly | 0.91-0.99 s |
 | The same with container headers inline | 0.81 s |
-| Rust | 0.65 s |
 
-So about 70% of the Caudle program's time is memory management, and the code
-the compiler generates is otherwise as fast as Rust's here. An ownership
-model would not reach Rust on this program as written: it makes 11.2
-million container allocations where the Rust program makes 6.1 million, a
-third of them copying rows. This is a cost model on the real program, not
+So about 70% of the Caudle program's time is memory management. Under an
+ownership model the program as written makes 11.2 million container
+allocations, a third of them copying rows. This is a cost model on the real program, not
 an implementation, and does not count copies that value semantics would add
 or remove.
 
@@ -577,23 +474,19 @@ program's own), also with a collection forced at every 13th allocation.
 **After replacing the collector with reference counting.** The same two
 programs, unchanged (details in `quiver/memory/COUNTING.md`):
 
-| | Collector | Counting | Rust |
-|---|---|---|---|
-| Quiver speed ticket | 2.00 s, 850 MB | 0.90-1.10 s, 228 MB | 0.60 s, 322 MB |
-| Depot speed ticket | 1.06 s | 0.34 s, 183 MB | 0.37 s, 121 MB |
+| | Collector | Counting |
+|---|---|---|
+| Quiver speed ticket | 2.00 s, 850 MB | 0.90-1.10 s, 228 MB |
+| Depot speed ticket | 1.06 s | 0.34 s, 183 MB |
 
 **After allocating less** (results and small enum values out of the heap
 again, small lists and maps as one block, locals dropped where their block
 ends):
 
-| Best of five | Caudle | Rust |
-|---|---|---|
-| Quiver speed ticket | 0.44 s, 194 MB | 0.55 s, 322 MB |
-| Depot speed ticket | 0.25 s, 168 MB | 0.34 s, 121 MB |
-
-The Caudle builds of both programs are now faster than the Rust builds on
-these scripts. They are two agent-written programs per product, neither
-tuned by hand, so it is a statement about these programs.
+| Best of five | Caudle |
+|---|---|
+| Quiver speed ticket | 0.44 s, 194 MB |
+| Depot speed ticket | 0.25 s, 168 MB |
 
 ## Value semantics: porting the two large programs
 
@@ -612,7 +505,6 @@ ported programs.
 | ... of which a checker note pointed at | 28 | 14 |
 | Hidden examples matching, before and after | 71 of 72, 71 of 72 | 55 of 55, 55 of 55 |
 | Speed script, before and after | 0.25 s, 0.30 s | 0.44 s, 0.44 s |
-| Rust on the same script | 0.34 s | 0.55 s |
 | Blocks never freed, before and after | 0, 0 | 1.1 million, 0 |
 | The agent's time, tokens, tool calls | 16 min, 282,000, 68 | 13 min, 245,000, 60 |
 
@@ -656,19 +548,19 @@ same 55 tickets, the same brief, the same model, the new reference. Its
 program is `quiver/built-values/quiver.cdl`; grades per ticket are in
 `quiver/results-values/`.
 
-| | First run (shared values, collector) | Second run (values their own) | Rust |
-|---|---|---|---|
-| Time for all 55 tickets | 53 min | 57 min | 64 min |
-| Tokens | 598,751 | 618,620 | 663,630 |
-| Tool calls | 251 | 353 | 293 |
-| Lines at the end | 12,466 | 12,211 | 12,074 |
-| New work passing its hidden test | 55 of 55 | 55 of 55 | 55 of 55 |
-| Earlier hidden tests still passing | 1,485 of 1,485 | 1,485 of 1,485 | 1,485 of 1,485 |
-| Speed ticket | 2.0 s as built (0.44 s ported) | 0.72 s, 185 MB | 0.55 s, 322 MB |
+| | First run (shared values, collector) | Second run (values their own) |
+|---|---|---|
+| Time for all 55 tickets | 53 min | 57 min |
+| Tokens | 598,751 | 618,620 |
+| Tool calls | 251 | 353 |
+| Lines at the end | 12,466 | 12,211 |
+| New work passing its hidden test | 55 of 55 | 55 of 55 |
+| Earlier hidden tests still passing | 1,485 of 1,485 | 1,485 of 1,485 |
+| Speed ticket | 2.0 s as built (0.44 s ported) | 0.72 s, 185 MB |
 
-- The second run took 7% longer than the first and 40% more tool calls, and
-  was still 11% quicker than Rust. Correctness is the same: perfect, with
-  no regression at any of the 55 stages. It is one run each.
+- The second run took 7% longer than the first and 40% more tool calls.
+  Correctness is the same: perfect, with no regression at any of the 55
+  stages. It is one run each.
 - By part of the queue (seconds): tickets 1-14, 15-28, 29-42, 43-55 took
   768, 605, 962, 1,090 in the second run against 717, 505, 885, 1,087 in
   the first. The extra time is in the first three quarters.
@@ -720,8 +612,8 @@ port of a 1,037-line Python text adventure, and a second bug hunt.
 
 | | Result |
 |---|---|
-| Log analysis, 300,000 lines | 0.31 s built, against 1.07 s for Python with a hand-written timestamp reader and 2.09 s with `strptime`; 29 tests; every report equal to Python's cell for cell |
-| Adventure port | transcript of 154 commands byte-identical to Python's in every way of running; 2,000 games in 1.2 s against 16.4 s (14x); 1,279 lines against 848 |
+| Log analysis, 300,000 lines | 0.31 s built; 29 tests; every report equal to Python's cell for cell |
+| Adventure port | transcript of 154 commands byte-identical to Python's in every way of running; 2,000 games in 1.2 s; 1,279 lines |
 | Bug hunt | 15 bugs in about 260 programs and 12,000 generated cases; no memory error and no block left unfreed anywhere |
 
 What round 2 found, and what was done:
@@ -747,10 +639,10 @@ What round 2 found, and what was done:
   all); an optional type (the port used `""` and `-1` to mean "none"); a
   result that carries no value (30 `return ok(true)` lines in the port);
   `match` on numbers and text; default arguments.
-- Where Python was shorter: loading JSON into structs (about 200 lines
-  against 45, field by field) and exceptions (a `?` at each level).
-  Where it was not: undo was `push(history, state)`, and whole states
-  compare with `==`.
+- What was long in the port: loading JSON into structs (about 200 lines,
+  field by field) and passing errors up (a `?` at each level). What was
+  short: undo was `push(history, state)`, and whole states compare with
+  `==`.
 
 ### Round three: after anonymous functions
 
@@ -762,16 +654,15 @@ features.
 | | What it showed |
 |---|---|
 | Spreadsheet engine | 2,450 lines, 255 definitions, 41 formula functions, dependency-ordered recalculation, undo, CSV and JSON files; 46 tests with 256 `expect`s; a 140-command script printed the same in every way of running; nothing left unfreed |
-| Its benchmark | 200 by 200 cells, 1,000 edits with recalculation (9.65 million evaluations): 4.1 to 4.5 s as a release build, 14.8 to 15.0 s in Python 3.9. Entering 40,000 formulas: 65 to 78 ms against 383 to 399 ms. |
+| Its benchmark | 200 by 200 cells, 1,000 edits with recalculation (9.65 million evaluations): 4.1 to 4.5 s as a release build. Entering 40,000 formulas: 65 to 78 ms. |
 | Bug hunt | 6 bugs in about 120 written programs, 170 checker probes and 51 generated programs (1,800 functions); no memory error, no block left unfreed, no difference between ways of running |
 
-The benchmark's 3.4x over Python is the smallest margin measured so far.
-The agent's own timers and `sample` put about 30% of the time in map
-lookups and 18% in reference-count drops: the program keeps its cells and
-both dependency directions in maps and looks each up several times per
-evaluation. Nothing was done about that yet. The agent also could not tell
-which of its functions were hot, since the profile showed only numbered
-names; built programs now keep each function's name.
+On the benchmark, the agent's own timers and `sample` put about 30% of the
+time in map lookups and 18% in reference-count drops: the program keeps its
+cells and both dependency directions in maps and looks each up several
+times per evaluation. Nothing was done about that yet. The agent also could
+not tell which of its functions were hot, since the profile showed only
+numbered names; built programs now keep each function's name.
 
 What round three found, and what was done:
 
@@ -811,22 +702,19 @@ Two agents again, on the build that had options, results with no value,
 
 The builder wrote a dynamically typed scripting language: lexer, parser,
 compiler to 57 bytecode instructions, a VM with closures and `try`/`catch`,
-46 native functions, 94 tests. It then profiled and optimised it against
-CPython 3.9 (wall seconds, best of 7; the larger sizes are the fairer
-comparison because CPython takes about 15 ms to start and this about 3):
+46 native functions, 94 tests. It then profiled and optimised it (wall
+seconds, best of 7):
 
-| benchmark | first version | after optimising | CPython | at 10x size: VM / CPython |
-|---|---|---|---|---|
-| fib(27) | 0.104 | 0.074 | 0.052 | 0.61 / 0.26 |
-| loop, 3M | 0.386 | 0.149 | 0.187 | 1.26 / 1.53 |
-| sieve, 200k | 0.110 | 0.072 | 0.048 | 1.15 / 0.33 |
-| sort, 100k | 0.050 | 0.041 | 0.049 | 0.28 / 0.25 |
-| string building | 0.392 | 0.076 | 0.073 | 0.58 / 0.46 |
-| word counting | 0.211 | 0.130 | 0.114 | 1.15 / 0.83 |
+| benchmark | first version | after optimising | at 10x size |
+|---|---|---|---|
+| fib(27) | 0.104 | 0.074 | 0.61 |
+| loop, 3M | 0.386 | 0.149 | 1.26 |
+| sieve, 200k | 0.110 | 0.072 | 1.15 |
+| sort, 100k | 0.050 | 0.041 | 0.28 |
+| string building | 0.392 | 0.076 | 0.58 |
+| word counting | 0.211 | 0.130 | 1.15 |
 
-So an interpreter written in Caudle is about level with CPython on some
-work and 2 to 3.5 times slower on calls and list indexing. This is the
-least favourable result so far. Where the time goes in the sieve: about 40%
+Where the time goes in the sieve: about 40%
 reference counting on values moved around the VM's stack, 25% the dispatch
 loop, 14% bounds-checked list access, 6% allocation. Every enum value with
 fields is a counted block, so a boxed `Value.Int(n)` costs an allocation;
@@ -834,10 +722,8 @@ the agent could not write an unboxed tagged value. That is the ceiling.
 
 After the round, release builds were changed to put the hottest runtime
 functions (reference counting, list indexing) into the code that calls
-them. The same VM, rebuilt, at the 10x sizes: fib 0.36 s (CPython 0.26),
-sieve 0.92 (0.33), loop 0.89 (1.59), word counting 0.80 (0.82). So level
-or ahead on two and still 1.4 to 2.8 times behind on calls and list
-indexing, where each boxed value costs an allocation.
+them. The same VM, rebuilt, at the 10x sizes: fib 0.36 s, sieve 0.92,
+loop 0.89, word counting 0.80.
 
 The hunter ran about 640 programs every way a program can run, with
 reference-count checking on. No two ways of running disagreed, nothing
@@ -884,27 +770,25 @@ The builder wrote a regular-expression engine (parser, backtracking VM,
 search, find-all, replace with groups), a Markdown-to-HTML converter, a
 Myers diff with unified output, and a command line over them, with 45
 tests. About 1,000 random patterns were checked against Python's `re`.
-Timings against Python 3.9 on a 40 MB text, a 12 MB Markdown file and two
-40 MB files to diff (seconds, best of 2):
+Timings on a 40 MB text, a 12 MB Markdown file and two 40 MB files to diff
+(seconds, best of 2):
 
-| case | first version | after optimising | Python |
-|---|---|---|---|
-| grep, a literal word | 0.92 | 0.09 | 0.14 |
-| grep `\b\w+@\w+\.com\b` | 1.54 | 0.34 | 0.36 |
-| grep `\d{4}-\d{2}-\d{2}` | 0.96 | 0.15 | 0.33 |
-| grep `(foo\|bar)baz` | 2.28 | 0.19 | 0.25 |
-| grep `^[a-z ]+$` | 1.10 | 0.17 | 0.27 |
-| grep -o `[0-9]+` | 1.22 | 0.22 | 0.59 |
-| replace `(\w+)@(\w+)\.com` | 4.58 | 0.52 | 1.00 |
-| Markdown (against a Python port) | 0.16 | 0.17 | 1.32 |
-| diff (against difflib) | 0.45 | 0.23 | 3.21 |
+| case | first version | after optimising |
+|---|---|---|
+| grep, a literal word | 0.92 | 0.09 |
+| grep `\b\w+@\w+\.com\b` | 1.54 | 0.34 |
+| grep `\d{4}-\d{2}-\d{2}` | 0.96 | 0.15 |
+| grep `(foo\|bar)baz` | 2.28 | 0.19 |
+| grep `^[a-z ]+$` | 1.10 | 0.17 |
+| grep -o `[0-9]+` | 1.22 | 0.22 |
+| replace `(\w+)@(\w+)\.com` | 4.58 | 0.52 |
+| Markdown | 0.16 | 0.17 |
+| diff | 0.45 | 0.23 |
 
-The first version of the regex engine lost every case to Python's C engine
-by 2 to 7 times. It wins them after the agent added prefilters and a
-single-instruction greedy loop: algorithmic work, not a faster language.
-The agent's build did not yet inline the runtime's hot functions, which it
-named as half of the remaining regex time. Markdown and diff were ahead
-from the start, but those compare against Python code, not C.
+The regex engine's gain came from prefilters and a single-instruction
+greedy loop that the agent added: algorithmic work. The agent's build did
+not yet inline the runtime's hot functions, which it named as half of the
+remaining regex time.
 
 The hunter ran about 850 programs, 220 of them through random sequences of
 `mv`, `add-param`, `add-field` and `replace`, checking output and
@@ -948,29 +832,25 @@ index, a parser for a SQL subset (joins, GROUP BY and HAVING, ORDER BY,
 LIMIT, UPDATE, DELETE, DISTINCT), a planner with predicate pushdown, index
 use and hash joins, an executor, save and load, and 37 tests. Results match
 sqlite3 on every benchmark query. Timings on 300,000 users and 300,000
-orders, release build, against Python's `sqlite3` in memory and, for three
-queries, plain Python with lists and dicts (ms, median of 3; the machine
-was noisy, about 30% on runs under 20 ms):
+orders, release build (ms, median of 3; the machine was noisy, about 30% on
+runs under 20 ms):
 
-| statement | first version | after optimising | sqlite3 | plain Python |
-|---|---:|---:|---:|---:|
-| load, 600 INSERTs of 1000 rows | 352,200 | 170 | 220 | |
-| CREATE INDEX | 47 | 15 | 34 | |
-| 1000 point lookups | 9.2 | 3.8 | 3.2 | |
-| COUNT/AVG with a WHERE | 35 | 17 | 7.8 | 17.6 |
-| GROUP BY city with HAVING | 39 | 36 | 65 | 56 |
-| JOIN, filter, ORDER BY, LIMIT 10 | 30 | 12 | 4.9 | 74 |
-| JOIN with COUNT/SUM | 85 | 42 | 129 | |
-| LIKE '%77%' | 32 | 20 | 9.1 | |
-| ORDER BY ... DESC LIMIT 5 | 177 | 13 | 7.7 | |
-| LEFT JOIN ... IS NULL | 217 | 146 | 132 | |
-| UPDATE | 52 | 5.7 | 4.4 | |
-| DELETE | 39 | 19 to 34 | 8.5 | |
+| statement | first version | after optimising |
+|---|---:|---:|
+| load, 600 INSERTs of 1000 rows | 352,200 | 170 |
+| CREATE INDEX | 47 | 15 |
+| 1000 point lookups | 9.2 | 3.8 |
+| COUNT/AVG with a WHERE | 35 | 17 |
+| GROUP BY city with HAVING | 39 | 36 |
+| JOIN, filter, ORDER BY, LIMIT 10 | 30 | 12 |
+| JOIN with COUNT/SUM | 85 | 42 |
+| LIKE '%77%' | 32 | 20 |
+| ORDER BY ... DESC LIMIT 5 | 177 | 13 |
+| LEFT JOIN ... IS NULL | 217 | 146 |
+| UPDATE | 52 | 5.7 |
+| DELETE | 39 | 19 to 34 |
 
-So against sqlite, a C engine, this is 1.5 to 3 times slower on scans and
-filters and faster on hash aggregation and the large join; against plain
-Python it is level on a filtered count and ahead on the other two. About
-30% of the remaining time is allocation and freeing.
+About 30% of the remaining time is allocation and freeing.
 
 The first version took 352 seconds to load. The cause was the language's
 own semantics working as designed: a copy of the table was held while rows
@@ -1025,15 +905,12 @@ steps):
 
 | version | ray tracer | n-body |
 |---|---:|---:|
-| Python 3.9 | 53.25 s | 41.84 s |
 | Caudle, as first written | 1.19 s | 0.66 s |
 | Caudle, optimised by hand | 0.56 s | 0.55 s |
-| C -O2 | 0.22 s | 0.22 s |
 
-So 75 to 95 times faster than Python and 2.5 times slower than C, and the
-straightforward version was 5.4 times slower than C until the agent
-rewrote vector code as scalars by reading disassembly. Its profile showed
-why, and two of the causes were the compiler's, not the program's:
+The agent got from the first version to the second by rewriting vector
+code as scalars, reading disassembly. Its profile showed why the first was
+slower, and two of the causes were the compiler's, not the program's:
 
 - Every call counted each argument up and down again, even when nothing
   in the call could change it. An argument read from one of the function's
@@ -1051,10 +928,9 @@ why, and two of the causes were the compiler's, not the program's:
   0.59 s to 0.51 s, for an executable about 15 to 30% larger and a build
   about 20% slower (the round-six SQL engine: 3.0 s to 3.6 s).
 
-After these, measured here: ray tracer 0.53 s, n-body 0.41 s, against C at
-0.22 s for both (the agent's figure), so about 2.4 and 1.9 times C. What
-remains is allocation of small structs (a three-float vector is a heap
-block) and bounds and ownership checks inside loops.
+After these, measured here: ray tracer 0.53 s, n-body 0.41 s. What remains
+is allocation of small structs (a three-float vector is a heap block) and
+bounds and ownership checks inside loops.
 
 The hunter ran about 1,650 programs, 1,500 generated with an oracle for
 the expected output. `?` inside functions written in place, result-only
@@ -1101,22 +977,18 @@ functions, a dependency graph with incremental recalculation and cycle
 errors, row insertion and deletion with references rewritten, CSV, a
 script driver, and 17 tests. Output matched its Python version byte for
 byte in every way of running. On 50,000 rows and 200,024 formula cells, as
-the agent measured (seconds; Caudle best of 5 on a loaded machine, Python
-once):
+the agent measured (seconds; best of 5 on a loaded machine):
 
-| phase | Python | Python, same optimisations | Caudle first | Caudle optimised |
-|---|---:|---:|---:|---:|
-| generate and parse | 4.98 | 4.60 | 0.171 | 0.167 |
-| full recalculation | 0.99 | 0.80 | 0.169 | 0.142 |
-| 1000 single-cell edits | 99.9 | 53.5 | 4.08 | 0.554 |
-| load CSV and recalculate | 6.72 | 6.72 | 0.345 | 0.308 |
-| insert 5 rows | 6.36 | 6.16 | 0.437 | 0.387 |
+| phase | Caudle first | Caudle optimised |
+|---|---:|---:|
+| generate and parse | 0.171 | 0.167 |
+| full recalculation | 0.169 | 0.142 |
+| 1000 single-cell edits | 4.08 | 0.554 |
+| load CSV and recalculate | 0.345 | 0.308 |
+| insert 5 rows | 0.437 | 0.387 |
 
-That is 5 to 100 times faster than the same algorithms in CPython (the CSV
-rows use a hand-written Python parser, not the `csv` module, so they
-compare the algorithm and not the library). The interpreter is about level
-with CPython, and `caudle run` is 2 to 3 times slower than a built
-program. The large gain on edits was algorithmic (counting along edges
+`caudle run` is 2 to 3 times slower than a built program. The large gain
+on edits was algorithmic (counting along edges
 leaving the changed cells; a grid in place of a map). The copy report
 found one real copy, 4 MB per row insertion.
 
@@ -1141,25 +1013,22 @@ the saved index were byte-identical to its Python version in every way of
 running; nothing leaked. As the agent measured, on a loaded machine
 (seconds, medians):
 
-| phase | Caudle first | Caudle optimised | Python 3.14 |
-|---|---:|---:|---:|
-| read and parse fields | 0.047 | 0.046 | 0.047 |
-| tokenize | 0.085 | 0.086 | 0.381 |
-| index build | 0.080 | 0.075 | 0.262 |
-| 1,000 queries | 0.191 | 0.148 | 2.159 |
-| save / load | 0.100 / 0.021 | 0.038 / 0.021 | 0.285 / 0.429 |
-| reports | 0.185 | 0.075 | 0.207 |
-| whole run | 0.75 | 0.55 | 3.90 |
-| peak memory | 628 MB | 399 MB | 484 MB |
+| phase | Caudle first | Caudle optimised |
+|---|---:|---:|
+| read and parse fields | 0.047 | 0.046 |
+| tokenize | 0.085 | 0.086 |
+| index build | 0.080 | 0.075 |
+| 1,000 queries | 0.191 | 0.148 |
+| save / load | 0.100 / 0.021 | 0.038 / 0.021 |
+| reports | 0.185 | 0.075 |
+| whole run | 0.75 | 0.55 |
+| peak memory | 628 MB | 399 MB |
 
-About 7 times faster than Python 3.14 overall. Where it does not win:
-reading and splitting lines is a tie (Python's `split` is C); the
-interpreter is about twice as slow as Python 3.14; the first version used
-more memory than Python, because with no byte buffer the encoder pushed
-millions of one-byte texts; float to text was about 8 times slower than
-Python's `repr` (now about 4: the digits are found by halving); sorting
-texts 85 ms against 39 ms for 200,000. `percentile` sorted on every call
-and was 31% of the first run; `percentiles(xs, ps)` now sorts once.
+The first version used 628 MB because, with no byte buffer, the encoder
+pushed millions of one-byte texts. Float to text was slow and is now about
+twice as fast (the digits are found by halving). Sorting 200,000 texts
+took 85 ms. `percentile` sorted on every call and was 31% of the first
+run; `percentiles(xs, ps)` now sorts once.
 
 The hunter ran 620 random sequences of editing commands (about 7,400
 commands, each with its dry run, a consistency check, tests, output and
@@ -1198,24 +1067,20 @@ compressor with its own container format, with 17 tests. Hashes matched
 independent Python version of the format; every way of running agreed;
 nothing leaked. On 20 MB inputs, as the agent measured (MB/s, best of 3):
 
-| operation | Caudle first | Caudle optimised | pure Python | plain C -O2 | Python's C library |
-|---|---:|---:|---:|---:|---:|
-| CRC-32 | 589 | about 600 | 16.8 | 563 | about 44,000 (hardware) |
-| SHA-256 | 273 | about 275 | 0.76 | about 425 | 3,250 (hardware) |
-| base64 encode / decode | 183 / 263 | 520 / 620 | 10.2 / 7.4 | | about 1,000 |
-| compress (text) | 48 | 64 | 1.4 | | zlib -6: 67 |
-| decompress (text) | 167 | 185 | 4.7 | | 900 and up |
+| operation | Caudle first | Caudle optimised |
+|---|---:|---:|
+| CRC-32 | 589 | about 600 |
+| SHA-256 | 273 | about 275 |
+| base64 encode / decode | 183 / 263 | 520 / 620 |
+| compress (text) | 48 | 64 |
+| decompress (text) | 167 | 185 |
 
-So 35 to 360 times the same code in Python, level with plain C on CRC-32,
-about 65% of plain C on SHA-256 (the agent puts this on bounds checks), in
-zlib's range for compressing and 5 to 20 times behind it for
-decompressing. Memory was the weak point: the first version peaked at 300
-to 660 MB on 20 MB inputs, because a list of ints is 8 bytes a byte and
-`read_file` peaked at over three times the file. The agent got to 70 to
-110 MB by keeping input as text and reading it with `ord`. `read_file` now
-reads straight into the text (a 60 MB file: 62 MB peak, measured here).
-`caudle run` was 2 to 10 times slower than a built program, and the
-interpreter about as fast as CPython.
+Memory was the weak point: the first version peaked at 300 to 660 MB on
+20 MB inputs, because a list of ints is 8 bytes a byte and `read_file`
+peaked at over three times the file. The agent got to 70 to 110 MB by
+keeping input as text and reading it with `ord`. `read_file` now reads
+straight into the text (a 60 MB file: 62 MB peak, measured here).
+`caudle run` was 2 to 10 times slower than a built program.
 
 Its two bugs: `show` printed hex and binary literals in decimal (they now
 keep their form), and `[]` passed where a text was wanted gave advice that
@@ -1246,11 +1111,11 @@ writes items, takes the length) has its length and items read into C
 locals before the loop, so each access is a comparison and a load. C
 could not do this itself, since any write of a number might, for all it
 knows, change the list's length. Measured here: a SHA-style message
-schedule over a 64-item list, 0.30 s to 0.19 s (plain C: 0.16 s); the
-round-ten toolkit's base64 encoding 546 to 934 MB/s, decoding 641 to 742,
-compressing 67 to 75; its SHA-256 did not move (281 MB/s), so its distance
-from C is the 32-bit arithmetic done in 64-bit ints, not the bounds
-checks the agent suspected.
+schedule over a 64-item list, 0.30 s to 0.19 s; the round-ten toolkit's
+base64 encoding 546 to 934 MB/s, decoding 641 to 742, compressing 67 to
+75; its SHA-256 did not move (281 MB/s), so what holds it back is the
+32-bit arithmetic done in 64-bit ints, not the bounds checks the agent
+suspected.
 
 ## Round eleven (builder): image processing and numerics
 
@@ -1261,23 +1126,21 @@ way of running agreed; nothing leaked; no wrong result or crash. As the
 agent measured on a 4000 by 3000 image (whole process, with file reading
 and writing):
 
-| task | pure Python | Caudle first | Caudle optimised | C -O2 |
-|---|---:|---:|---:|---:|
-| Gaussian, 13 taps | 130.6 s | 0.58 s | 0.42 s | 0.36 s |
-| median 3x3 (sorting network) | | | 0.22 s | 0.14 s |
-| matrix multiply, 1024 | 71.7 s | 1.56 s | 0.131 s | 0.124 s |
-| LU and solve, 1024 | 38.4 s | 0.057 s | 0.056 s | 0.055 s |
-| FFT, 2^20 points, both ways | 9.97 s | 0.074 s | about 0.1 s | 0.07 to 0.11 s |
-| FFT blur on 4096 square | 944 s | 6.96 s | 3.14 s | |
+| task | Caudle first | Caudle optimised |
+|---|---:|---:|
+| Gaussian, 13 taps | 0.58 s | 0.42 s |
+| median 3x3 (sorting network) | | 0.22 s |
+| matrix multiply, 1024 | 1.56 s | 0.131 s |
+| LU and solve, 1024 | 0.057 s | 0.056 s |
+| FFT, 2^20 points, both ways | 0.074 s | about 0.1 s |
+| FFT blur on 4096 square | 6.96 s | 3.14 s |
 
-So 150 to 600 times Python, and 1 to 1.6 times plain C. Where it loses:
-memory (a list of ints is 8 bytes a pixel channel: 345 to 1480 MB against
-C's 36 to 345), and, before this round's fix, writing to a list held in a
+Where it is weak: memory (a list of ints is 8 bytes a pixel channel: 345
+to 1480 MB), and, before this round's fix, writing to a list held in a
 struct field in a loop, which read the field and tested it for sharing on
-every store (5.4 times a local list, in the agent's measurement, and the
-whole of the first matrix multiply's distance from C). Lists in struct
-fields are now lifted out of loops as locals are: a loop of such writes
-measured here went from 0.12 s to 0.05 s.
+every store (5.4 times a local list, in the agent's measurement). Lists in
+struct fields are now lifted out of loops as locals are: a loop of such
+writes measured here went from 0.12 s to 0.05 s.
 
 Its two bugs, both fixed: `--in` given twice used only the last; wrong
 arguments to `eprint`, `write_file` and `exit` gave no signature.
@@ -1315,7 +1178,7 @@ the whole range is inside every such list; if it is, the loop runs with
 no index tested, and a list the body is certain to write is made this
 code's own before the loop rather than tested at every store. Measured
 here, `out[i] = a[i] + b[i] * 3` over a million items, 500 times:
-0.27 s to 0.12 s (the same loop in C at -O2: 0.19 s).
+0.27 s to 0.12 s.
 
 ## Round twelve (hunter): the newest features
 
@@ -1347,21 +1210,19 @@ in Python gave byte-identical output and listings on 34 scripts; every
 way of running agreed; the round trip was exact. As the agent measured
 (best of 3 to 5, running scripts in its language):
 
-| benchmark | Caudle first | Caudle optimised | same toolchain in Python | Python 3 running the program itself | Lua 5.5 |
-|---|---:|---:|---:|---:|---:|
-| fib(30) | 0.230 s | 0.127 s | 7.98 s | 0.134 s | 0.028 s |
-| loop to 20 million | 1.347 s | 0.382 s | 38.2 s | 0.413 s | 0.044 s |
-| quicksort, 200,000 | 0.645 s | 0.374 s | 20.5 s | 0.289 s | 0.058 s |
-| closures | 0.227 s | 0.207 s | 10.5 s | 0.169 s | 0.084 s |
-| word count, 500,000 | 0.349 s | 0.260 s | 9.96 s | 0.192 s | 0.073 s |
+| benchmark | Caudle first | Caudle optimised |
+|---|---:|---:|
+| fib(30) | 0.230 s | 0.127 s |
+| loop to 20 million | 1.347 s | 0.382 s |
+| quicksort, 200,000 | 0.645 s | 0.374 s |
+| closures | 0.227 s | 0.207 s |
+| word count, 500,000 | 0.349 s | 0.260 s |
 
-So a VM written in Caudle is 30 to 100 times the same VM in Python and
-about level with CPython itself, which is a VM in C: 3 to 9 times behind
-Lua, and 3 to 5 times behind the agent's C core loop. The reason it gives,
-from profiles: every `Value.Int(n)` is a heap block (30% of the first
-version's time was making and freeing them), and after it kept ints in a
-separate list, dispatch and list pushes and pops on the two stacks. A
-`match` on constants is an `if` chain, so arm order mattered (10%).
+Where the time goes, from the agent's profiles: every `Value.Int(n)` is a
+heap block (30% of the first version's time was making and freeing them),
+and after it kept ints in a separate list, dispatch and list pushes and
+pops on the two stacks. A `match` on constants is an `if` chain, so arm
+order mattered (10%).
 
 Its bugs: a constant list of more than 16 items was reported as never
 freed, and was made once for each function using it rather than once
@@ -1416,19 +1277,15 @@ in their words):
 
 | | small | large | event-heavy |
 |---|---:|---:|---:|
-| C -O2, same algorithm as the final Caudle | 0.06 s, 4.0 MB | 1.72 s, 15.0 MB | 0.18 s, 36 MB |
 | Caudle, as first written | 0.30 s, 5.9 MB | 7.16 s, 25.0 MB | 0.63 s, 71 MB |
 | Caudle, after ten steps of tuning | 0.10 s, 5.9 MB | 2.43 s, 24.5 MB | 0.29 s, 94 MB |
-| Python 3.9 | 1.75 s, 15.5 MB | 39.5 s, 35.2 MB | 6.96 s, 142 MB |
 
-The finding is the one earlier rounds pointed at, now measured: the
+The finding is the one earlier rounds pointed at, now measured: in the
 program as anyone would write it, with lists of structs and a heap of
-structs, was 3.2 times C, and 5.4 of its 7.16 seconds was one block per
-struct. Getting to 1.4 times C meant giving the natural data up for
-packed ints and one list per field, and memory stayed 1.6 to 2.6 times
-C. Of what remains against C, bounds checks are about a quarter. A
-scattered read of a struct's field is 4 times C (210 ms against 52 ms
-for 50 million): each struct is its own block.
+structs, 5.4 of the 7.16 seconds was one block per struct. Getting to
+2.43 s meant giving the natural data up for packed ints and one list per
+field. A scattered read of a struct's field takes 210 ms for 50 million:
+each struct is its own block.
 
 Bugs, all small: a program ended by `exit` printed no block count (it
 now says why); `clear` threw the list's room away (it and a new
@@ -1471,9 +1328,8 @@ type-parameter function by name is now called in its own typed form.
 - With variables, parameters and results held as numbers too: the same
   first-written simulator, large run, 7 to 9 s (loaded machine) to 2.8 s,
   with 91,632 blocks made on the small run where there were 4.2 million.
-  The agent's hand-packed final version takes 2.3 s, and the C it wrote
-  about 2.2 s, so the plain way of writing it is now within a third of
-  the hand-packed one.
+  The agent's hand-packed final version takes 2.3 s, so the plain way of
+  writing it is now within a third of the hand-packed one.
 - Output of the simulator (three argument sets), the scripting machine
   (34 scripts) and the toolkit unchanged; nothing left unfreed.
   `CAUDLE_NARROW=1` builds the old way, for comparing.
@@ -1544,14 +1400,8 @@ market orders, cancel, amend, partial fills, depth), a container library
   | | time | peak memory |
   |---|---|---|
   | Caudle as first written | 0.71 s | 525 MB |
-  | C, the same design | 0.22 s | 404 MB |
   | Caudle after its own tuning | 0.35 s | 164 MB |
-  | C, that design | 0.18 s | 198 MB |
 
-  So 3.2 times C as first written and 2 times after tuning, in less
-  memory than C at the end. (Round fourteen's simulator was 3.2 times C
-  as first written on the build of its day and is 1.3 times now; this
-  program leans on different things.)
 - Where its time went, by its profile: writes through long paths
   (`b.sides[k].vs[top].queue`), each step of which checks that the list
   is this code's own and the index is in range (half the time); and the
@@ -1624,8 +1474,8 @@ two or more (`Cmd.Limit(id, side, price, qty)`), is now held as its
 numbers like a struct of numbers: which variant, then the fields. (With
 one field at most an enum was already held in a word or two.) The
 order book's blocks fell from 3.26 million to 1.26 million for two million
-commands; its time did not change (0.31 s for five million, C 0.17 s on the
-same loaded machine), so allocation was not what it was waiting on. A loop
+commands; its time did not change (0.31 s for five million on a loaded
+machine), so allocation was not what it was waiting on. A loop
 that makes and matches 100 million values went from about 0.25 s to 0.04 s.
 One cost, measured: such an enum stored in a field or a list of blocks is a
 block even for a variant with no fields, which used to be shared; the
@@ -1679,7 +1529,7 @@ the next definition's.
 Round nineteen (builder: a spreadsheet engine with a generic AVL tree,
 145 definitions). Generic enums and structs "checked and passed their
 tests on the first put"; all ways of running agreed; nothing leaked.
-Bench against C: first-written 4.00 s, tuned 1.27 s, C 0.42 s (3.0x).
+Bench: first-written 4.00 s, tuned 1.27 s.
 One bug, and a bad one for a new tool: the time half of `run --lines` was
 wrong. It used a profiling timer, whose signal macOS delivers only when
 the program next enters the kernel, so the samples piled up on whichever
@@ -1699,8 +1549,8 @@ time it was stored: a small int in a one-field variant was already kept in
 the word, a float was not. A float whose last seven bits are zero (every
 whole number up to 2^46, halves, quarters; not 0.1 or 1/3) is now kept in
 the word too. The spreadsheet bench makes 5.35 million blocks where it made
-9.93 million; its time went from 1.08 to 0.99 s of user time (C 0.39 s),
-so, as with the order book, the blocks were not most of the gap.
+9.93 million; its time went from 1.08 to 0.99 s of user time, so, as with
+the order book, the blocks were not most of the time.
 
 Round twenty (hunter, aimed at the day's representation changes: enums and
 tuples of numbers, `mut` parameters by address, generic enums; about 2,350
@@ -1736,8 +1586,7 @@ rounds eighteen and twenty reported it. Arguments that do say their type
 still decide first, so `return first(["a"])` from an `int` function is
 still reported at the `return`.
 
-The order book against C, looked at again (0.25 s against 0.14 s): C
-compiler flags change nothing; putting the generator's nested one-number
+The order book, looked at again (0.25 s): C compiler flags change nothing; putting the generator's nested one-number
 struct into its parent by hand gains 4%; the time is in `fill` and `rest`,
 which reach a price level through two lists and three structs on each line.
 
@@ -1745,13 +1594,10 @@ Round twenty-one (builder: a regular expression engine, Pike-style, with a
 grep/extract/log-statistics tool over it; 106 definitions, 99 regex cases).
 All ways of running agreed, nothing leaked, no compiler bug; two modules
 "went in with no errors" and the refactoring commands all worked. Speed, on
-its bench: C 0.45 s, first-written 1.25 s (2.8x), tuned 0.36 s. But the
-tuned figure includes two changes to the algorithm; C given the same two
-runs in 0.18 s, so like for like the tuned program is 2x C, and getting
-there "meant turning clear code with thread structs into manual index
-arithmetic ... and a hand-inlined copy of a function". The builder's
-judgement: in Rust or Go the first version would probably have been within
-1.5x of C without that. Its first wish is the one every builder has had: to
+its bench: first-written 1.25 s, tuned 0.36 s. The tuned figure includes
+two changes to the algorithm, and getting there "meant turning clear code
+with thread structs into manual index arithmetic ... and a hand-inlined
+copy of a function". Its first wish is the one every builder has had: to
 work on a list held in a struct field without paying for the way there on
 each write.
 
@@ -1770,8 +1616,8 @@ Tried and not kept: giving a list's length a C type of its own, so that the
 C compiler need not read it again after each write of an item. No
 measurable change on the regex tool, the order book, the simulator or the
 spreadsheet. With allocation counts, compiler flags and nested structs
-already ruled out, the remaining factor of two is the way to the data:
-several loads and a check for each `a.b[i].c`, where C keeps a pointer.
+already ruled out, what remains is the way to the data: several loads and
+a check for each `a.b[i].c`.
 
 The check of each use against a freed block was a test of a flag at every
 list access, retain and drop of a built program, whether or not anyone
@@ -1779,16 +1625,15 @@ asked for it. It is now compiled in only when the program is built with
 `CAUDLE_RC_CHECK=1` set; and a write of an item of a list of numbers no
 longer asks the list whether its items are counted. Together (user time,
 before -> after): regex tool as first written 1.18 -> 1.00 s, tuned
-0.32 -> 0.27 s (C with the same algorithm changes: 0.18 s); spreadsheet
-0.97 -> 0.86 s; order book 0.25 -> 0.24 s; simulator unchanged. The test
-suite now compares a checked and an unchecked build of every program
-against the interpreter.
+0.32 -> 0.27 s; spreadsheet 0.97 -> 0.86 s; order book 0.25 -> 0.24 s;
+simulator unchanged. The test suite now compares a checked and an
+unchecked build of every program against the interpreter.
 
 A small case that shows what is left: a function with a `mut` struct
 parameter that reads and writes two of its lists and a counter, called 205
-million times, takes 0.44 s (0.57 s before the above) against 0.07 s for
-the same in C. Keeping the struct's address after the first write, by
-hand in the generated C, gives 14% more.
+million times, takes 0.44 s (0.57 s before the above). Keeping the
+struct's address after the first write, by hand in the generated C, gives
+14% more.
 
 Ownership known from one statement to the next. Each write through
 `s.buf[i] = ...` asked whether the struct in `s` and then the list in
@@ -1816,27 +1661,24 @@ and are fixed.
 
 ## Depot and Quiver again, with the standard library
 
-The timed comparisons with Rust above were run before most of the standard
-library existed (json, csv, date, fmt, random, and many list and text
-functions). To see whether the library made development quicker, both
+The timed runs of Depot and Quiver above were made before most of the
+standard library existed (json, csv, date, fmt, random, and many list and
+text functions). To see whether the library made development quicker, both
 queues were run again with the current tool: a fresh Claude Opus 5.5
 agent each, the same tickets, reference outputs, hidden variants and
-brief. Only the Caudle arm was run; the Rust figures are those above.
+brief.
 
 | | time | lines | tool calls | new work | earlier still passing |
 |---|---|---|---|---|---|
 | Depot, this run | about 70 min | 10,951 | 468 | 71/72 | 2503/2556 |
 | Depot, first Caudle run | 66 min | 11,778 | 338 | 69/72 | 2500/2556 |
-| Depot, Rust | 94 min | 14,810 | 383 | 71/72 | 2503/2556 |
 | Quiver, this run | about 63 min | 9,715 | 336 | 55/55 | 1485/1485 |
 | Quiver, earlier Caudle runs | 53 and 57 min | 12,466 and 12,211 | 251 and 353 | 55/55 | 1485/1485 |
-| Quiver, Rust | 64 min | 12,074 | 293 | 55/55 | 1485/1485 |
 
 The library did not make development measurably quicker. Both runs
 finished within a few minutes of the earlier ones, and slightly behind
-them. Against Rust, Depot is still about a quarter quicker; Quiver, this
-time, is level. The programs are smaller (7% and about 20%), which is
-where the library shows.
+them. The programs are smaller (7% and about 20%), which is where the
+library shows.
 
 How far to trust the times: one run each; the two developers shared the
 machine, which the earlier runs did not; and the machine slept for two
@@ -1848,8 +1690,7 @@ counts were not reported in a comparable form this time.
 
 Where the time went is clearer than the totals. Up to ticket 69 the Depot
 run was ahead of the earlier Caudle run throughout (41 minutes against 47
-at ticket 54, with Rust at 60). Both runs then lost minutes at the speed
-ticket, to copies the developer had written without seeing them:
+at ticket 54). Both runs then lost minutes at the speed ticket, to copies the developer had written without seeing them:
 
 - Quiver: `let ix = g.indexes[name]`, then a change to
   `g.indexes[name]`, copied the whole index on every node added: 23
@@ -1886,80 +1727,6 @@ What helped: contexts for request-wide settings, the errors naming every
 `match` a new variant must be added to, `add-field` and `add-param`,
 `find --uses`, and tests re-run only where a change could reach.
 
-## The library's data structures against Rust's
-
-The question: would Caudle do better to use Rust's implementations of its
-containers and algorithms? Measured first. One Caudle program and one Rust
-program (`rustc -C opt-level=3 -C target-cpu=native`, standard library
-only), the same generator, a checksum per case that agrees in both, best
-of three, milliseconds. A million items unless said. Rust's map is
-measured with its default hash and with a quick multiplicative one
-("fx"; its text results are left out, my hasher being a poor one for
-text).
-
-| case | Caudle before | Caudle now | Rust | Rust fx |
-|---|---|---|---|---|
-| map of int: insert | 25 | 25 | 28 | 13 |
-| map of int: 2M lookups | 30–54 | 54 | 41 | 22 |
-| map of int: remove half, reinsert | 18 | 16 | 17 | 9 |
-| map of int: visit all | 13 | 14 | 1 | 1 |
-| map of text: insert 500k | 16 | 16 | 23 | |
-| map of text: 1M lookups | 38 | 35 | 35 | |
-| map of text: count 2M words | 53 | 53 | 38 | |
-| sort 2M ints | 255 | 7 | 27 (18 unstable) | |
-| sort 2M ints, nearly sorted | 67 | 7 | 1 | |
-| sort 500k texts | 160 | 59 | 40 | |
-| order of 2M ints (a sorted index) | 250 | 10 | 86 | |
-| sort 500k structs with a comparison function | 113 | 91 | 10 | |
-| sort 500k structs by a key | | 11 | 10 | |
-| unique of 2M ints (50k distinct) | 11,600 | 12 | 15 | |
-| unique of 1M texts | not run (quadratic) | 53 | 65 | |
-| heap: push and pop 1M | 78 | 78 | 47 | |
-| queue: 4M taken from the front of 1M | not run (quadratic) | 10 | 5 | |
-| list: push 10M and sum | 32 | 23 | 9 | |
-| list: 2M random reads | 6 | 6 | 7 | |
-| binary search, 2M in 2M | | 115 | 52 | |
-| number to text, 1M, and join | 43 | 55 | 22 | |
-| split into 1M pieces | 16 | 16 | 19 | |
-| find every occurrence in 7 MB | 6 | 6 | 2 | |
-| replace in 7 MB | 21 | 21 | 9 | |
-| parse 1M ints | 21 | 23 | 5 | |
-| append 2M short texts | 1.5 | 1.5 | 1.1 | |
-
-What it showed:
-
-- The map needs nothing. It is level with Rust's with the default hash,
-  quicker on text keys, and behind only a Rust map given a weaker hash.
-  Linking hashbrown would gain nothing here. (Visiting a map by `keys(m)`
-  and looking each up is what the 14 against 1 is; `entries` avoids the
-  lookups.)
-- Sorting was the real gap: a plain top-down merge sort, and for numbers
-  a sort of positions that read each value through an index. Numbers are
-  now sorted by radix, eight passes at most and none for a byte every key
-  shares, which is stable and so serves `order` too: 35 times quicker,
-  and quicker than Rust's comparison sorts. Texts are sorted as (first
-  eight bytes, text) pairs, which settles most comparisons without
-  touching the text: 2.7 times quicker, 1.5 times Rust's time.
-- `sort_by` with a function is still nine times Rust's time: each
-  comparison is a call through a pointer to two structs somewhere in
-  memory, where Rust has the structs side by side and the comparison in
-  line. `sort_by_key` (new, with `_float` and `_text`) works the keys out
-  once and sorts them as numbers: level with Rust.
-- Two library functions were quadratic without saying so. `unique` looked
-  through what it had kept for every item; for ints and texts it now uses
-  a table (a thousand times quicker here). `remove_at(xs, 0)` moved the
-  whole list down; it now steps the list's start forward, so a list used
-  as a queue costs nothing per item, as a `VecDeque` does.
-- What is left at two to four times Rust (number to text, parse, find,
-  replace, binary search, a heap, pushing ints) is small work per call
-  where Rust's version is in line or vectorised; none is a different
-  algorithm.
-
-So: the reference implementations were worth measuring against, and worth
-taking algorithms from, but not worth linking. The two places they were
-far ahead were fixed in the C runtime, and the cases that
-were pathological (unique, a queue) were not about Rust at all.
-
 ## A long map held elsewhere is no longer copied whole
 
 Three separate evaluations (Depot, Quiver, and the version-control system
@@ -1984,7 +1751,6 @@ any more. It is all in the runtime; nothing in the language changes.
 | the same, 200,000 entries | 87 s | 0.18 s |
 | version control, the first design as written (`bench 50000`) | 2.1 s, 4.4 GB | 1.1 s, 0.43 GB |
 | version control, as tuned by hand afterwards | 0.73 s, 0.23 GB | |
-| the same in C | 0.37 s, 0.05 GB | |
 
 Reading a map that is still over another costs about twice a plain
 map's lookup (2 million reads: 0.067 s against 0.032 s at 200,000
@@ -2056,8 +1822,8 @@ difference on short keys).
 
 A record store with typed tables, indexes, a planner, nested
 transactions, savepoints, undo and redo, named snapshots, and a C twin
-(1,869 lines against about 2,640 of Caudle; 137 tests; about 30 minutes
-and 85 tool calls). No wrong output, crash or leak; the six ways of
+(about 2,640 lines of Caudle; 137 tests; about 30 minutes and 85 tool
+calls). No wrong output, crash or leak; the six ways of
 running agreed, and C matched byte for byte.
 
 | `bench 24000` | time | peak memory |
@@ -2065,14 +1831,12 @@ running agreed, and C matched byte for byte.
 | first design (whole states held for rollback, undo, snapshots) | 2.49 s | 2.14 GB |
 | the same with every changed map copied whole | 4.35 s | 5.05 GB |
 | tuned | 0.63 s | 42 MB |
-| C | 0.43 to 0.45 s | 32 to 42 MB |
 
 The honest reading: sharing maps halved the first design's time and
 memory, and it was still not acceptable as written. Its indexes were
 sorted lists, and a long list held by a snapshot is copied whole. The
 developer rewrote undo as a log of changes, which is the design the
-language pushes towards; tuned, it is 1.4 times C in time with the same
-memory.
+language pushes towards.
 
 Acted on:
 
@@ -2106,22 +1870,20 @@ converting between a float and its bits.
 ## Round thirty: a scenario planner, and a hunt on round twenty-nine's changes
 
 Builder: a resource-and-schedule planner with undo, redo and named
-scenarios, and a C twin of what the benchmark uses (505 lines against
-about 1,290 of Caudle; 89 tests). No compiler, runtime or library bug;
+scenarios, and a C twin of what the benchmark uses (about 1,290 lines of
+Caudle; 89 tests). No compiler, runtime or library bug;
 the six ways of running agreed.
 
 | `bench 200000` | time | peak memory |
 |---|---|---|
 | first design (sorted maps, a whole plan held per undo step) | 3.4 to 3.7 s | 86 to 97 MB |
 | tuned | 1.69 to 1.78 s | 49 MB |
-| C | 1.48 s | 222 MB (51 MB with the allocator's cache off) |
 
-With the sorted maps, the natural design was correct first time and 2.3
-times C, where round twenty-nine's was 5.5 times: the developer called
-it acceptable. It still copied 826 MB, and the spec's "costs about what
-changed" was wrong: each change under a held copy copies the map's own
-changes so far. The spec now says so. Tuned (an undo log, flat sorted
-lists as in C) it is 1.2 times C.
+With the sorted maps, the natural design was correct first time and the
+developer called it acceptable. It still copied 826 MB, and the spec's
+"costs about what changed" was wrong: each change under a held copy
+copies the map's own changes so far. The spec now says so. The tuned
+version has an undo log and flat sorted lists.
 
 Hunt: about 70 hand-written programs, 320 operation tapes on sorted maps
 against Python, 1,700 generated programs on the interpreter letting
@@ -2153,8 +1915,7 @@ keys by hand: a map key may now be a tuple, struct, enum, option or list
 a map, a function or a type parameter. One program over each kind of key
 agrees in all seven ways of running with nothing left unfreed. A million
 `(int, int)` keys set and three million read: 0.23 s; the same with keys
-built as text 0.34 s, with int keys 0.14 s, Rust's `HashMap<(i64, i64),
-i64>` 0.17 s. Not yet attacked by a hunt.
+built as text 0.34 s, with int keys 0.14 s. Not yet attacked by a hunt.
 
 ## `str` of any value
 
@@ -2196,8 +1957,8 @@ does not mention that map keys may merge.
 ## Round thirty-two: a colony simulation on a sparse tile world
 
 Builder: sparse layers keyed by `(x, y)`, units, A* with a path cache,
-an economy, saves as whole-world values, and a C twin (1,191 lines
-against 2,023 of Caudle; 82 tests; about 22 minutes and 65 tool calls).
+an economy, saves as whole-world values, and a C twin (2,023 lines of
+Caudle; 82 tests; about 22 minutes and 65 tool calls).
 No compiler, runtime or library bug; the six ways of running agreed and
 C matched byte for byte.
 
@@ -2205,10 +1966,9 @@ C matched byte for byte.
 |---|---|---|
 | first design | 4.23 to 4.42 s | 13.7 MB |
 | tuned | 3.53 to 3.65 s | 14.5 MB |
-| C | 3.38 to 3.44 s | 9.2 MB |
 
-The first design was 1.3 times C as written and the developer called it
-acceptable. The one tuning step that paid (4.3 to 3.6 s) replaced
+The developer called the first design acceptable as written. The one
+tuning step that paid (4.3 to 3.6 s) replaced
 `(x, y)` keys in the A* index with ints: a tuple used only to look up a
 map made a block each time, 127 million of them.
 
@@ -2217,10 +1977,8 @@ given to `m[k]` or `has(m, k)` is no longer made into a block; hashing
 and comparing such keys take a short path. On a million `(int, int)`
 keys set and three million read, blocks made fell from 4 million to 1
 million and time from 0.21 to 0.20 s: the blocks were not the cost. The
-same run with int keys takes 0.08 s and Rust's `HashMap<(i64, i64),
-i64>` 0.12 s, so tuple keys are about 1.6 times Rust here; each key is
-still a block of its own in the map, reached through a pointer. Not
-fixed.
+same run with int keys takes 0.08 s; each key is still a block of its
+own in the map, reached through a pointer. Not fixed.
 
 Not acted on: a warning when `put` of a file would undo a later
 `replace`; stopping `add-param` at a chosen function; tests run compiled.
@@ -2303,25 +2061,20 @@ attacked by a hunt.
 
 Builder: three log formats, a query language with a hand-written parser,
 type rules, an optimiser, joins, aggregates, a small regular-expression
-matcher, and a C twin of what the benchmark uses (1,702 lines against
-4,424 of Caudle with tests; 113 tests; about 65 minutes and 100 tool
-calls). No compiler, runtime or library bug; the six ways of running
+matcher, and a C twin of what the benchmark uses (4,424 lines of Caudle
+with tests; 113 tests; about 65 minutes and 100 tool calls). No compiler, runtime or library bug; the six ways of running
 agreed and C matched byte for byte.
 
 | `bench 600000` | time | peak memory |
 |---|---|---|
 | first design (a record is a map from field name to value) | 2.65 s | 1,606 MB |
 | tuned | 1.12 to 1.15 s | 489 MB |
-| C | 0.69 to 0.74 s | 618 MB |
 
-The first design was 3.8 times C and not acceptable; tuned, 1.6 times C
-with less memory. Most of the tuning was the algorithm's (rows as lists,
+The first design was not acceptable. Most of the tuning was the algorithm's (rows as lists,
 names bound to positions, patterns compiled once). Three steps were
 forced by Caudle: `v == Val.Null` went through the general comparison of
 whole values; a list as a map key hashes slowly; `contains` on a list of
-texts uses the general comparison. The developer's judgement: quicker to
-write than Rust, speed like Go's, "not yet strictly better than Rust on
-speed".
+texts uses the general comparison.
 
 Acted on: in compiled code `v == E.Name`, where the variant holds
 nothing, compares the variant alone. A call of a library function hidden
@@ -2342,18 +2095,18 @@ held, including maps made in such code and first filled elsewhere,
 ## Many small maps
 
 600,000 maps of text to int, each read twice three times over (built
-program against Rust's `HashMap<&str, i64>`):
+program):
 
-| entries per map | before | after | Rust |
-|---|---|---|---|
-| 4 | 0.05 to 0.14 s, 250 MB | the same | 0.09 s, 168 MB |
-| 8 | 0.08 s, 250 MB | 0.07 s, 250 MB | 0.17 s, 307 MB |
-| 10 | 0.33 to 0.35 s, 1,467 MB | 0.20 s, 645 MB | 0.18 s, 307 MB |
+| entries per map | before | after |
+|---|---|---|
+| 4 | 0.05 to 0.14 s, 250 MB | the same |
+| 8 | 0.08 s, 250 MB | 0.07 s, 250 MB |
+| 10 | 0.33 to 0.35 s, 1,467 MB | 0.20 s, 645 MB |
 
 A ninth entry used to take room for 18 and a 64-slot table. Now a map
 doubles its room only when more than three quarters of it is live, and
-has no table up to 16 entries. Still twice Rust's memory at 10 entries
-(each entry keeps its hash and a state word: 32 bytes against 24).
+has no table up to 16 entries. Each entry keeps its hash and a state
+word, 32 bytes in all.
 Large maps and add-and-remove churn are unchanged in time.
 
 ## A function's name where a function is wanted
@@ -2379,18 +2132,13 @@ agreed and matched C.
 |---|---|---|
 | first design | 1.86 to 2.68 s | 46 to 49 MB |
 | tuned | 0.68 s | 45 MB |
-| C, the first design's algorithms | 1.10 to 1.28 s | 30 to 32 MB |
-| C, with the same tuning | 0.57 to 0.62 s | 30 to 31 MB |
 
-The first design was correct first time and about twice C; tuned, 1.1
-to 1.2 times C in time and 1.5 times in memory. Four of eight tuning
-steps were forced by Caudle: a list of structs with a text in them is a
-list of separate blocks; a field read through a parameter is read again
-on each turn of a loop; every `[]` and every tuple holding a list is a
-block; a struct still held by a map is copied when changed. The
-developer's judgement: quicker to get right than Rust, "roughly Go
-territory", "Rust would win on memory layout with less effort".
-None of those four is acted on yet.
+The first design was correct first time. Four of eight tuning steps were
+forced by Caudle: a list of structs with a text in them is a list of
+separate blocks; a field read through a parameter is read again on each
+turn of a loop; every `[]` and every tuple holding a list is a block; a
+struct still held by a map is copied when changed. None of those four is
+acted on yet.
 
 Hunt (620 generated enum programs, 220 text-list programs, about 60
 command sequences): no wrong answer at run time anywhere; comparison
@@ -2441,10 +2189,8 @@ agreed and C matched byte for byte at three sizes.
 |---|---|---|
 | first design | 4.10 s | 70 MB |
 | tuned | 2.42 s | 71 MB |
-| C | 1.91 s | 48 MB |
 
-The first design was 2.1 times C; tuned, about 1.3 times with 1.5 times
-the memory. One step gave nearly all of it and Caudle forced it: per
+One tuning step gave nearly all of the gain and Caudle forced it: per
 chunk counts kept as plain lists of ints beside the chunks, because a
 list of structs holding lists is a list of separate blocks (4.14 to
 2.52 s). This is the third builder in a row whose largest cost was
@@ -2533,61 +2279,6 @@ six measured programs executed the same instructions as before the fix.
 The reference-count check did not see this use after free; it reported
 nothing never freed. Everything else aimed at held.
 
-## Development speed against Rust and Python
-
-Two tasks written for this (a stock ledger with lots, reservations and
-history; a job scheduler with error checks, a simulation and a critical
-chain), each with a reference, hidden tests (8 and 16, plus one large)
-and three visible examples. Eighteen fresh Opus agents, three per
-language per task, same prompt but for the language; the Caudle agents
-also got the compiler and SPEC.md, having never seen the language.
-
-| | hidden tests | seconds (mean of 3) | tokens | tool calls | lines | large input |
-|---|---|---|---|---|---|---|
-| ledger, Caudle | 9/9 ×3 | 89 | 104k | 6.7 | 280 | 0.09 s |
-| ledger, Rust | 9/9 ×3 | 55 | 72k | 3.3 | 186 | 0.07 s |
-| ledger, Python | 9/9 ×3 | 52 | 71k | 4.3 | 192 | 0.34 s |
-| scheduler, Caudle | 17/17 ×3 | 134 | 105k | 9.0 | 297 | 0.06 s |
-| scheduler, Rust | 17/17 ×3 | 58 | 62k | 4.3 | 170 | 0.04 s |
-| scheduler, Python | 17/17 ×3 | 54 | 62k | 4.7 | 158 | 0.30 s |
-
-Caudle was the slowest to a finished program, by 1.6 times on one task
-and 2.4 on the other, and cost about 40k more tokens. Every run in
-every language passed every hidden test, so these tasks say nothing
-about correctness: they are too easy for that, and a harder comparison
-is still owed. Where the Caudle time went, from the transcripts: reading
-an 80 KB spec (one more turn and most of the extra tokens); programs
-half as long again as the Rust ones; and on the scheduler all three
-Caudle agents wrote a second implementation in Python to check against,
-which no Rust or Python agent did. Not the compiler: five of the six
-Caudle programs were accepted at the first `put` (the sixth needed a
-type on one empty list).
-
-Read again, the "half as long again" is lines, not text: in characters
-the Caudle programs were the size of the Rust ones or smaller (ledger
-5.9-6.1k against 6.4-6.6k; scheduler 4.8-5.6k against 5.2-5.4k), with
-lines half the length. What was real: two of three scheduler programs
-held a hand-written heap (the library's took ints only) and the ledger
-ones a hand-made queue.
-
-Then tuples were given an order (`<` part by part), the library
-`heap_push_by`/`heap_pop_by` and `pop_front`, and the prompt, for every
-language, a line against writing a second implementation to check with.
-Run again, fresh agents, three each:
-
-| | hidden tests | seconds | tokens | tool calls | lines |
-|---|---|---|---|---|---|
-| scheduler, Caudle | 17/17 ×3 | 95 (was 134) | 100k | 6.3 | 248 |
-| scheduler, Rust | 17/17 ×3 | 57 | 61k | 3.3 | 158 |
-| scheduler, Python | 17/17 ×3 | 55 | 61k | 4.7 | 179 |
-| ledger, Caudle | 9/9 ×3 | 95 (was 89) | 102k | 7.0 | 260 |
-
-All three scheduler programs used the new queue and all three ledger
-ones `pop_front`. The scheduler gap to Rust fell from 2.3 times to 1.7;
-which of the two changes did it is not separated. The ledger did not
-move. What is left, about 40 seconds and 40k tokens, is the spec being
-read and more lines being written.
-
 ## Round forty-one: hunt on the repacked maps and line-at-a-time input
 
 1,850 generated map programs (twelve key types, four value types, 1.67
@@ -2609,30 +2300,29 @@ stopped early. Left: `printed()` inside a function written in place in
 a test is refused; `repeat({}, n)` does not take its type from where it
 is used.
 
-## Round forty: an order-matching engine, against Rust
+## Round forty: an order-matching engine
 
 A builder with only the spec wrote a limit-order book (price-time
-priority, amend, cancel, market orders, own-trade refusal, reports),
-then the same in Rust, a generator, and tuned the Caudle one. No wrong
-output, crash, C error or leak in any way of running. On three million
-commands (least of three, user seconds; peak memory):
+priority, amend, cancel, market orders, own-trade refusal, reports) and
+a generator, and tuned it. No wrong output, crash, C error or leak in any
+way of running. On three million commands (least of three, user seconds;
+peak memory):
 
 | program | time | memory |
 |---|---|---|
 | Caudle, first design | 4.60 s | 309 MB |
 | Caudle, tuned | 1.44 s | 305 MB |
-| Rust | 1.43 s | 49 MB |
 
-So level on time once tuned (first design 3.2 times Rust: the sorted
-map's `entries` in an inner loop, and get-change-set on its values),
-and six times the memory. What was done about the report:
+The first design's time went on the sorted map's `entries` in an inner
+loop and get-change-set on its values, and memory was high. What was
+done about the report:
 
 - Memory: `for line in input()` now reads a line at a time in every way
   of running, with no change to the program, and `has_line()`,
   `read_line()` and `write(t)` are new. The same two programs, not
-  edited, now peak at 129 MB and 131 MB (times 4.60 s and 1.47 s; Rust
-  1.44 s on the same run). The rest is maps: about 78 bytes an entry
-  for `map[int, bool]` at its peak against Rust's 20 or so. Entries of
+  edited, now peak at 129 MB and 131 MB (times 4.60 s and 1.47 s). The
+  rest is maps: about 78 bytes an entry for `map[int, bool]` at its
+  peak. Entries of
   24 bytes in place of 32 were tried and taken out again: the peak went
   up 30% and instructions 8%, because with 32 the block of entries
   let go at each doubling is just the size of the next index and is
@@ -2642,7 +2332,7 @@ and six times the memory. What was done about the report:
   before the entries grow: a `map[int, bool]` of 1.5 million keys peaks
   at 89 MB in place of 117, twelve million at 694 MB in place of 923,
   4% more instructions and 8% to 25% less time (fewer cache misses).
-  The order book, still not edited: 99 MB (Rust 49).
+  The order book, still not edited: 99 MB.
 - `return f()` in a function that returns nothing, where `f` returns
   nothing too (twenty-seven of the builder's first errors), said to add
   `-> type`. It now says to write the call and then `return`.
@@ -2708,44 +2398,39 @@ with a message that says a built-in is not a value; an unused `let` of
 a function says "changed but never read"; `mv f while` says the name
 is taken.
 
-### Third run: the short spec (25 KB, was 81 KB) and `print` of several values
+### Two small tasks with the short spec (25 KB, was 81 KB) and `print` of several values
 
-Six Caudle agents (Opus, three per task), same prompts as the second run. All
-passed every hidden test.
+Two tasks (a stock ledger with lots, reservations and history; a job
+scheduler with error checks, a simulation and a critical chain), each
+with a reference, hidden tests and three visible examples. Six Caudle
+agents (Opus, three per task), same prompts as the run with the long
+spec. All passed every hidden test.
 
 | Task | Run | Time (mean of 3) | Tokens | Tool calls | Lines | Big input |
 |---|---|---|---|---|---|---|
 | Ledger | Caudle, long spec | 95 s | 102k | 7.0 | ~260 | 0.09 s |
 | Ledger | Caudle, short spec | 73 s (70, 71, 78) | 80k | 5.7 | ~245 | 0.10 s |
-| Ledger | Rust (first run) | 55 s | 72k | 3.3 | ~186 | 0.07 s |
-| Ledger | Python (first run) | 52 s | 71k | 4.3 | ~192 | 0.34 s |
 | Scheduler | Caudle, long spec | 95 s | 100k | 6.3 | ~248 | 0.06 s |
 | Scheduler | Caudle, short spec | 75 s (66, 75, 83) | 74k | 5.7 | ~205 | 0.08 s |
-| Scheduler | Rust | 57 s | 61k | 3.3 | ~158 | 0.04 s |
-| Scheduler | Python | 55 s | 61k | 4.7 | ~179 | 0.30 s |
 
-The gap to Rust is now about 18 s and 8k to 13k tokens a task (1.3 times the
-time, 1.1 to 1.2 times the tokens). No agent reported missing anything from
-the short spec. Few used `print(a, b)`: most still joined text with `+`.
-The ledger's Rust and Python figures are from the first run, whose prompt
-did not yet forbid a reference implementation.
+No agent reported missing anything from the short spec. Few used
+`print(a, b)`: most still joined text with `+`.
 
 ## Depot a third time, with the short spec
 
 The same queue again (72 tickets, same reference outputs, hidden variants
 and brief), one fresh Claude Opus 5.5 agent, given the 25 KB `SPEC.md` in
-place of the 81 KB one. Only the Caudle arm was run.
+place of the 81 KB one.
 
 | | time | lines | tool calls | new work | earlier still passing |
 |---|---|---|---|---|---|
 | Depot, short spec | 84 min | 11,224 | 467 | 70/72 | 2470/2556 |
 | Depot, long spec, with the library | about 70 min | 10,951 | 468 | 71/72 | 2503/2556 |
 | Depot, first Caudle run | 66 min | 11,778 | 338 | 69/72 | 2500/2556 |
-| Depot, Rust | 94 min | 14,810 | 383 | 71/72 | 2503/2556 |
 
 The short spec did not make the long job quicker: this is the slowest of
 the three Caudle runs, by 14 to 18 minutes, and it broke more earlier
-examples (86 failures against 53). It is still ten minutes ahead of Rust.
+examples (86 failures against 53).
 
 How far to trust the comparison: one run; and the machine was busier than
 in the earlier runs, with the compiler being rebuilt and the five test
@@ -3051,7 +2736,7 @@ A note claimed a copy "is not used after" its changes where the last change
 was a call that also gave back a value (`draw(a) == draw(b)`): such a change
 now counts as used.
 
-## A page holds values; the page as a way of running; errors of a type; Rust on the same task
+## A page holds values; the page as a way of running; errors of a type
 
 **Held values.** A function built for a page may take and return a struct,
 enum, map or option: Rust holds it as a `caudle_host::Kept` and hands it
@@ -3088,28 +2773,6 @@ returns only the function's own kind of error and the message says how to
 turn one into another (`map_err`). The runtime is unchanged: an error is one
 counted word either way. Not done: an arm cannot take an error apart in
 place (`err(NotFound(id))`); it is `err(e)` and a `match` inside.
-
-**Rust on the ticketing task** (one run each, same brief, same model, same
-timing wrapper; the Rust side had serde, serde_json and tokio compiled
-beforehand and no HTTP crate, since the machine is offline, so it wrote its
-own HTTP parser where the Caudle side used `std::http`):
-
-| | Caudle (round 43) | Rust (round 44) |
-|---|---|---|
-| Wall time, whole session | about 9 min | 10.5 min |
-| Tool commands | 30 | 17 |
-| Tool time apart from running the server | 5.5 s | 12.6 s |
-| Commands refused or failed | 4 (`put`) | 0 |
-| Lines | 1,358 | 1,929 (about 650 of them tests) |
-| Tests | 18 | 30 |
-| End-to-end checks passing | 70 of 70 | 68 of 68 |
-| Bugs shipped and found later | 1 (`recv_within(c, 0.0)`) | 1 (no answer to `Expect: 100-continue`), plus 2 found by rereading |
-
-No difference in development time shows here. The Rust session compiled
-first time every time; the Caudle session had four refused writes. Seven
-seconds of compiler time is nothing against ten minutes of writing. What
-differs is the size of the program, and part of that is the missing HTTP
-crate. One run of each says little.
 
 Not changed, on purpose: a `mut` parameter still does not take a fresh
 value (the change would be lost, and the message says so); a `|...|` is
@@ -3173,108 +2836,25 @@ are written again whenever the type changes. Not yet measured in a session.
 Not fixed yet: no documented way to stop `http::serve`; an `if` before the value in a `match`
 arm used as a value; the directory a test runs in is not documented.
 
-## A feature added to a large existing codebase, in Caudle and in Rust
+## A jq-compatible processor of 6,500 lines, and its release build
 
-The most realistic test so far: the same sizable feature added by an agent
-to the same program in both languages, each agent new to its codebase.
+An Opus agent wrote a jq-compatible JSON processor in Caudle (lexer,
+parser, compiler, lazy interpreter, paths and updates, its own big
+numbers and JSON; 6,500 lines, 229 tests) and it passes 609 recorded
+cases. Two agents then each added a `case ... of ... end` expression to
+it; both passed all 64 unseen cases and kept the 609, with no refused
+write, in 6:00 and 6:52 without the release build.
 
-**The codebase.** jaq, a jq clone in Rust (MIT; `jaq-core`, `jaq-std`,
-`jaq-json` and the command line: about 8,300 lines, 358 tests). An Opus
-agent ported those crates to Caudle in 56 minutes: 6,500 lines, 229 unit
-tests, no jaq crate used, `libm`, `regex-bites` and `jiff` wrapped. The bar
-was 609 cases recorded from jaq's own test suites, run through each
-binary: the Rust original and the Caudle port both pass 609 of 609 (checked
-by me, not taken from the report). Each case is also a Caudle test, so the
-port has 838 tests; a full run takes 11 s, against 6.5 s for a warm
-`cargo test`.
+Its release build took about 80 s. Two causes, both fixed: the build was
+one unit (a large program is now compiled in parts by default, `--whole`
+for one unit), and, the larger, a function that hands itself a function
+written in place was written again for each such function until a limit
+of 4,000 copies: 549,000 lines of C. Bounded at three deep, the program
+is 53,000 lines of C and builds in 1.5 s (5 s as one unit), a quarter
+the size, at the same speed on six filters timed. A rebuild after
+changing one function takes 0.6 s. A built program no longer prints the
+unasked note about copying.
 
-**The feature.** A `case SUBJECT of PATTERN [if GUARD] then BODY; ... end`
-expression (literal, variable, type, array, object, rest, `as` and `|`
-patterns; guards; laziness; paths and updates; compile-time errors), which
-neither jq nor jaq has. It touches the parser, compiler, interpreter and
-path handling. Both agents got the same specification and were scored on
-64 cases they did not see, written from it by hand, plus the 609.
-
-**Results**, two runs each, Opus, warm builds on both sides:
-
-| | Caudle 1 | Caudle 2 | Rust 1 | Rust 2 |
-|---|---|---|---|---|
-| Unseen cases passed | 64/64 | 64/64 | 64/64 | 64/64 |
-| Earlier cases still passing | 609 | 609 | 609 | 609 |
-| Wall time | 7:19 | 9:32 | 9:29 | 9:04 |
-| Model thinking | 2:30 | 2:43 | 4:22 | 3:55 |
-| Model writing | 3:03 | 3:20 | 4:07 | 4:15 |
-| Tokens written | 31k | 35k | 50k | 49k |
-| Tools running | 1:50 | 3:28 | 0:59 | 0:54 |
-| of which release builds | 1:19 (1) | 2:40 (2) | 0:32 (2) | 0:34 (6) |
-| Test definitions added | 53 | 66 | 13 | 16 |
-| Checks in them (Rust: counted roughly) | 53 | 66 | 67 | 103 |
-| Feature code written, characters | 13.5k | 12.6k | 16.6k | 16.6k |
-| All code typed in the session, characters | 30k | 37k | 48k | 46k |
-| Compiler refusals | 0 | 0 | 2 | 1 |
-
-What this shows, and does not:
-
-- No difference in correctness: all four are complete.
-- No difference in wall time that two runs can show (mean 8:26 against
-  9:17).
-- The model's own time is lower in Caudle in both runs (5:33 and 6:03
-  against 8:29 and 8:10), with about a third fewer tokens written. This
-  includes reading the language guide, which the Rust agents did not have
-  to do.
-- Caudle gives that back in tool time, and nearly all of it is the release
-  build: about 80 s each, against about 6 s for an incremental
-  `cargo build --release`. The second Caudle run built twice and lost its
-  lead there. The build is the thing to fix.
-- The finished Caudle change is about a fifth smaller than the Rust one,
-  which explains only a small part of the gap in what was typed: the Rust
-  agents typed about 1.9 times their final code and ran about twice the
-  volume of reading commands, the Caudle agents about 1.4 to 1.7 times.
-  The Caudle codebase was itself written by the same model an hour before;
-  jaq is a person's, with a trait-heavy design. That may account for some
-  of the thinking time, and two runs cannot separate it from the language.
-- The Rust agents wrote as many checks as the Caudle ones, in fewer and
-  longer test functions, as jaq's own tests are written.
-- The release build in these runs took about 80 s. Two causes, both fixed
-  after: the build was one unit (now parts by default), and, the larger,
-  a function that hands itself a function written in place (as the
-  port's `path::update` does) was written again for each such function
-  until a limit of 4,000 copies: 549,000 lines of C for 6,500 of Caudle.
-  Bounded at three deep, the same program is 53,000 lines of C and builds
-  in 1.5 s (5 s as one unit), a quarter the size, at the same speed on six
-  filters timed. A rebuild after changing one function takes 0.6 s.
-- The control for the codebase. An agent translated the Caudle port into
-  Rust, design for design (22:44; 7,830 lines for 6,500; 609 of 609 and
-  the 229 tests, checked here; 11 of 64 on the unseen cases, as jaq).
-  Two fresh agents then added the same feature to it, the brief the same
-  as the jaq one but for the codebase described:
-
-  | | Rust twin 1 | Rust twin 2 | Caudle 1 | Caudle 2 | jaq 1 | jaq 2 |
-  |---|---|---|---|---|---|---|
-  | Unseen cases, of 64 | 64 | 64 | 64 | 64 | 64 | 64 |
-  | Recorded cases, of 609 | 609 | 609 | 609 | 609 | 609 | 609 |
-  | Wall time | 5:48 | 5:19 | 7:19 | 9:32 | 9:29 | 9:04 |
-  | Without release builds | 5:42 | 5:13 | 6:00 | 6:52 | 8:57 | 8:30 |
-  | Thinking | 2:15 | 1:51 | 2:30 | 2:43 | 4:22 | 3:55 |
-  | Tokens written | 35k | 31k | 31k | 35k | 50k | 49k |
-  | Feature code, characters | 24.3k | 24.5k | 13.5k | 12.6k | 16.6k | 16.6k |
-  | Failed compiles or tests | 2 | 1 | 0 | 0 | 2 | 1 |
-
-  (Twin feature code here includes its tests, which sit in the same
-  files; the others' figures do not.) So the time Caudle saved against
-  jaq was the codebase, not the language: on a Rust codebase of the same
-  design the Rust agents were as quick or a little quicker, at the same
-  tokens. Nothing here shows Caudle ahead of Rust for this task; it shows
-  it level, with a guide to read first and no failed compiles.
-- The release builds were in the brief, not needed by the agents: nothing
-  was fixed after one in either Caudle run. Without them on both sides the
-  wall times are 6:00 and 6:52 against 8:57 and 8:30.
-- The specification contradicted itself (whether `else` needs a `;`); all
-  four agents noticed and accepted both forms.
-
-From the port's and the feature runs' friction lists: no move out of a
-value that has a second holder (in-place accumulation needed special
-paths); a built program printed an unasked note about copying on stderr
-(now only `caudle run` does); `match mut` cannot replace the whole value;
-a `put` of new tests reran hundreds of unrelated tests and left some
-pending; the note about a comment not kept is repeated on every write.
+Friction from the port, not fixed: no move out of a value with a second
+holder; `match mut` cannot replace the whole value; shadowing a built-in
+only gives a note.
